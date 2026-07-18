@@ -10,13 +10,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.domain.entities.agent import AgentRole
+from app.domain.entities.project_key import ProjectKey
 from app.domain.exceptions import DomainValidationError
-
-
-class ProjectKey(StrEnum):
-    FACTORY = "factory"
-    ERP = "erp"
-    TELEMETRY = "telemetry"
 
 
 class RiskLevel(StrEnum):

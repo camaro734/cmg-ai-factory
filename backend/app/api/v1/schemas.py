@@ -11,8 +11,11 @@ from typing import Annotated
 from pydantic import BaseModel, StringConstraints
 
 from app.domain.entities.agent import AgentRole
-from app.domain.entities.execution_plan import ExecutionPlan, ProjectKey, RiskLevel
-from app.domain.entities.project import Project
+from app.domain.entities.execution_plan import ExecutionPlan, RiskLevel
+from app.domain.entities.project_command import ProjectCommandSet
+from app.domain.entities.project_key import ProjectKey
+from app.domain.entities.project_metadata import ProjectMetadata
+from app.domain.entities.repository_status import RepositoryStatus
 
 
 class HealthResponse(BaseModel):
@@ -29,26 +32,141 @@ class StatusResponse(BaseModel):
     environment: str
 
 
-class ProjectResponse(BaseModel):
-    key: str
-    repository: str
-    workspaces: str
-    default_branch: str
-    production_access: bool
+# --- Catálogo de proyectos -------------------------------------------------
+#
+# Estos schemas NO tienen campos para local_path, workspace_path ni la URL del
+# repositorio. No es un olvido: son datos de la máquina que la API no expone.
+
+
+class ProjectToolchainResponse(BaseModel):
+    package_managers: list[str]
+    test_framework: str | None
+    linter: str | None
+    type_checker: str | None
+    python_version: str | None
+    node_version: str | None
+
+
+class PreferredAgentResponse(BaseModel):
+    role: AgentRole
+    provider: str
+    model: str
+
+
+class ProjectSummaryResponse(BaseModel):
+    key: ProjectKey
+    name: str
+    languages: list[str]
+    frameworks: list[str]
+    uses_docker: bool
+    capabilities: list[str]
 
     @classmethod
-    def from_entity(cls, project: Project) -> ProjectResponse:
+    def from_entity(cls, project: ProjectMetadata) -> ProjectSummaryResponse:
         return cls(
             key=project.key,
-            repository=str(project.repository),
-            workspaces=str(project.workspaces),
-            default_branch=project.default_branch,
-            production_access=project.production_access,
+            name=project.name,
+            languages=list(project.languages),
+            frameworks=list(project.frameworks),
+            uses_docker=project.uses_docker,
+            capabilities=sorted(c.value for c in project.capabilities.declared),
         )
 
 
 class ProjectListResponse(BaseModel):
-    projects: list[ProjectResponse]
+    projects: list[ProjectSummaryResponse]
+
+
+class ProjectDetailResponse(ProjectSummaryResponse):
+    default_branch: str
+    production_access: bool
+    toolchain: ProjectToolchainResponse
+    preferred_agents: list[PreferredAgentResponse]
+    # Solo los NOMBRES de los comandos. Los argumentos exigen permiso de admin.
+    available_commands: list[str]
+
+    @classmethod
+    def from_entity(cls, project: ProjectMetadata) -> ProjectDetailResponse:
+        return cls(
+            key=project.key,
+            name=project.name,
+            languages=list(project.languages),
+            frameworks=list(project.frameworks),
+            uses_docker=project.uses_docker,
+            capabilities=sorted(c.value for c in project.capabilities.declared),
+            default_branch=project.default_branch,
+            production_access=project.production_access,
+            toolchain=ProjectToolchainResponse(
+                package_managers=list(project.toolchain.package_managers),
+                test_framework=project.toolchain.test_framework,
+                linter=project.toolchain.linter,
+                type_checker=project.toolchain.type_checker,
+                python_version=project.toolchain.python_version,
+                node_version=project.toolchain.node_version,
+            ),
+            preferred_agents=[
+                PreferredAgentResponse(role=a.role, provider=a.provider, model=a.model)
+                for a in project.preferred_agents
+            ],
+            available_commands=sorted(name.value for name in project.commands.names),
+        )
+
+
+class RepositoryStatusResponse(BaseModel):
+    exists: bool
+    is_git_repository: bool
+    default_branch: str
+    current_branch: str | None
+    is_on_default_branch: bool | None
+    is_clean: bool | None
+    ahead: int | None
+    behind: int | None
+    remote_matches_catalog: bool | None
+    warnings: list[str]
+
+    @classmethod
+    def from_entity(cls, status: RepositoryStatus) -> RepositoryStatusResponse:
+        return cls(
+            exists=status.exists,
+            is_git_repository=status.is_git_repository,
+            default_branch=status.default_branch,
+            current_branch=status.current_branch,
+            is_on_default_branch=status.is_on_default_branch,
+            is_clean=status.is_clean,
+            ahead=status.ahead,
+            behind=status.behind,
+            remote_matches_catalog=status.remote_matches_catalog,
+            warnings=list(status.warnings),
+        )
+
+
+class ProjectCommandResponse(BaseModel):
+    name: str
+    argv: list[str]
+    workdir: str
+
+
+class ProjectCommandsResponse(BaseModel):
+    """Comandos declarados. La API nunca los ejecuta."""
+
+    project: ProjectKey
+    commands: list[ProjectCommandResponse]
+
+    @classmethod
+    def from_entity(
+        cls, project_key: ProjectKey, command_set: ProjectCommandSet
+    ) -> ProjectCommandsResponse:
+        return cls(
+            project=project_key,
+            commands=[
+                ProjectCommandResponse(
+                    name=command.name.value,
+                    argv=list(command.argv),
+                    workdir=command.workdir,
+                )
+                for command in command_set.commands
+            ],
+        )
 
 
 class PlanRequest(BaseModel):

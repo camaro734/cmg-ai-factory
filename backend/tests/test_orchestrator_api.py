@@ -98,7 +98,7 @@ def test_el_plan_sigue_el_flujo_obligatorio(operator_client: TestClient) -> None
 
 def test_todos_los_proyectos_del_enum_estan_en_el_catalogo(operator_client: TestClient) -> None:
     """El catálogo config/projects.yaml es la única fuente de verdad."""
-    from app.domain.entities.execution_plan import ProjectKey
+    from app.domain.entities.project_key import ProjectKey
 
     catalogued = {p["key"] for p in operator_client.get("/api/v1/projects").json()["projects"]}
 

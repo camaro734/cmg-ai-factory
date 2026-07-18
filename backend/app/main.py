@@ -22,7 +22,8 @@ from app.api.v1.router import api_v1_router
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging, get_logger
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
-from app.infrastructure.config_files.yaml_project_repository import YamlProjectRepository
+from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
+from app.infrastructure.git.local_repository_inspector import LocalRepositoryInspector
 
 logger = get_logger(__name__)
 
@@ -34,7 +35,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info(
         "aplicacion_iniciada",
         environment=settings.environment,
-        projects=len(app.state.project_repository.list_all()),
+        projects=len(app.state.project_catalog.list_all()),
         config_path=str(settings.projects_config_path),
         # Solo el número de identidades configuradas: nada de las claves.
         principals=len(settings.api_keys),
@@ -60,7 +61,8 @@ def create_app() -> FastAPI:
     )
 
     app.state.settings = settings
-    app.state.project_repository = YamlProjectRepository(settings.projects_config_path)
+    app.state.project_catalog = YamlProjectCatalog(settings.projects_config_path)
+    app.state.repository_inspector = LocalRepositoryInspector()
     app.state.authenticator = ApiKeyAuthenticator(settings.api_keys)
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.

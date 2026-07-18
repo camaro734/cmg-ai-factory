@@ -24,8 +24,10 @@ en su sitio; la funcionalidad de agentes **no está implementada**.
 
 Funciona hoy:
 
-- `GET /health`
-- `GET /api/v1/projects` — lectura estática de `config/projects.yaml`
+- `GET /health` (público) y `GET /api/v1/status` (autenticado)
+- **Project Manager**: catálogo de proyectos, detalle, estado Git de solo
+  lectura y comandos permitidos
+- `POST /api/v1/orchestrator/plan` — planificación determinista, sin LLM
 - Validación de configuración al arrancar y logging estructurado
 
 Definido pero sin implementar (stubs): proveedores OpenAI, Claude, Kimi y
@@ -83,8 +85,27 @@ Detalle y alternativa sin Docker en [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 curl -H "X-API-Key: $TU_CLAVE" http://localhost:8000/api/v1/projects
 ```
 
-Roles: `viewer` solo lee; `operator` y `admin` además pueden planificar. La
-clave no debe escribirse en el repositorio, ni en informes, ni en tickets.
+Roles: `viewer` lee el catálogo; `operator` añade estado Git y planificación;
+`admin` añade los comandos. La clave no debe escribirse en el repositorio, ni
+en informes, ni en tickets.
+
+## Catálogo de proyectos
+
+`config/projects.yaml` es la **única fuente de verdad**: qué proyectos gestiona
+la fábrica, dónde están, con qué herramientas se construyen y qué se permite
+hacer en cada uno. Se edita a mano y se revisa en el Pull Request; no hay API
+para modificarlo.
+
+Al añadir o cambiar un proyecto:
+
+- los comandos son **listas de argumentos** (`[pytest, -q]`), nunca cadenas
+- solo se declaran comandos **verificados** en ese repositorio
+- una capacidad exige su configuración: `run_tests` sin comando `test` impide
+  arrancar
+- las rutas deben estar dentro de `/opt/cmg-ai-factory`
+- **nunca** se escriben secretos: el fichero está versionado
+
+Detalle en [ADR 0006](docs/adr/0006-project-manager.md).
 
 ## Documentación
 
