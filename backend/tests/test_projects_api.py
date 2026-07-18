@@ -1,15 +1,27 @@
 """Tests de los endpoints del catálogo de proyectos.
 
-Las llamadas de estado leen los repositorios reales, pero **solo en lectura**:
-el inspector no puede hacer otra cosa (ver test_repository_status.py).
+Independientes de la máquina: no se asume que los repositorios del catálogo
+estén clonados. En CI las rutas de /opt/cmg-ai-factory no existen y
+`exists=False` es la respuesta correcta, así que contra el catálogo real solo
+se comprueba la forma de la respuesta. Lo que necesita un repositorio de verdad
+usa uno temporal creado por el propio test.
 """
 
 from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.domain.entities.project_key import ProjectKey
+from app.domain.entities.project_metadata import ProjectMetadata
+
+
+def _con_ruta(project: ProjectMetadata, local_path: Path) -> ProjectMetadata:
+    return dataclasses.replace(project, local_path=local_path)
+
 
 PROJECTS = "/api/v1/projects"
 RUTAS_INTERNAS = ("/opt/", "local_path", "workspace_path", "workspaces")
@@ -183,34 +195,73 @@ def test_el_estado_no_expone_rutas_locales(operator_client: TestClient) -> None:
 
 
 # --- Estado del repositorio ------------------------------------------------
+#
+# Estos tests no pueden asumir que los repositorios del catálogo estén
+# clonados: en CI las rutas de /opt/cmg-ai-factory no existen, y `exists=False`
+# es entonces la respuesta correcta.
+#
+# Por eso, contra el catálogo real solo se comprueba la FORMA de la respuesta.
+# El comportamiento sobre un repositorio sano se verifica aparte, con un
+# repositorio Git temporal creado por el propio test.
+
+CAMPOS_DE_ESTADO: dict[str, type | tuple[type, ...]] = {
+    "exists": bool,
+    "is_git_repository": bool,
+    "default_branch": str,
+    "current_branch": (str, type(None)),
+    "is_on_default_branch": (bool, type(None)),
+    "is_clean": (bool, type(None)),
+    "ahead": (int, type(None)),
+    "behind": (int, type(None)),
+    "remote_matches_catalog": (bool, type(None)),
+    "warnings": list,
+}
 
 
-def test_operator_puede_consultar_el_estado(operator_client: TestClient) -> None:
-    response = operator_client.get(f"{PROJECTS}/factory/status")
+@pytest.mark.parametrize("key", [k.value for k in ProjectKey])
+def test_el_estado_tiene_la_forma_esperada(operator_client: TestClient, key: str) -> None:
+    """Independiente de la máquina: no se afirma que el repositorio exista."""
+    response = operator_client.get(f"{PROJECTS}/{key}/status")
+
+    assert response.status_code == 200
+    estado = response.json()
+    assert set(estado) == set(CAMPOS_DE_ESTADO)
+    for campo, tipo in CAMPOS_DE_ESTADO.items():
+        assert isinstance(estado[campo], tipo), f"Campo '{campo}' con tipo inesperado."
+    assert estado["default_branch"] == "main"
+
+
+def test_un_repositorio_sano_se_refleja_en_el_estado(
+    operator_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    proyecto_en_repositorio_temporal: ProjectMetadata,
+) -> None:
+    """Camino completo sobre un repositorio Git creado por el test."""
+    catalogo = operator_client.app.state.project_catalog
+    monkeypatch.setattr(catalogo, "get", lambda key: proyecto_en_repositorio_temporal)
+
+    response = operator_client.get(f"{PROJECTS}/erp/status")
 
     assert response.status_code == 200
     estado = response.json()
     assert estado["exists"] is True
     assert estado["is_git_repository"] is True
-    assert estado["default_branch"] == "main"
-    assert isinstance(estado["warnings"], list)
+    assert estado["is_clean"] is True
+    assert estado["current_branch"] == "main"
+    assert estado["is_on_default_branch"] is True
 
 
 def test_el_estado_de_una_ruta_inexistente_responde_200(
-    operator_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    operator_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    proyecto_en_repositorio_temporal: ProjectMetadata,
 ) -> None:
     """Un proyecto sin clonar no es un error del servidor."""
-    from pathlib import Path
-
-    catalogo = operator_client.app.state.project_catalog
-    original = catalogo.get(ProjectKey.ERP)
-    ausente = type(original)(
-        **{
-            **{campo: getattr(original, campo) for campo in original.__slots__},
-            "local_path": Path("/opt/cmg-ai-factory/projects/no-clonado"),
-        }
+    ausente = _con_ruta(
+        proyecto_en_repositorio_temporal,
+        proyecto_en_repositorio_temporal.local_path / "no-clonado",
     )
-    monkeypatch.setattr(catalogo, "get", lambda key: ausente)
+    monkeypatch.setattr(operator_client.app.state.project_catalog, "get", lambda key: ausente)
 
     response = operator_client.get(f"{PROJECTS}/erp/status")
 
