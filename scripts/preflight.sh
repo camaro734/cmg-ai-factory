@@ -49,8 +49,12 @@ DANGEROUS_PATTERNS=(
 
 FOUND=0
 
+# Este script contiene los propios patrones, así que se detectaría a sí mismo y
+# avisaría siempre. Se excluye solo él: el resto del repositorio sigue analizado.
+SELF_EXCLUDE=":(exclude)scripts/preflight.sh"
+
 for pattern in "${DANGEROUS_PATTERNS[@]}"; do
-    if git grep -n -F "$pattern" >/dev/null 2>&1; then
+    if git grep -n -F "$pattern" -- "$SELF_EXCLUDE" >/dev/null 2>&1; then
         echo "AVISO: se ha detectado referencia peligrosa: $pattern"
         FOUND=1
     fi

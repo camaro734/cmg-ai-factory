@@ -1,0 +1,63 @@
+# Docker Compose para DESARROLLO local. No apto para producción.
+#
+# Seguridad:
+#   - PostgreSQL solo se publica en 127.0.0.1, nunca en 0.0.0.0.
+#   - Las credenciales son ficticias y viven en infra/.env (copiado de .env.example).
+#   - La plataforma no tiene autenticación todavía: no la expongas fuera del equipo.
+
+name: cmg-ai-factory
+
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: infra/backend.Dockerfile
+    environment:
+      AFA_ENVIRONMENT: development
+      AFA_LOG_LEVEL: DEBUG
+      AFA_PROJECTS_CONFIG_PATH: /app/config/projects.yaml
+    volumes:
+      - ../backend:/app/backend
+      - ../config:/app/config:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: infra/frontend.Dockerfile
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    volumes:
+      - ../frontend:/app
+      - /app/node_modules
+      - /app/.next
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - backend
+
+  # Provisionado para el trabajo futuro de persistencia. El backend todavía NO
+  # se conecta: no hay SQLAlchemy ni migraciones (ver ADR 0003).
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aifactory}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev_only_password}
+      POSTGRES_DB: ${POSTGRES_DB:-aifactory}
+    ports:
+      # Solo loopback: no debe ser accesible desde la red ni desde Internet.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aifactory}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:

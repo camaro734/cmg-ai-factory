@@ -1,0 +1,22 @@
+# Definición declarativa del agente de seguridad. NO IMPLEMENTADO.
+# El motor de ejecución de agentes todavía no existe; ver docs/AGENTS_DESIGN.md.
+
+name: security
+role: security
+description: >
+  Ejecuta scripts/preflight.sh y revisa el diff en busca de secretos, accesos a
+  producción y comandos destructivos. Puede vetar una tarea. No escribe código.
+
+provider: anthropic   # stub: sin integración real
+model: claude-opus-4-8
+
+capabilities:
+  - run_preflight
+  - scan_diff
+  - veto_task
+
+restrictions:
+  - no_code_changes
+  - no_production_access
+  - no_deployments
+  - no_secret_disclosure

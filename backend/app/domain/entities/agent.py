@@ -1,0 +1,25 @@
+"""Entidad Agent: un agente de IA con un rol y un proveedor asignados.
+
+Estructura únicamente. La ejecución de agentes no está implementada.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+
+class AgentRole(StrEnum):
+    CTO = "cto"
+    SECURITY = "security"
+    DEVELOPER = "developer"
+    REVIEWER = "reviewer"
+
+
+@dataclass(frozen=True, slots=True)
+class Agent:
+    name: str
+    role: AgentRole
+    provider: str
+    model: str
+    capabilities: tuple[str, ...] = field(default_factory=tuple)
