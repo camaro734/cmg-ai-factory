@@ -1,0 +1,21 @@
+# Definición declarativa del agente CTO. NO IMPLEMENTADO.
+# El motor de ejecución de agentes todavía no existe; ver docs/AGENTS_DESIGN.md.
+
+name: cto
+role: cto
+description: >
+  Descompone la petición en tareas, identifica el proyecto afectado y decide
+  alcance y prioridades. No escribe código.
+
+provider: anthropic   # stub: sin integración real
+model: claude-opus-4-8
+
+capabilities:
+  - analyze_request
+  - decompose_tasks
+  - assign_agents
+
+restrictions:
+  - no_code_changes
+  - no_production_access
+  - no_deployments

@@ -1,0 +1,55 @@
+# Diseño multi-agente
+
+> Documento de diseño. **Nada de esto está implementado todavía.**
+
+## Modelo
+
+Un **agente** es la combinación de un rol, un proveedor de LLM y un conjunto de
+capacidades. Se declara en `agents/<rol>/agent.yaml` — de forma declarativa, para
+que añadir o auditar un agente no requiera tocar código.
+
+## Roles previstos
+
+| Rol | Cometido | Escribe código |
+|---|---|---|
+| `cto` | Descompone la petición, decide alcance y prioridades. | No |
+| `security` | Ejecuta el preflight, revisa el diff en busca de riesgos. | No |
+| `developer` | Implementa el cambio en un worktree aislado. | Sí |
+| `reviewer` | Revisa el diff y redacta el informe. | No |
+
+## Ciclo de vida de una tarea
+
+Sigue el flujo obligatorio de `AGENTS.md`:
+
+```
+petición
+  └─> cto: identifica proyecto y descompone
+       └─> se crea rama ai/<tipo>/<descripcion> + worktree
+            └─> security: preflight
+                 └─> developer: implementa
+                      └─> tests
+                           └─> reviewer: informe en reports/
+                                └─> Pull Request
+                                     └─> APROBACIÓN HUMANA  ← siempre
+```
+
+Los estados están modelados en `Task.status`
+(`pending → running → awaiting_approval → completed | failed`).
+
+`awaiting_approval` es un estado terminal para el agente: **ningún agente puede
+sacar una tarea de ahí**. Solo una persona lo hace, fusionando el PR.
+
+## Selección de proveedor
+
+Todos los proveedores cumplen el mismo puerto `LLMProvider`, así que el rol
+determina el proveedor por configuración, no por código. Esto permite asignar
+modelos distintos a roles distintos (p. ej. uno más capaz para revisión) y
+cambiar de proveedor sin tocar los casos de uso.
+
+## Límites (no negociables)
+
+- Ningún agente accede a producción.
+- Ningún agente hace merge, push a `main` ni despliega.
+- Ningún agente ve secretos reales; las credenciales se inyectan por entorno en
+  el proceso que llama a la API del proveedor, nunca en los prompts.
+- Todo lo que hace un agente queda en un informe en `reports/`.
