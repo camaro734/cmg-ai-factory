@@ -1,7 +1,12 @@
 # ADR 0002 — Autenticación diferida
 
-- Estado: aceptada (temporal, con condición de salida)
+- Estado: **parcialmente superada** por [ADR 0005](0005-autenticacion-api-keys.md)
 - Fecha: 2026-07-18
+
+> **Actualización.** La autenticación ya está implementada (API keys, ADR 0005),
+> lo que cubre la condición de salida nº 3 y buena parte de la nº 1. **Este ADR
+> sigue abierto**: exponer la plataforma fuera de `127.0.0.1` requiere además
+> TLS y rate limiting, que no están implementados.
 
 ## Contexto
 

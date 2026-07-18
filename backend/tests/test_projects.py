@@ -9,8 +9,8 @@ from app.core.exceptions import ConfigurationError
 from app.infrastructure.config_files.yaml_project_repository import YamlProjectRepository
 
 
-def test_lista_los_proyectos_del_yaml(client: TestClient) -> None:
-    response = client.get("/api/v1/projects")
+def test_lista_los_proyectos_del_yaml(viewer_client: TestClient) -> None:
+    response = viewer_client.get("/api/v1/projects")
 
     assert response.status_code == 200
     projects = response.json()["projects"]
@@ -21,8 +21,8 @@ def test_lista_los_proyectos_del_yaml(client: TestClient) -> None:
     assert keys == sorted(keys)
 
 
-def test_ningun_proyecto_declara_acceso_a_produccion(client: TestClient) -> None:
-    projects = client.get("/api/v1/projects").json()["projects"]
+def test_ningun_proyecto_declara_acceso_a_produccion(viewer_client: TestClient) -> None:
+    projects = viewer_client.get("/api/v1/projects").json()["projects"]
 
     assert all(p["production_access"] is False for p in projects)
 

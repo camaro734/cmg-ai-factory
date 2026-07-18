@@ -18,3 +18,16 @@ class DomainValidationError(AIFactoryError, ValueError):
     Deriva también de ValueError para que el código que ya captura errores de
     valor —por ejemplo al parsear configuración— siga funcionando igual.
     """
+
+
+class AuthenticationError(AIFactoryError):
+    """No se ha podido identificar a quien llama.
+
+    Cubre tanto la ausencia de credencial como una credencial desconocida: quien
+    la traduce a HTTP debe responder lo mismo en ambos casos, porque distinguir
+    entre ellas confirma qué claves existen.
+    """
+
+
+class AuthorizationError(AIFactoryError):
+    """Identificado, pero sin permiso para esta operación."""

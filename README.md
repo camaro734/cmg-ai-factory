@@ -31,9 +31,12 @@ Funciona hoy:
 Definido pero sin implementar (stubs): proveedores OpenAI, Claude, Kimi y
 GitHub; persistencia de tareas; ejecución de agentes.
 
-> ⚠️ **La plataforma no tiene autenticación.** Solo debe correr en `localhost`.
-> Es obligatoria antes de exponerla en cualquier red. Ver
-> [ADR 0002](docs/adr/0002-autenticacion-diferida.md).
+Autenticación por API key con roles `admin`, `operator` y `viewer`.
+
+> ⚠️ **Faltan TLS y rate limiting.** La plataforma solo debe escucharse en
+> `localhost` hasta que existan. Ver
+> [ADR 0002](docs/adr/0002-autenticacion-diferida.md) y
+> [ADR 0005](docs/adr/0005-autenticacion-api-keys.md).
 
 ## Estructura
 
@@ -51,11 +54,37 @@ scripts/    Controles de seguridad (preflight)
 
 ```bash
 cp infra/.env.example infra/.env
+```
+
+Genera una API key y pégala en `infra/.env`:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+```
+AFA_API_KEYS=[{"principal_id":"tu-nombre","role":"admin","key":"<la-clave-generada>"}]
+```
+
+El fichero de ejemplo trae un marcador inválido a propósito: **el backend no
+arrancará hasta que lo sustituyas**. Es preferible un fallo ruidoso a una clave
+de ejemplo funcionando.
+
+```bash
 docker compose -f infra/docker-compose.yml up --build
 ```
 
 Backend en http://localhost:8000, frontend en http://localhost:3000.
 Detalle y alternativa sin Docker en [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+### Llamar a la API
+
+```bash
+curl -H "X-API-Key: $TU_CLAVE" http://localhost:8000/api/v1/projects
+```
+
+Roles: `viewer` solo lee; `operator` y `admin` además pueden planificar. La
+clave no debe escribirse en el repositorio, ni en informes, ni en tickets.
 
 ## Documentación
 

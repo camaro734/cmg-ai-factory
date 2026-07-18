@@ -1,22 +1,22 @@
-"""Health check."""
+"""Health check.
+
+PÚBLICO y deliberadamente escueto. Lo consume el healthcheck de Docker, así que
+exigirle credenciales obligaría a meter una API key en docker-compose.yml.
+
+A cambio no revela nada: la versión y el entorno viven en GET /api/v1/status,
+que sí requiere autenticación. Quien sondee el puerto sin credenciales solo
+averigua que hay algo escuchando.
+"""
 
 from __future__ import annotations
 
-from typing import Annotated
+from fastapi import APIRouter
 
-from fastapi import APIRouter, Depends
-
-from app.api.deps import get_settings
 from app.api.v1.schemas import HealthResponse
-from app.core.config import Settings
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health", response_model=HealthResponse)
-def health(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
-    return HealthResponse(
-        status="ok",
-        version=settings.version,
-        environment=settings.environment,
-    )
+def health() -> HealthResponse:
+    return HealthResponse(status="ok")

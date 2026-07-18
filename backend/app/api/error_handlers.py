@@ -13,7 +13,11 @@ from fastapi.responses import JSONResponse
 
 from app.core.exceptions import AIFactoryError, NotFoundError
 from app.core.logging import get_logger
-from app.domain.exceptions import DomainValidationError
+from app.domain.exceptions import (
+    AuthenticationError,
+    AuthorizationError,
+    DomainValidationError,
+)
 
 logger = get_logger(__name__)
 
@@ -29,6 +33,22 @@ async def domain_validation_handler(request: Request, exc: Exception) -> JSONRes
     logger.info("violacion_de_invariante", path=request.url.path, error=str(exc))
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"detail": str(exc)},
+    )
+
+
+async def authentication_handler(request: Request, exc: Exception) -> JSONResponse:
+    """401. El mensaje es idéntico falte la clave o sea desconocida."""
+    return JSONResponse(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        content={"detail": str(exc)},
+    )
+
+
+async def authorization_handler(request: Request, exc: Exception) -> JSONResponse:
+    """403. No se indica qué permiso falta ni cuál haría falta."""
+    return JSONResponse(
+        status_code=status.HTTP_403_FORBIDDEN,
         content={"detail": str(exc)},
     )
 
@@ -65,6 +85,8 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 def register_error_handlers(app: FastAPI) -> None:
     """Registra los manejadores de más específico a más general."""
+    app.add_exception_handler(AuthenticationError, authentication_handler)
+    app.add_exception_handler(AuthorizationError, authorization_handler)
     app.add_exception_handler(DomainValidationError, domain_validation_handler)
     app.add_exception_handler(NotFoundError, not_found_handler)
     app.add_exception_handler(AIFactoryError, ai_factory_error_handler)

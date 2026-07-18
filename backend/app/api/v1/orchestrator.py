@@ -13,14 +13,20 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from app.api.deps import get_plan_work_request
+from app.api.security import require_permission
 from app.api.v1.schemas import ExecutionPlanResponse, PlanRequest
 from app.application.use_cases.plan_work_request import PlanWorkRequest
+from app.domain.entities.role import Permission
 from app.domain.entities.work_request import WorkRequest
 
 router = APIRouter(prefix="/orchestrator", tags=["orchestrator"])
 
 
-@router.post("/plan", response_model=ExecutionPlanResponse)
+@router.post(
+    "/plan",
+    response_model=ExecutionPlanResponse,
+    dependencies=[Depends(require_permission(Permission.CREATE_PLAN))],
+)
 def plan(
     payload: PlanRequest,
     use_case: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],

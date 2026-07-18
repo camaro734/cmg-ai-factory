@@ -16,6 +16,11 @@ services:
       AFA_ENVIRONMENT: development
       AFA_LOG_LEVEL: DEBUG
       AFA_PROJECTS_CONFIG_PATH: /app/config/projects.yaml
+      # Se toma de infra/.env. No se usa la forma `${VAR:?}` a propósito: haría
+      # fallar `docker compose config` a quien todavía no tenga su .env, y la
+      # protección ya la aporta la aplicación, que se niega a arrancar sin
+      # claves válidas. Nunca hay un modo "sin autenticación".
+      AFA_API_KEYS: ${AFA_API_KEYS}
     volumes:
       - ../backend:/app/backend
       - ../config:/app/config:ro
