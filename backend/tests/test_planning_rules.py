@@ -8,7 +8,8 @@ from __future__ import annotations
 import pytest
 
 from app.domain.entities.agent import AgentRole
-from app.domain.entities.execution_plan import ProjectKey, RiskLevel
+from app.domain.entities.execution_plan import RiskLevel
+from app.domain.entities.project_key import ProjectKey
 from app.domain.services import planning_rules
 from app.domain.services.planning_rules import assess
 

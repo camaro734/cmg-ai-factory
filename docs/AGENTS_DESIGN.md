@@ -62,6 +62,21 @@ determina el proveedor por configuración, no por código. Esto permite asignar
 modelos distintos a roles distintos (p. ej. uno más capaz para revisión) y
 cambiar de proveedor sin tocar los casos de uso.
 
+## De dónde salen los datos de proyecto
+
+Todo lo que un agente necesita saber de un proyecto —ruta, rama base, comandos
+permitidos, capacidades— sale del catálogo, nunca de suposiciones ni de rutas
+codificadas. Ver [ADR 0006](adr/0006-project-manager.md).
+
+Consecuencia práctica: **un agente no puede ejecutar pruebas en el ERP**, porque
+el ERP no tiene suite de pruebas y el catálogo no declara la capacidad
+`run_tests`. El flujo obligatorio de `AGENTS.md` exige ejecutar pruebas antes
+del informe, así que hasta que el ERP tenga pruebas ese paso quedará
+documentado como no realizable, no simulado.
+
+`preferred_agents` deja declarado por proyecto qué modelo usa cada rol. Hoy es
+metadato: el Task Runner todavía no existe.
+
 ## Acceso a la API
 
 Planificar exige el permiso `create:plan`, es decir, rol `operator` o `admin`.

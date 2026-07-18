@@ -76,11 +76,76 @@ def test_los_proyectos_no_son_publicos(anonymous_client: TestClient) -> None:
     assert anonymous_client.get(PROJECTS).status_code == 401
 
 
+# --- Permisos del Project Manager -----------------------------------------
+
+STATUS_FACTORY = "/api/v1/projects/factory/status"
+COMMANDS_FACTORY = "/api/v1/projects/factory/commands"
+
+
+def test_viewer_no_puede_ver_el_estado_del_repositorio(viewer_client: TestClient) -> None:
+    assert viewer_client.get(STATUS_FACTORY).status_code == 403
+
+
+def test_operator_puede_ver_el_estado_del_repositorio(operator_client: TestClient) -> None:
+    assert operator_client.get(STATUS_FACTORY).status_code == 200
+
+
+def test_admin_puede_ver_el_estado_del_repositorio(admin_client: TestClient) -> None:
+    assert admin_client.get(STATUS_FACTORY).status_code == 200
+
+
+def test_viewer_no_puede_ver_los_comandos(viewer_client: TestClient) -> None:
+    assert viewer_client.get(COMMANDS_FACTORY).status_code == 403
+
+
+def test_operator_no_puede_ver_los_comandos(operator_client: TestClient) -> None:
+    """Los comandos revelan cómo se construye cada proyecto: solo admin."""
+    assert operator_client.get(COMMANDS_FACTORY).status_code == 403
+
+
+def test_admin_puede_ver_los_comandos(admin_client: TestClient) -> None:
+    assert admin_client.get(COMMANDS_FACTORY).status_code == 200
+
+
+@pytest.mark.parametrize("ruta", [STATUS_FACTORY, COMMANDS_FACTORY])
+def test_sin_credenciales_los_endpoints_nuevos_devuelven_401(
+    anonymous_client: TestClient, ruta: str
+) -> None:
+    assert anonymous_client.get(ruta).status_code == 401
+
+
 # --- Tabla de permisos -----------------------------------------------------
 
 
 def test_todo_rol_tiene_permisos_declarados() -> None:
     assert set(ROLE_PERMISSIONS) == set(Role)
+
+
+def test_todo_permiso_esta_asignado_a_algun_rol() -> None:
+    """Un permiso sin rol sería inalcanzable; uno olvidado, un agujero."""
+    asignados = set().union(*ROLE_PERMISSIONS.values())
+
+    assert asignados == set(Permission)
+
+
+def test_la_escalada_de_permisos_es_creciente() -> None:
+    """viewer ⊂ operator ⊂ admin: ningún rol pierde permisos al subir."""
+    assert ROLE_PERMISSIONS[Role.VIEWER] < ROLE_PERMISSIONS[Role.OPERATOR]
+    assert ROLE_PERMISSIONS[Role.OPERATOR] < ROLE_PERMISSIONS[Role.ADMIN]
+
+
+def test_solo_admin_puede_leer_comandos() -> None:
+    roles_con_permiso = {
+        role
+        for role, permisos in ROLE_PERMISSIONS.items()
+        if Permission.READ_PROJECT_COMMANDS in permisos
+    }
+
+    assert roles_con_permiso == {Role.ADMIN}
+
+
+def test_el_viewer_solo_tiene_lectura_de_proyectos() -> None:
+    assert ROLE_PERMISSIONS[Role.VIEWER] == frozenset({Permission.READ_PROJECTS})
 
 
 def test_viewer_no_tiene_permiso_de_planificacion() -> None:

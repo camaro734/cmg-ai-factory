@@ -25,7 +25,8 @@ import unicodedata
 from dataclasses import dataclass
 
 from app.domain.entities.agent import AgentRole
-from app.domain.entities.execution_plan import ProjectKey, RiskLevel
+from app.domain.entities.execution_plan import RiskLevel
+from app.domain.entities.project_key import ProjectKey
 
 # --- Vocabulario (normalizado: minúsculas y sin acentos) --------------------
 

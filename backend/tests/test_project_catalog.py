@@ -1,0 +1,403 @@
+"""Tests del catálogo de proyectos.
+
+Un catálogo inválido debe impedir el arranque. Ningún test toca los
+repositorios reales de ERP ni de telemetría: solo se escribe YAML en tmp_path.
+"""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from app.core.exceptions import ConfigurationError
+from app.domain.entities.project_capabilities import Capability
+from app.domain.entities.project_command import CommandName
+from app.domain.entities.project_key import ProjectKey
+from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CATALOGO_REAL = REPO_ROOT / "config" / "projects.yaml"
+
+BASE: dict[str, Any] = {
+    "version": 1,
+    "projects": {
+        "factory": {
+            "name": "CMG AI Factory",
+            "local_path": "/opt/cmg-ai-factory/platform",
+            "workspace_path": "/opt/cmg-ai-factory/workspaces/factory",
+            "repository": "git@github-platform:camaro734/cmg-ai-factory.git",
+            "default_branch": "main",
+            "production_access": False,
+            "languages": ["python"],
+            "frameworks": ["fastapi"],
+            "uses_docker": True,
+            "toolchain": {"package_managers": ["uv"], "test_framework": "pytest"},
+            "allowed_commands": {"test": {"workdir": "backend", "argv": ["pytest", "-q"]}},
+            "capabilities": ["read", "create_workspace", "modify_code", "run_tests"],
+            "preferred_agents": [
+                {"role": "developer", "provider": "anthropic", "model": "claude-sonnet-5"}
+            ],
+        }
+    },
+}
+
+
+def _write(tmp_path: Path, data: dict[str, Any]) -> Path:
+    path = tmp_path / "projects.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+def _catalog(tmp_path: Path, mutate: Any = None) -> YamlProjectCatalog:
+    data = copy.deepcopy(BASE)
+    if mutate is not None:
+        mutate(data["projects"]["factory"], data)
+    return YamlProjectCatalog(_write(tmp_path, data))
+
+
+# --- Catálogo real ---------------------------------------------------------
+
+
+def test_el_catalogo_real_es_valido() -> None:
+    catalog = YamlProjectCatalog(CATALOGO_REAL)
+
+    keys = {project.key for project in catalog.list_all()}
+    assert keys == set(ProjectKey)
+
+
+def test_el_erp_no_declara_run_tests_porque_no_tiene_pruebas() -> None:
+    """El ERP no tiene suite de pruebas: el catálogo debe reflejarlo."""
+    erp = YamlProjectCatalog(CATALOGO_REAL).get(ProjectKey.ERP)
+
+    assert erp is not None
+    assert not erp.commands.has(CommandName.TEST)
+    assert not erp.capabilities.has(Capability.RUN_TESTS)
+    assert erp.toolchain.test_framework is None
+
+
+def test_ningun_proyecto_real_declara_acceso_a_produccion() -> None:
+    for project in YamlProjectCatalog(CATALOGO_REAL).list_all():
+        assert project.production_access is False
+
+
+# --- El catálogo es la única puerta de entrada ----------------------------
+
+ADAPTADOR = "app/infrastructure/config_files/yaml_project_catalog.py"
+
+
+def _modulos_de_la_aplicacion() -> list[Path]:
+    return sorted((REPO_ROOT / "backend" / "app").rglob("*.py"))
+
+
+def test_solo_el_adaptador_importa_yaml() -> None:
+    """Ningún otro módulo debe leer YAML: el catálogo es la fuente de verdad."""
+    culpables = [
+        modulo.relative_to(REPO_ROOT / "backend").as_posix()
+        for modulo in _modulos_de_la_aplicacion()
+        if "import yaml" in modulo.read_text(encoding="utf-8")
+    ]
+
+    assert culpables == [ADAPTADOR], (
+        f"Estos módulos importan YAML directamente: {culpables}. "
+        "El acceso al catálogo debe pasar por el puerto ProjectCatalog."
+    )
+
+
+def test_solo_el_adaptador_lee_ficheros_del_disco() -> None:
+    """Nadie más abre ficheros: mencionarlos en un mensaje o comentario sí vale.
+
+    Es la garantía que importa. Un módulo podría leer el catálogo sin importar
+    YAML, así que se comprueba la E/S en sí, no el nombre del fichero.
+    """
+    lecturas = ("open(", ".read_text(", ".read_bytes(", ".open(")
+    culpables = [
+        modulo.relative_to(REPO_ROOT / "backend").as_posix()
+        for modulo in _modulos_de_la_aplicacion()
+        if any(marca in modulo.read_text(encoding="utf-8") for marca in lecturas)
+    ]
+
+    assert culpables == [ADAPTADOR], (
+        f"Estos módulos leen ficheros directamente: {culpables}. "
+        "El acceso al catálogo debe pasar por el puerto ProjectCatalog."
+    )
+
+
+def test_la_capa_de_aplicacion_no_usa_pathlib_ni_subprocesos() -> None:
+    """Los casos de uso hablan con puertos, no con el sistema de ficheros."""
+    aplicacion = sorted((REPO_ROOT / "backend" / "app" / "application").rglob("*.py"))
+    culpables = [
+        modulo.name
+        for modulo in aplicacion
+        if any(
+            marca in modulo.read_text(encoding="utf-8")
+            for marca in ("import pathlib", "from pathlib", "import subprocess", "import yaml")
+        )
+    ]
+
+    assert not culpables, f"La capa de aplicación toca infraestructura: {culpables}"
+
+
+# --- Configuración válida --------------------------------------------------
+
+
+def test_configuracion_valida_carga(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+
+    factory = catalog.get(ProjectKey.FACTORY)
+    assert factory is not None
+    assert factory.name == "CMG AI Factory"
+    assert factory.commands.has(CommandName.TEST)
+    assert factory.toolchain.package_managers == ("uv",)
+    assert factory.preferred_agents[0].model == "claude-sonnet-5"
+
+
+def test_proyecto_inexistente_devuelve_none(tmp_path: Path) -> None:
+    assert _catalog(tmp_path).get(ProjectKey.ERP) is None
+
+
+# --- Errores de estructura -------------------------------------------------
+
+
+def test_version_desconocida_se_rechaza(tmp_path: Path) -> None:
+    data = copy.deepcopy(BASE)
+    data["version"] = 99
+
+    with pytest.raises(ConfigurationError, match="version"):
+        YamlProjectCatalog(_write(tmp_path, data))
+
+
+def test_sin_clave_projects_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="projects"):
+        YamlProjectCatalog(_write(tmp_path, {"version": 1}))
+
+
+def test_catalogo_vacio_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError):
+        YamlProjectCatalog(_write(tmp_path, {"version": 1, "projects": {}}))
+
+
+def test_yaml_ilegible_se_rechaza(tmp_path: Path) -> None:
+    path = tmp_path / "projects.yaml"
+    path.write_text("esto: [no cierra", encoding="utf-8")
+
+    with pytest.raises(ConfigurationError):
+        YamlProjectCatalog(path)
+
+
+def test_fichero_inexistente_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError):
+        YamlProjectCatalog(tmp_path / "no-existe.yaml")
+
+
+def test_clave_de_proyecto_desconocida_se_rechaza(tmp_path: Path) -> None:
+    data = copy.deepcopy(BASE)
+    data["projects"]["marketing"] = data["projects"]["factory"]
+
+    with pytest.raises(ConfigurationError, match="desconocida"):
+        YamlProjectCatalog(_write(tmp_path, data))
+
+
+def test_campo_obligatorio_ausente_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="Falta el campo"):
+        _catalog(tmp_path, lambda p, _: p.pop("default_branch"))
+
+
+# --- Invariantes del dominio ----------------------------------------------
+
+
+def test_ruta_relativa_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="absoluta"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("local_path", "platform"))
+
+
+@pytest.mark.parametrize("ruta", ["/etc", "/home/aifactory", "/opt/otra-cosa", "/tmp/x"])
+def test_ruta_fuera_del_arbol_permitido_se_rechaza(tmp_path: Path, ruta: str) -> None:
+    with pytest.raises(ConfigurationError, match="fuera de"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("local_path", ruta))
+
+
+def test_ruta_que_escapa_con_puntos_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="fuera de"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__("local_path", "/opt/cmg-ai-factory/../etc"),
+        )
+
+
+def test_workspace_fuera_del_arbol_permitido_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="fuera de"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("workspace_path", "/tmp/ws"))
+
+
+def test_rama_vacia_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="rama principal"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("default_branch", "  "))
+
+
+def test_nombre_vacio_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="nombre"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("name", ""))
+
+
+def test_production_access_true_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="producción"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("production_access", True))
+
+
+@pytest.mark.parametrize(
+    "repositorio",
+    [
+        "https://github.com/camaro734/cmg-ai-factory.git",
+        "git@github-platform:camaro734/cmg-ai-factory",
+        "camaro734/cmg-ai-factory.git",
+        "git@:owner/repo.git",
+        "",
+    ],
+)
+def test_repositorio_con_formato_invalido_se_rechaza(tmp_path: Path, repositorio: str) -> None:
+    with pytest.raises(ConfigurationError, match="formato SSH"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("repository", repositorio))
+
+
+@pytest.mark.parametrize(
+    "repositorio",
+    [
+        "git@github.com:camaro734/repo.git",
+        "git@github-erp:camaro734/finance-agent.git",
+        "git@github-telemetry:camaro734/cmg-telematics.git",
+    ],
+)
+def test_alias_ssh_validos_se_aceptan(tmp_path: Path, repositorio: str) -> None:
+    """Los remotos reales usan alias de ~/.ssh/config, no 'github.com'."""
+    catalog = _catalog(tmp_path, lambda p, _: p.__setitem__("repository", repositorio))
+
+    assert catalog.get(ProjectKey.FACTORY) is not None
+
+
+# --- Comandos --------------------------------------------------------------
+
+
+def test_comando_vacio_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__("allowed_commands", {"test": {"argv": []}}),
+        )
+
+
+def test_comando_como_cadena_de_shell_se_rechaza(tmp_path: Path) -> None:
+    """Error habitual y peligroso: 'pytest -q' en vez de ['pytest', '-q']."""
+    with pytest.raises(ConfigurationError, match="lista de argumentos"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__("allowed_commands", {"test": {"argv": "pytest -q"}}),
+        )
+
+
+def test_comando_con_operador_de_shell_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="metacaracteres"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__(
+                "allowed_commands", {"test": {"argv": ["pytest", "&&", "rm"]}}
+            ),
+        )
+
+
+def test_comando_con_sudo_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="binario prohibido"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__("allowed_commands", {"test": {"argv": ["sudo", "pytest"]}}),
+        )
+
+
+def test_comando_desconocido_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="Comando desconocido"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__("allowed_commands", {"deploy": {"argv": ["make"]}}),
+        )
+
+
+# --- Capacidades -----------------------------------------------------------
+
+
+def test_run_tests_sin_comando_de_test_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="run_tests"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("allowed_commands", {}))
+
+
+def test_run_tests_sin_framework_en_toolchain_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="framework de pruebas"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__("toolchain", {"package_managers": ["uv"]}),
+        )
+
+
+def test_open_pull_request_requiere_repositorio(tmp_path: Path) -> None:
+    """No se puede declarar sin repositorio; y sin repositorio no valida el formato."""
+    with pytest.raises(ConfigurationError):
+        _catalog(
+            tmp_path,
+            lambda p, _: (
+                p.__setitem__("repository", ""),
+                p.__setitem__("capabilities", ["read", "open_pull_request"]),
+            ),
+        )
+
+
+def test_capacidad_desconocida_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="Capacidad desconocida"):
+        _catalog(tmp_path, lambda p, _: p.__setitem__("capabilities", ["deploy_to_prod"]))
+
+
+# --- Toolchain y agentes preferidos ---------------------------------------
+
+
+def test_campo_desconocido_en_toolchain_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="desconocidos"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p["toolchain"].__setitem__("inventado", "x"),
+        )
+
+
+def test_rol_de_agente_desconocido_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="Rol de agente desconocido"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__(
+                "preferred_agents",
+                [{"role": "arquitecto", "provider": "anthropic", "model": "x"}],
+            ),
+        )
+
+
+def test_rol_repetido_en_preferred_agents_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="repite un rol"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__(
+                "preferred_agents",
+                [
+                    {"role": "developer", "provider": "anthropic", "model": "a"},
+                    {"role": "developer", "provider": "anthropic", "model": "b"},
+                ],
+            ),
+        )
+
+
+def test_agente_preferido_sin_modelo_se_rechaza(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="Falta el campo"):
+        _catalog(
+            tmp_path,
+            lambda p, _: p.__setitem__(
+                "preferred_agents", [{"role": "developer", "provider": "anthropic"}]
+            ),
+        )

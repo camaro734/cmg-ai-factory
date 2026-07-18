@@ -45,6 +45,27 @@ saltar por otra vía:
   humana previa, y un plan `blocked` que contenga pasos ejecutables o que no
   indique qué condición permitiría continuar.
 
+## Project Manager
+
+`config/projects.yaml` es la **única fuente de verdad** del catálogo de
+proyectos. Ningún módulo lo lee directamente: el acceso pasa por el puerto
+`ProjectCatalog` (ver [ADR 0006](adr/0006-project-manager.md)). Dos tests
+estructurales lo garantizan.
+
+El catálogo describe por proyecto: metadatos, rutas locales, repositorio Git,
+rama principal, `toolchain`, `allowed_commands`, `capabilities` y
+`preferred_agents`.
+
+**Los comandos son listas de argumentos, nunca cadenas de shell**, y solo se
+declaran los verificados en cada repositorio. En este hito son **datos: nada
+los ejecuta**.
+
+`RepositoryInspector` da el estado del repositorio en **solo lectura y sin
+red**: `ahead`/`behind` se calculan contra referencias locales ya existentes, y
+si faltan se devuelve un warning en lugar de hacer `fetch`.
+
+La API **no expone `local_path`, `workspace_path` ni la URL del repositorio**.
+
 ## Orchestrator
 
 `POST /api/v1/orchestrator/plan` recibe una descripción en lenguaje natural y
@@ -80,7 +101,7 @@ obligatoria siempre, también cuando este campo es `False`.
 Implementado:
 
 - `GET /health` (público) y `GET /api/v1/status` (autenticado)
-- `GET /api/v1/projects` (lectura estática de `config/projects.yaml`)
+- Project Manager: catálogo, detalle, estado Git de solo lectura y comandos
 - `POST /api/v1/orchestrator/plan` (planificación determinista, sin LLM)
 - Autenticación por API key y autorización por rol
 - Validación de configuración en el arranque
@@ -107,14 +128,17 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 |---|---|
 | `GET /health` | público, solo `{"status":"ok"}` |
 | `GET /api/v1/status` | autenticado, cualquier rol |
-| `GET /api/v1/projects` | permiso `read:projects` |
-| `POST /api/v1/orchestrator/plan` | permiso `create:plan` |
+| `GET /api/v1/projects` | `read:projects` |
+| `GET /api/v1/projects/{key}` | `read:projects` |
+| `GET /api/v1/projects/{key}/status` | `read:project_status` |
+| `GET /api/v1/projects/{key}/commands` | `read:project_commands` |
+| `POST /api/v1/orchestrator/plan` | `create:plan` |
 
-| Rol | `read:projects` | `create:plan` |
-|---|---|---|
-| `viewer` | ✅ | ❌ |
-| `operator` | ✅ | ✅ |
-| `admin` | ✅ | ✅ |
+| Rol | `read:projects` | `read:project_status` | `read:project_commands` | `create:plan` |
+|---|---|---|---|---|
+| `viewer` | ✅ | ❌ | ❌ | ❌ |
+| `operator` | ✅ | ✅ | ❌ | ✅ |
+| `admin` | ✅ | ✅ | ✅ | ✅ |
 
 Respuestas: sin credencial o con credencial desconocida, **401 idéntico**;
 autenticado sin permiso, **403**. Los logs registran `principal_id`, rol, ruta y

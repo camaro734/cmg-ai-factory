@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.domain.entities.execution_plan import ProjectKey
+from app.domain.entities.project_key import ProjectKey
 from app.domain.exceptions import DomainValidationError
 
 

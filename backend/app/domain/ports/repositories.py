@@ -1,24 +1,14 @@
 """Puertos de persistencia (interfaces).
 
-El dominio define qué necesita; la infraestructura decide cómo se cumple.
+El catálogo de proyectos NO está aquí: vive en `ports/project_catalog.py`, que
+es su única vía de acceso (ADR 0006).
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from app.domain.entities.project import Project
 from app.domain.entities.task import Task
-
-
-class ProjectRepository(ABC):
-    """Acceso de solo lectura al catálogo de proyectos gestionados."""
-
-    @abstractmethod
-    def list_all(self) -> list[Project]: ...
-
-    @abstractmethod
-    def get_by_key(self, key: str) -> Project | None: ...
 
 
 class TaskRepository(ABC):
