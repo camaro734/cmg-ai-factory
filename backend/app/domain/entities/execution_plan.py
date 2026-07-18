@@ -1,0 +1,75 @@
+"""Entidad ExecutionPlan: lo que el Orchestrator propone hacer con una petición.
+
+Un plan es una propuesta, nunca una ejecución. Las invariantes de seguridad se
+comprueban aquí, en la entidad, para que no puedan sortearse desde otra capa.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from app.domain.entities.agent import AgentRole
+from app.domain.exceptions import DomainValidationError
+
+
+class ProjectKey(StrEnum):
+    FACTORY = "factory"
+    ERP = "erp"
+    TELEMETRY = "telemetry"
+
+
+class RiskLevel(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    BLOCKED = "blocked"
+
+
+@dataclass(frozen=True, slots=True)
+class PlanStep:
+    order: int
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionPlan:
+    """Plan propuesto para una WorkRequest.
+
+    `requires_human_approval` significa: *requiere aprobación humana antes de que
+    cualquier agente empiece a ejecutar la tarea*. La aprobación final del Pull
+    Request es una regla global distinta (ver AGENTS.md) y es obligatoria
+    siempre, también cuando este campo es False.
+    """
+
+    work_request_id: str
+    project: ProjectKey
+    agent: AgentRole
+    provider: str
+    model: str
+    risk: RiskLevel
+    steps: tuple[PlanStep, ...]
+    requires_human_approval: bool
+    rationale: tuple[str, ...]
+    unblock_condition: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.rationale:
+            raise DomainValidationError("Un plan debe explicar por qué se ha decidido así.")
+
+        if self.risk is not RiskLevel.LOW and not self.requires_human_approval:
+            raise DomainValidationError(
+                f"Un plan de riesgo '{self.risk}' exige aprobación humana previa."
+            )
+
+        if self.risk is RiskLevel.BLOCKED:
+            if self.steps:
+                raise DomainValidationError(
+                    "Un plan bloqueado no puede contener pasos ejecutables."
+                )
+            if not self.unblock_condition:
+                raise DomainValidationError(
+                    "Un plan bloqueado debe indicar qué condición permitiría continuar."
+                )
+        elif not self.steps:
+            raise DomainValidationError("Un plan no bloqueado debe proponer pasos.")

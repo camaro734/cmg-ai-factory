@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 
 from app.application.use_cases.list_projects import ListProjects
+from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.core.config import Settings
 from app.domain.ports.repositories import ProjectRepository
 
@@ -27,3 +28,9 @@ def get_list_projects(
     repository: Annotated[ProjectRepository, Depends(get_project_repository)],
 ) -> ListProjects:
     return ListProjects(repository)
+
+
+def get_plan_work_request(
+    repository: Annotated[ProjectRepository, Depends(get_project_repository)],
+) -> PlanWorkRequest:
+    return PlanWorkRequest(repository)

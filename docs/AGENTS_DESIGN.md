@@ -16,6 +16,22 @@ que añadir o auditar un agente no requiera tocar código.
 | `security` | Ejecuta el preflight, revisa el diff en busca de riesgos. | No |
 | `developer` | Implementa el cambio en un worktree aislado. | Sí |
 | `reviewer` | Revisa el diff y redacta el informe. | No |
+| `qa` | Escribe y ejecuta pruebas, vigila la cobertura. | Solo tests |
+
+## Planificación (implementada)
+
+`POST /api/v1/orchestrator/plan` clasifica la petición con reglas deterministas
+—**sin LLM**, ver [ADR 0004](adr/0004-orchestrator-determinista.md)— y devuelve
+el proyecto, el agente, el modelo recomendado, el riesgo, los pasos propuestos y
+si hace falta aprobación humana antes de empezar.
+
+El agente se selecciona en este orden: `security` si el plan queda bloqueado →
+`qa` ante señales de pruebas → `reviewer` ante señales de revisión → `cto` si la
+petición es ambigua o no identifica proyecto → `security` si el riesgo es alto →
+`developer` en el resto de casos.
+
+Planificar no es ejecutar: el Orchestrator v1 no crea ramas, no toca
+repositorios externos y no llama a ningún proveedor.
 
 ## Ciclo de vida de una tarea
 

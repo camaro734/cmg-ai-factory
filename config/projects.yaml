@@ -1,4 +1,10 @@
 projects:
+  factory:
+    repository: /opt/cmg-ai-factory/platform
+    workspaces: /opt/cmg-ai-factory/workspaces/factory
+    default_branch: main
+    production_access: false
+
   erp:
     repository: /opt/cmg-ai-factory/projects/erp
     workspaces: /opt/cmg-ai-factory/workspaces/erp

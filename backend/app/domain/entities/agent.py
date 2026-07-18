@@ -14,6 +14,7 @@ class AgentRole(StrEnum):
     SECURITY = "security"
     DEVELOPER = "developer"
     REVIEWER = "reviewer"
+    QA = "qa"
 
 
 @dataclass(frozen=True, slots=True)
