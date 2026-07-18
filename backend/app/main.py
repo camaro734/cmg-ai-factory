@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.error_handlers import register_error_handlers
 from app.api.v1 import health
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, load_settings
@@ -63,6 +64,8 @@ def create_app() -> FastAPI:
         allow_methods=["GET"],
         allow_headers=["*"],
     )
+
+    register_error_handlers(app)
 
     app.include_router(health.router)
     app.include_router(api_v1_router)

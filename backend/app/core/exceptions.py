@@ -1,13 +1,20 @@
-"""Excepciones del dominio y de la aplicación.
+"""Excepciones de aplicación e infraestructura.
 
-No dependen de FastAPI: la capa de API es quien las traduce a respuestas HTTP.
+La raíz de la jerarquía (`AIFactoryError`) se define en el dominio y se
+reexporta aquí por comodidad de las capas exteriores.
 """
 
 from __future__ import annotations
 
+from app.domain.exceptions import AIFactoryError, DomainValidationError
 
-class AIFactoryError(Exception):
-    """Error base de la plataforma."""
+__all__ = [
+    "AIFactoryError",
+    "ConfigurationError",
+    "DomainValidationError",
+    "NotFoundError",
+    "NotImplementedAdapterError",
+]
 
 
 class ConfigurationError(AIFactoryError):

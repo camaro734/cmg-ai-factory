@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.domain.exceptions import DomainValidationError
+
 
 class TaskStatus(StrEnum):
     PENDING = "pending"
@@ -29,4 +31,4 @@ class Task:
     def __post_init__(self) -> None:
         if not self.branch.startswith("ai/"):
             # Invariante: los agentes solo trabajan en ramas ai/* (ver AGENTS.md).
-            raise ValueError(f"La rama '{self.branch}' debe empezar por 'ai/'.")
+            raise DomainValidationError(f"La rama '{self.branch}' debe empezar por 'ai/'.")

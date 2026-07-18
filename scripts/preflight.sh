@@ -51,6 +51,11 @@ FOUND=0
 
 # Este script contiene los propios patrones, así que se detectaría a sí mismo y
 # avisaría siempre. Se excluye solo él: el resto del repositorio sigue analizado.
+#
+# NO AMPLÍES ESTA EXCLUSIÓN. Cada fichero añadido aquí es un punto ciego, y una
+# lista que crece acaba silenciando el detector entero. Si un fichero necesita
+# contener estos patrones (por ejemplo unos tests), que los obtenga de este
+# script en tiempo de ejecución en lugar de escribirlos literalmente.
 SELF_EXCLUDE=":(exclude)scripts/preflight.sh"
 
 for pattern in "${DANGEROUS_PATTERNS[@]}"; do
