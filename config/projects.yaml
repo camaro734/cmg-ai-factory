@@ -1,0 +1,12 @@
+projects:
+  erp:
+    repository: /opt/cmg-ai-factory/projects/erp
+    workspaces: /opt/cmg-ai-factory/workspaces/erp
+    default_branch: main
+    production_access: false
+
+  telemetry:
+    repository: /opt/cmg-ai-factory/projects/telemetry
+    workspaces: /opt/cmg-ai-factory/workspaces/telemetry
+    default_branch: main
+    production_access: false
