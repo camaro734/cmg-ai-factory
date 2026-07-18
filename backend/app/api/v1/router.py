@@ -1,11 +1,23 @@
-"""Router agregado de la API v1."""
+"""Router agregado de la API v1.
+
+TODO endpoint incluido aquí exige autenticación, porque `require_principal` se
+declara en el propio router. Un endpoint nuevo nace protegido; dejarlo público
+obliga a sacarlo de este router, lo que se ve en el diff.
+
+Los permisos concretos se declaran en cada endpoint, encima de esa base.
+"""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-from app.api.v1 import orchestrator, projects
+from app.api.security import require_principal
+from app.api.v1 import orchestrator, projects, status
 
-api_v1_router = APIRouter(prefix="/api/v1")
+api_v1_router = APIRouter(
+    prefix="/api/v1",
+    dependencies=[Depends(require_principal)],
+)
+api_v1_router.include_router(status.router)
 api_v1_router.include_router(projects.router)
 api_v1_router.include_router(orchestrator.router)

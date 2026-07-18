@@ -1,10 +1,11 @@
 """Punto de entrada de la aplicación FastAPI.
 
-La configuración se valida en el arranque: si los ajustes o config/projects.yaml
-son inválidos, el lifespan lanza y el proceso no llega a servir peticiones.
+La configuración se valida al construir la aplicación: si los ajustes,
+config/projects.yaml o AFA_API_KEYS son inválidos, `create_app()` lanza y el
+proceso no llega a servir ninguna petición.
 
-SIN AUTENTICACIÓN. Ver docs/adr/0002-autenticacion-diferida.md: es obligatoria
-antes de exponer la plataforma fuera de la red local.
+Autenticación por API key en la cabecera X-API-Key. Todo `/api/v1` la exige;
+`/health` es público. Ver docs/adr/0005-autenticacion-api-keys.md.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from app.api.v1 import health
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging, get_logger
+from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_repository import YamlProjectRepository
 
 logger = get_logger(__name__)
@@ -27,28 +29,29 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings: Settings = load_settings()
-    configure_logging(
-        level=settings.log_level,
-        json_output=settings.environment != "development",
-    )
-
-    repository = YamlProjectRepository(settings.projects_config_path)
-
-    app.state.settings = settings
-    app.state.project_repository = repository
+    settings: Settings = app.state.settings
 
     logger.info(
         "aplicacion_iniciada",
         environment=settings.environment,
-        projects=len(repository.list_all()),
+        projects=len(app.state.project_repository.list_all()),
         config_path=str(settings.projects_config_path),
+        # Solo el número de identidades configuradas: nada de las claves.
+        principals=len(settings.api_keys),
     )
     yield
     logger.info("aplicacion_detenida")
 
 
 def create_app() -> FastAPI:
+    # Una única carga de configuración, y antes de montar nada: una
+    # configuración inválida impide construir la aplicación.
+    settings = load_settings()
+    configure_logging(
+        level=settings.log_level,
+        json_output=settings.environment != "development",
+    )
+
     app = FastAPI(
         title="CMG AI Factory",
         description="Plataforma de ingeniería asistida por IA de CMG Hidráulica.",
@@ -56,10 +59,14 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    app.state.settings = settings
+    app.state.project_repository = YamlProjectRepository(settings.projects_config_path)
+    app.state.authenticator = ApiKeyAuthenticator(settings.api_keys)
+
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=load_settings().cors_origins,
+        allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET"],
         allow_headers=["*"],
@@ -72,4 +79,6 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+# No se instancia la aplicación al importar el módulo: eso obligaría a tener una
+# configuración válida solo para importarlo (herramientas, linters, tests).
+# Se arranca con `uvicorn app.main:create_app --factory`.

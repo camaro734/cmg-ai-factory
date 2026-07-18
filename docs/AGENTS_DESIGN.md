@@ -62,6 +62,16 @@ determina el proveedor por configuración, no por código. Esto permite asignar
 modelos distintos a roles distintos (p. ej. uno más capaz para revisión) y
 cambiar de proveedor sin tocar los casos de uso.
 
+## Acceso a la API
+
+Planificar exige el permiso `create:plan`, es decir, rol `operator` o `admin`.
+Un `viewer` puede consultar proyectos y estado, pero no lanzar planificaciones.
+
+Cuando exista la ejecución de agentes, cada agente necesitará su propia
+identidad —una API key con rol `operator`, no `admin`— para que sus acciones
+queden atribuidas en los logs y se puedan revocar por separado. Ver
+[ADR 0005](adr/0005-autenticacion-api-keys.md).
+
 ## Límites (no negociables)
 
 - Ningún agente accede a producción.

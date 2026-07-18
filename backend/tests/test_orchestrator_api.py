@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 ENDPOINT = "/api/v1/orchestrator/plan"
 
 
-def test_planifica_una_tarea_rutinaria(client: TestClient) -> None:
-    response = client.post(
+def test_planifica_una_tarea_rutinaria(operator_client: TestClient) -> None:
+    response = operator_client.post(
         ENDPOINT,
         json={"description": "Añadir un endpoint de estado al backend de la plataforma"},
     )
@@ -24,9 +24,9 @@ def test_planifica_una_tarea_rutinaria(client: TestClient) -> None:
     assert plan["unblock_condition"] is None
 
 
-def test_una_tarea_bloqueada_devuelve_200_con_el_plan(client: TestClient) -> None:
+def test_una_tarea_bloqueada_devuelve_200_con_el_plan(operator_client: TestClient) -> None:
     """El bloqueo es un resultado del análisis, no un error de la petición."""
-    response = client.post(
+    response = operator_client.post(
         ENDPOINT,
         json={"description": "Eliminar datos de producción de la base de datos"},
     )
@@ -40,8 +40,8 @@ def test_una_tarea_bloqueada_devuelve_200_con_el_plan(client: TestClient) -> Non
     assert plan["agent"] == "security"
 
 
-def test_el_project_hint_tiene_prioridad(client: TestClient) -> None:
-    response = client.post(
+def test_el_project_hint_tiene_prioridad(operator_client: TestClient) -> None:
+    response = operator_client.post(
         ENDPOINT,
         json={"description": "Corregir una errata", "project_hint": "telemetry"},
     )
@@ -50,8 +50,8 @@ def test_el_project_hint_tiene_prioridad(client: TestClient) -> None:
     assert response.json()["project"] == "telemetry"
 
 
-def test_conserva_el_identificador_de_la_peticion(client: TestClient) -> None:
-    response = client.post(
+def test_conserva_el_identificador_de_la_peticion(operator_client: TestClient) -> None:
+    response = operator_client.post(
         ENDPOINT,
         json={"description": "Corregir una errata", "request_id": "wr-123"},
     )
@@ -59,8 +59,8 @@ def test_conserva_el_identificador_de_la_peticion(client: TestClient) -> None:
     assert response.json()["work_request_id"] == "wr-123"
 
 
-def test_genera_identificador_si_no_se_indica(client: TestClient) -> None:
-    response = client.post(ENDPOINT, json={"description": "Corregir una errata"})
+def test_genera_identificador_si_no_se_indica(operator_client: TestClient) -> None:
+    response = operator_client.post(ENDPOINT, json={"description": "Corregir una errata"})
 
     assert response.json()["work_request_id"]
 
@@ -74,14 +74,16 @@ def test_genera_identificador_si_no_se_indica(client: TestClient) -> None:
         {"description": "Corregir una errata", "project_hint": "produccion"},
     ],
 )
-def test_peticiones_invalidas_son_rechazadas(client: TestClient, payload: dict[str, str]) -> None:
-    response = client.post(ENDPOINT, json=payload)
+def test_peticiones_invalidas_son_rechazadas(
+    operator_client: TestClient, payload: dict[str, str]
+) -> None:
+    response = operator_client.post(ENDPOINT, json=payload)
 
     assert response.status_code == 422
 
 
-def test_el_plan_sigue_el_flujo_obligatorio(client: TestClient) -> None:
-    response = client.post(
+def test_el_plan_sigue_el_flujo_obligatorio(operator_client: TestClient) -> None:
+    response = operator_client.post(
         ENDPOINT,
         json={"description": "Añadir un endpoint de estado al backend de la plataforma"},
     )
@@ -94,10 +96,10 @@ def test_el_plan_sigue_el_flujo_obligatorio(client: TestClient) -> None:
     assert "aprobación humana" in steps
 
 
-def test_todos_los_proyectos_del_enum_estan_en_el_catalogo(client: TestClient) -> None:
+def test_todos_los_proyectos_del_enum_estan_en_el_catalogo(operator_client: TestClient) -> None:
     """El catálogo config/projects.yaml es la única fuente de verdad."""
     from app.domain.entities.execution_plan import ProjectKey
 
-    catalogued = {p["key"] for p in client.get("/api/v1/projects").json()["projects"]}
+    catalogued = {p["key"] for p in operator_client.get("/api/v1/projects").json()["projects"]}
 
     assert {p.value for p in ProjectKey} <= catalogued

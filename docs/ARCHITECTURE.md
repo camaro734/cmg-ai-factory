@@ -79,9 +79,10 @@ obligatoria siempre, también cuando este campo es `False`.
 
 Implementado:
 
-- `GET /health`
+- `GET /health` (público) y `GET /api/v1/status` (autenticado)
 - `GET /api/v1/projects` (lectura estática de `config/projects.yaml`)
 - `POST /api/v1/orchestrator/plan` (planificación determinista, sin LLM)
+- Autenticación por API key y autorización por rol
 - Validación de configuración en el arranque
 - Logging estructurado (JSON fuera de desarrollo)
 
@@ -91,10 +92,33 @@ Definido pero **sin implementar** (stubs que lanzan `NotImplementedAdapterError`
 - Proveedor Git: GitHub
 - `TaskRepository` (sin persistencia)
 
-## Sin autenticación
+## Autenticación y autorización
 
-La API **no tiene autenticación ni autorización**. Es aceptable únicamente
-mientras corre en `127.0.0.1` durante el desarrollo.
+API key en la cabecera `X-API-Key`. Las identidades se declaran en
+`AFA_API_KEYS` (JSON) y se validan al construir la aplicación: sin claves
+válidas el proceso no arranca. Ver
+[ADR 0005](adr/0005-autenticacion-api-keys.md).
 
-> **Antes de exponer la plataforma en cualquier red compartida o en Internet, la
-> autenticación es obligatoria.** Ver `docs/adr/0002-autenticacion-diferida.md`.
+**Protegido por defecto**: la dependencia `require_principal` se declara en el
+router de `/api/v1`, de modo que un endpoint nuevo nace cerrado. Para dejarlo
+público hay que sacarlo de ese router, y eso se ve en el diff.
+
+| Endpoint | Acceso |
+|---|---|
+| `GET /health` | público, solo `{"status":"ok"}` |
+| `GET /api/v1/status` | autenticado, cualquier rol |
+| `GET /api/v1/projects` | permiso `read:projects` |
+| `POST /api/v1/orchestrator/plan` | permiso `create:plan` |
+
+| Rol | `read:projects` | `create:plan` |
+|---|---|---|
+| `viewer` | ✅ | ❌ |
+| `operator` | ✅ | ✅ |
+| `admin` | ✅ | ✅ |
+
+Respuestas: sin credencial o con credencial desconocida, **401 idéntico**;
+autenticado sin permiso, **403**. Los logs registran `principal_id`, rol, ruta y
+resultado — nunca la clave, ni fragmentos, ni hashes.
+
+> ⚠️ **Sigue faltando TLS y rate limiting.** La plataforma solo debe escucharse
+> en `127.0.0.1` hasta que existan. Ver `docs/adr/0002-autenticacion-diferida.md`.

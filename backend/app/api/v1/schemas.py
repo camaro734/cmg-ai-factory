@@ -16,6 +16,14 @@ from app.domain.entities.project import Project
 
 
 class HealthResponse(BaseModel):
+    """Respuesta pública: nada más que el estado."""
+
+    status: str
+
+
+class StatusResponse(BaseModel):
+    """Respuesta autenticada, con los detalles de la instancia."""
+
     status: str
     version: str
     environment: str

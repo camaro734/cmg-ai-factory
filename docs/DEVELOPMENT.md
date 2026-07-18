@@ -23,7 +23,8 @@ docker compose -f infra/docker-compose.yml up --build
 # Backend
 cd backend
 uv sync
-uv run uvicorn app.main:app --reload
+export AFA_API_KEYS='[{"principal_id":"local","role":"admin","key":"<genera-una-clave>"}]'
+uv run uvicorn app.main:create_app --factory --reload
 
 # Frontend (otra terminal)
 cd frontend
@@ -57,6 +58,11 @@ Los ajustes del backend se leen del entorno con el prefijo `AFA_`:
 | `AFA_LOG_LEVEL` | `INFO` | Nivel de log |
 | `AFA_PROJECTS_CONFIG_PATH` | `config/projects.yaml` | Catálogo de proyectos |
 | `AFA_CORS_ORIGINS` | `["http://localhost:3000"]` | Orígenes permitidos |
+| `AFA_API_KEYS` | — (**obligatorio**) | Identidades y roles, en JSON |
+
+Genera cada clave con `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`
+y guárdala en tu gestor de contraseñas. Mínimo 32 caracteres. Nunca en el
+repositorio. Ver [ADR 0005](adr/0005-autenticacion-api-keys.md).
 
 La configuración **se valida al arrancar**. Si `projects.yaml` falta, está mal
 formado o declara un proyecto con acceso a producción, el proceso no levanta.
@@ -69,7 +75,10 @@ formado o declara un proyecto con acceso a producción, el proceso no levanta.
 
 Y lee `AGENTS.md` y `docs/SECURITY_POLICY.md`. No son opcionales.
 
-## Aviso: la plataforma no tiene autenticación
+## Aviso: faltan TLS y rate limiting
 
-Solo debe correr en `localhost` mientras esto siga así. Ver
-`docs/adr/0002-autenticacion-diferida.md`.
+La autenticación ya existe (API keys, [ADR 0005](adr/0005-autenticacion-api-keys.md)),
+pero sin TLS la clave viajaría en claro fuera de loopback, y sin rate limiting no
+hay defensa frente a un cliente abusivo. La plataforma solo debe escucharse en
+`localhost` hasta que ambos existan. Ver
+[ADR 0002](adr/0002-autenticacion-diferida.md).
