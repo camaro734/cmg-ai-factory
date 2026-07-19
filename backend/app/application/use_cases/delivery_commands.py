@@ -48,8 +48,7 @@ logger = get_logger(__name__)
 EXECUTION_NOT_FOUND = "No existe la ejecución solicitada."
 
 NOT_PREPARED_MESSAGE = (
-    "La ejecución no está en estado 'prepared': no hay un workspace preparado que "
-    "entregar."
+    "La ejecución no está en estado 'prepared': no hay un workspace preparado que entregar."
 )
 
 UNMANAGED_WORKSPACE_MESSAGE = (
@@ -57,9 +56,7 @@ UNMANAGED_WORKSPACE_MESSAGE = (
     "entrega nada desde un workspace no gestionado."
 )
 
-NOT_A_WORKTREE_MESSAGE = (
-    "El workspace no figura como worktree del repositorio; no se entrega nada."
-)
+NOT_A_WORKTREE_MESSAGE = "El workspace no figura como worktree del repositorio; no se entrega nada."
 
 PUSH_TO_MAIN_MESSAGE = (
     "La rama de la ejecución no es una rama 'ai/' o coincide con la principal. No "
@@ -242,11 +239,11 @@ class PublishExecution:
         self, workspace: WorkspaceRecord, rama: str, mensaje: str
     ) -> DeliveryPhaseResult:
         try:
-            self._publisher.commit_all(
-                workspace_path=workspace.path, branch=rama, message=mensaje
-            )
+            self._publisher.commit_all(workspace_path=workspace.path, branch=rama, message=mensaje)
         except GitPublishError as exc:
-            return DeliveryPhaseResult(DeliveryPhaseName.COMMIT, DeliveryPhaseStatus.FAILED, str(exc))
+            return DeliveryPhaseResult(
+                DeliveryPhaseName.COMMIT, DeliveryPhaseStatus.FAILED, str(exc)
+            )
         return DeliveryPhaseResult(DeliveryPhaseName.COMMIT, DeliveryPhaseStatus.SUCCEEDED)
 
     def _run_push(self, proyecto: ProjectMetadata, rama: str) -> DeliveryPhaseResult:
@@ -309,9 +306,7 @@ class PublishExecution:
                 fases.append(DeliveryPhaseResult(nombre, DeliveryPhaseStatus.SKIPPED))
 
         estado = (
-            DeliveryStatus.SUCCEEDED
-            if all(f.succeeded for f in fases)
-            else DeliveryStatus.FAILED
+            DeliveryStatus.SUCCEEDED if all(f.succeeded for f in fases) else DeliveryStatus.FAILED
         )
         entrega = Delivery(
             execution_id=ejecucion.execution_id.value,

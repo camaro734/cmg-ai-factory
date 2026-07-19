@@ -26,8 +26,8 @@ from app.domain.entities.project_command import ProjectCommandSet
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.repository_status import RepositoryStatus
-from app.domain.ports.git_provider import PullRequest
 from app.domain.entities.workspace import Workspace
+from app.domain.ports.git_provider import PullRequest
 from app.domain.services import execution_rules
 
 
