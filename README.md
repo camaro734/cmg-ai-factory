@@ -19,19 +19,31 @@ Plataforma de ingeniería asistida por IA para los proyectos de CMG Hidráulica.
 
 ## Estado
 
-**Scaffold inicial.** La estructura, las dependencias y la configuración están
-en su sitio; la funcionalidad de agentes **no está implementada**.
-
 Funciona hoy:
 
 - `GET /health` (público) y `GET /api/v1/status` (autenticado)
 - **Project Manager**: catálogo de proyectos, detalle, estado Git de solo
   lectura y comandos permitidos
 - `POST /api/v1/orchestrator/plan` — planificación determinista, sin LLM
+- **Workspace Manager**: crear, listar, consultar y eliminar worktrees `ai/*`
+- **Execution Engine**: registrar, aprobar, preparar y cancelar ejecuciones
+- **Command Runner**: ejecutar comandos del catálogo en un workspace preparado
+- **Claude Code Adapter**: lanzar un agente dentro de un workspace preparado y
+  registrar qué cambió
 - Validación de configuración al arrancar y logging estructurado
 
-Definido pero sin implementar (stubs): proveedores OpenAI, Claude, Kimi y
-GitHub; persistencia de tareas; ejecución de agentes.
+Definido pero sin implementar (stubs): proveedores OpenAI, Kimi y GitHub;
+persistencia de tareas.
+
+El adaptador de Claude **está desactivado mientras no se declare
+`AFA_CLAUDE_BINARY_PATH`** y no se prepare a mano su sesión OAuth en
+`/opt/cmg-ai-factory/state/agent-home/.claude`. Sin eso, el endpoint responde
+409. Ninguna credencial se pasa por variables de entorno. Ver
+[ADR 0010](docs/adr/0010-claude-code-adapter.md).
+
+El agente **no hace commit, ni push, ni abre Pull Requests, y no tiene `Bash`**:
+deja los cambios en el workspace para que los revise una persona. Las
+verificaciones se lanzan aparte, con el Command Runner.
 
 Autenticación por API key con roles `admin`, `operator` y `viewer`.
 
@@ -39,6 +51,15 @@ Autenticación por API key con roles `admin`, `operator` y `viewer`.
 > `localhost` hasta que existan. Ver
 > [ADR 0002](docs/adr/0002-autenticacion-diferida.md) y
 > [ADR 0005](docs/adr/0005-autenticacion-api-keys.md).
+
+> ⚠️ **No hay aislamiento de red.** Ni para los comandos del catálogo ni para el
+> agente —que además necesita salir a la API de Anthropic para funcionar—. Los
+> repositorios y comandos ejecutados deben ser de confianza. Ver
+> [ADR 0009](docs/adr/0009-command-runner.md) y
+> [ADR 0010](docs/adr/0010-claude-code-adapter.md).
+
+> ⚠️ **Lanzar un agente puede tener la petición HTTP abierta hasta 15 minutos.**
+> Cualquier proxy inverso necesitará un timeout de lectura compatible.
 
 ## Estructura
 

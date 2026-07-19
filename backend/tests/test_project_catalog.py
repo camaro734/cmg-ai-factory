@@ -118,6 +118,17 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "para acotar stdout y stderr sin cargarlos en memoria. Es el ÚNICO "
         "módulo que lanza procesos, y no lee ningún fichero del proyecto."
     ),
+    "app/infrastructure/state/json_agent_run_registry.py": (
+        "Registro de ejecuciones de agente: lee y escribe su estado en JSON "
+        "(ADR 0010). No lee el catálogo ni ningún otro registro, y no importa yaml."
+    ),
+    "app/infrastructure/process/claude_code_executor.py": (
+        "Ejecutor de Claude Code (ADR 0010): abre ficheros temporales para "
+        "acotar stdout y stderr sin cargarlos en memoria. NO lee ningún fichero "
+        "del proyecto ni del workspace, y NO lee la sesión OAuth: la credencial "
+        "la localiza el propio Claude Code a través de CLAUDE_CONFIG_DIR, así "
+        "que este módulo nunca toca un secreto."
+    ),
 }
 
 

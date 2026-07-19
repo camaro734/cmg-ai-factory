@@ -239,6 +239,98 @@ anteriores. Sin base de datos. No guarda rutas, ni variables de entorno, ni el
 el socket de Docker equivale a privilegios elevados sobre la máquina. En `erp`,
 donde era el único comando, hoy no hay ninguno ejecutable.
 
+## Claude Code Adapter
+
+Lanza Claude Code **dentro del workspace de una ejecución `prepared`**, con un
+prompt construido por el servidor y un conjunto cerrado de herramientas (ver
+[ADR 0010](adr/0010-claude-code-adapter.md)).
+
+Es el primer componente que **modifica ficheros por cuenta de una IA**. Todo su
+diseño consiste en acotar qué agente, dónde, con qué instrucciones, con qué
+credencial y durante cuánto tiempo.
+
+**Credencial**: una sesión OAuth preparada **a mano** en
+`/opt/cmg-ai-factory/state/agent-home/.claude`. **Ninguna clave viaja por el
+entorno ni por `argv`**, y la plataforma no copia nada desde `~/.claude`. Si la
+sesión no está preparada, el fallo es seguro: `failed` y un mensaje genérico, sin
+rutas ni detalles de la credencial.
+
+**Qué se ejecuta**: `argv` fijo, construido en el dominio.
+`--tools Read,Edit,Write,Glob,Grep` fija el conjunto desde la lista blanca, y
+`--disallowedTools Bash,WebFetch,WebSearch,…` repite la prohibición desde el otro
+lado. **Sin `Bash`**: con él, la contención del workspace dejaría de ser la
+frontera real. Nunca `--add-dir` ni `--dangerously-skip-permissions`. Se añaden
+`--safe-mode` y `--strict-mcp-config` para dejar la sesión sin `CLAUDE.md`,
+skills, plugins, hooks ni servidores MCP.
+
+Los flags se verificaron contra `claude --help` de la versión instalada
+(**2.1.215**). `--max-turns` no existe ahí: el límite se expresa con
+`--max-budget-usd`.
+
+**El binario** se declara en `AFA_CLAUDE_BINARY_PATH` como ruta absoluta y se
+valida al arrancar —existe, es fichero, es ejecutable, y su destino real no cae
+en un área donde escriben los agentes—. **No se resuelve por `PATH`.** Sin
+declarar, el adaptador queda desactivado y el endpoint responde 409.
+
+**El prompt** lo compone el servidor en `domain/services/agent_prompt.py`: sin
+rutas, sin credenciales, sin entorno. Va por **stdin**, nunca en `argv`, que es
+legible con `ps`. La descripción del usuario va delimitada y las prohibiciones se
+repiten después de ella.
+
+**La descripción se verifica antes de usarse.** El endpoint la acepta —sin la
+tarea real el prompt no serviría—, pero el servidor recalcula el plan y exige
+tres coincidencias en tiempo constante: el digest de la descripción contra el que
+guardó la ejecución, y la huella del plan recalculado contra la almacenada **y**
+contra la enviada. Si algo falla: 409, sin proceso y sin registro. Nadie puede
+aprobar una tarea inocua y ejecutar otra.
+
+**Dónde**: la ruta nunca llega del cliente. Se reutiliza
+`domain/services/command_target.resolve_workdir`, con las **mismas cinco
+comprobaciones** del Command Runner, sin reimplementarlas.
+
+**Estados**: `running`, `succeeded`, `failed`, `timed_out`. Los tres finales son
+terminales; relanzar exige un `agent_run_request_id` nuevo.
+
+**Plazo**: `AFA_AGENT_TIMEOUT_SECONDS`, por defecto y como máximo **900 s**. Al
+vencer se señaliza al grupo de procesos, `SIGTERM` y luego `SIGKILL`.
+
+**Concurrencia: dos bloqueos.** Uno por ejecución —con la misma clave y
+directorio que el Command Runner, de modo que un comando y un agente no pueden
+trabajar a la vez sobre el mismo workspace— y otro global, para que solo haya un
+Claude Code en toda la máquina. Se toman siempre en ese orden.
+
+**Entorno**: construido desde cero. `PATH`, `HOME`, `CLAUDE_CONFIG_DIR`,
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, locale y las cuatro variables de git.
+Fuera: `AFA_API_KEYS`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN` y
+`SSH_AUTH_SOCK`. `GIT_SSH_COMMAND=false` hace que un `git push` desde el
+workspace falle en lugar de conectarse.
+
+**Cambios**: se registran recuentos y **rutas relativas**, nunca el diff. No hay
+`git add` ni `commit`: el workspace queda sucio a propósito y lo revisa una
+persona. Los mide `LocalWorkspaceChangeInspector`, un adaptador de **solo
+lectura** con su propia lista blanca (`status`, `diff`) — no se amplió la del
+`LocalWorkspaceGit`, que además escribe.
+
+**Registro**: un JSON por ejecución de agente en
+`/opt/cmg-ai-factory/state/agent_runs/`, con las mismas garantías que los
+anteriores. **No guarda la descripción, ni el prompt, ni el `argv`, ni el diff**:
+solo `prompt_digest`, `plan_fingerprint` y `prompt_chars`.
+
+**Identificador**: `arun--claude--<sha256 del agent_run_request_id, 12 hex>`.
+
+> ⚠️ **La petición HTTP se mantiene abierta hasta 15 minutos.** Cualquier proxy
+> inverso que se ponga por delante necesitará un timeout de lectura **igual o
+> mayor que `AFA_AGENT_TIMEOUT_SECONDS`**, o cortará la conexión mientras el
+> agente sigue trabajando.
+
+> ⚠️ **Aquí no hay aislamiento de red, y es más grave que en el Command Runner.**
+> Claude Code *tiene* que hablar con la API de Anthropic, así que ni siquiera
+> caben los ajustes cooperativos que allí reducían el riesgo. La plataforma debe
+> seguir en `127.0.0.1`.
+
+**Las verificaciones se ejecutan después con el Command Runner, no con Claude.**
+Son dos actos distintos y quedan en dos registros distintos.
+
 ## Estado actual
 
 Implementado:
@@ -249,6 +341,8 @@ Implementado:
 - Workspace Manager: crear, listar, consultar y eliminar worktrees `ai/*`
 - Execution Engine: registrar, aprobar, preparar y cancelar ejecuciones (sin LLM)
 - Command Runner: ejecutar comandos del catálogo en un workspace preparado
+- Claude Code Adapter: lanzar un agente en un workspace preparado y registrar
+  qué cambió (requiere `AFA_CLAUDE_BINARY_PATH` y una sesión preparada a mano)
 - Autenticación por API key y autorización por rol
 - Validación de configuración en el arranque
 - Logging estructurado (JSON fuera de desarrollo)
@@ -292,6 +386,9 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `POST /api/v1/executions/{id}/commands/{name}` | `run:command` |
 | `GET /api/v1/command-runs` | `read:command_runs` |
 | `GET /api/v1/command-runs/{run_id}` | `read:command_runs` |
+| `POST /api/v1/executions/{id}/agents/claude` | `run:agent` |
+| `GET /api/v1/agent-runs` | `read:agent_runs` |
+| `GET /api/v1/agent-runs/{agent_run_id}` | `read:agent_runs` |
 
 | Rol | `read:projects` | `read:project_status` | `read:project_commands` | `create:plan` |
 |---|---|---|---|---|
@@ -317,9 +414,18 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `operator` | ✅ | ❌ |
 | `admin` | ✅ | ✅ |
 
+| Rol | `read:agent_runs` | `run:agent` |
+|---|---|---|
+| `viewer` | ❌ | ❌ |
+| `operator` | ✅ | ❌ |
+| `admin` | ✅ | ✅ |
+
 Lanzar un comando **ejecuta código de un proyecto**; leer el resultado no ejecuta
 nada. Son dos actos distintos, y por eso son dos permisos. Ver
 [ADR 0009](adr/0009-command-runner.md).
+
+Lo mismo con el agente, y por una razón más fuerte: lanzarlo **modifica ficheros
+del proyecto**. Ver [ADR 0010](adr/0010-claude-code-adapter.md).
 
 Crear y eliminar workspaces **escribe en un repositorio**: por eso se reservan a
 `admin`. Ver [ADR 0007](adr/0007-workspace-manager.md).

@@ -12,6 +12,7 @@ from typing import Annotated
 from pydantic import BaseModel, StringConstraints
 
 from app.domain.entities.agent import AgentRole
+from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
 from app.domain.entities.command_run import CommandRunRecord, CommandRunStatus
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
@@ -441,3 +442,120 @@ class CommandRunResponse(BaseModel):
 
 class CommandRunListResponse(BaseModel):
     command_runs: list[CommandRunResponse]
+
+
+# --- Ejecuciones de agente -------------------------------------------------
+#
+# Sin la descripción de la tarea, sin el prompt, sin el `argv`, sin variables de
+# entorno, sin rutas absolutas y sin el diff (ADR 0010). De la tarea solo salen
+# el digest del prompt y su longitud; de los cambios, recuentos y rutas
+# **relativas**, que `WorkspaceChanges` impone como invariante.
+
+
+class RunAgentRequest(BaseModel):
+    """Petición de ejecución de Claude Code sobre el workspace de una ejecución.
+
+    Se acepta la `description` porque sin la tarea real el prompt no sirve de
+    nada, pero **no se confía en ella**: el servidor recalcula el plan y exige
+    que el digest de la descripción coincida con el que la ejecución guardó al
+    crearse, y que la huella del plan coincida con la almacenada y con la
+    enviada. Si algo no cuadra: 409, sin lanzar ningún proceso.
+
+    No se aceptan ni el modelo, ni las herramientas, ni el plazo, ni rutas, ni
+    argumentos: todo eso sale del catálogo, del dominio y de la configuración.
+
+    `requested_by` tampoco se acepta: sale de la credencial autenticada.
+    """
+
+    agent_run_request_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    # El límite duro y la normalización viven en
+    # `domain/services/agent_prompt.normalize_description`; aquí se acota antes
+    # de llegar al dominio para no arrastrar un texto enorme por toda la pila.
+    description: Annotated[str, StringConstraints(min_length=1, max_length=8_000)]
+    plan_fingerprint: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+    ]
+    project_hint: ProjectKey | None = None
+
+
+class WorkspaceChangesResponse(BaseModel):
+    """Qué tocó el agente. Recuentos y rutas relativas: nunca el diff."""
+
+    files_modified: int
+    files_created: int
+    files_deleted: int
+    lines_added: int
+    lines_removed: int
+    paths: list[str]
+    paths_truncated: bool
+
+
+class AgentRunResponse(BaseModel):
+    agent_run_id: str
+    agent_run_request_id: str
+    execution_id: str
+    workspace_id: str
+    project_key: ProjectKey
+    model: str
+    status: AgentRunStatus
+    exit_code: int | None
+    timeout_seconds: int
+    started_at: datetime
+    finished_at: datetime | None
+    duration_ms: int | None
+    requested_by: str
+    # Del prompt solo esto. El texto no sale de aquí porque no se guarda.
+    prompt_digest: str
+    plan_fingerprint: str
+    prompt_chars: int
+    stdout: str
+    stderr: str
+    stdout_truncated: bool
+    stderr_truncated: bool
+    changes: WorkspaceChangesResponse | None
+    warnings: list[str]
+
+    @classmethod
+    def from_entity(cls, record: AgentRunRecord) -> AgentRunResponse:
+        return cls(
+            agent_run_id=record.agent_run_id.value,
+            agent_run_request_id=record.agent_run_request_id,
+            execution_id=record.execution_id,
+            workspace_id=record.workspace_id.value,
+            project_key=record.project_key,
+            model=record.model,
+            status=record.status,
+            exit_code=record.exit_code,
+            timeout_seconds=record.timeout_seconds,
+            started_at=record.started_at,
+            finished_at=record.finished_at,
+            duration_ms=record.duration_ms,
+            requested_by=record.requested_by,
+            prompt_digest=record.prompt_digest,
+            plan_fingerprint=record.plan_fingerprint,
+            prompt_chars=record.prompt_chars,
+            stdout=record.output.stdout,
+            stderr=record.output.stderr,
+            stdout_truncated=record.output.stdout_truncated,
+            stderr_truncated=record.output.stderr_truncated,
+            changes=(
+                None
+                if record.changes is None
+                else WorkspaceChangesResponse(
+                    files_modified=record.changes.files_modified,
+                    files_created=record.changes.files_created,
+                    files_deleted=record.changes.files_deleted,
+                    lines_added=record.changes.lines_added,
+                    lines_removed=record.changes.lines_removed,
+                    paths=list(record.changes.paths),
+                    paths_truncated=record.changes.paths_truncated,
+                )
+            ),
+            warnings=list(record.warnings),
+        )
+
+
+class AgentRunListResponse(BaseModel):
+    agent_runs: list[AgentRunResponse]

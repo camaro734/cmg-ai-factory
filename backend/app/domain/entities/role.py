@@ -40,6 +40,11 @@ class Permission(StrEnum):
     # distintos y por eso son dos permisos, no uno compartido.
     READ_COMMAND_RUNS = "read:command_runs"
     RUN_COMMAND = "run:command"
+    # Claude Code Adapter (ADR 0010). Mismo criterio que el Command Runner, y por
+    # una razón más fuerte: lanzar un agente **modifica ficheros** del proyecto,
+    # mientras que leer el resultado no modifica nada.
+    READ_AGENT_RUNS = "read:agent_runs"
+    RUN_AGENT = "run:agent"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -61,6 +66,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # Consultar resultados de comandos sí; lanzarlos no: eso ejecuta
             # código del proyecto.
             Permission.READ_COMMAND_RUNS,
+            # Consultar lo que hizo un agente sí; lanzarlo no: eso modifica
+            # ficheros del proyecto.
+            Permission.READ_AGENT_RUNS,
         }
     ),
     Role.ADMIN: frozenset(
@@ -81,6 +89,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.CANCEL_EXECUTION,
             Permission.READ_COMMAND_RUNS,
             Permission.RUN_COMMAND,
+            Permission.READ_AGENT_RUNS,
+            Permission.RUN_AGENT,
         }
     ),
 }
