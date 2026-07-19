@@ -33,9 +33,9 @@ def _comandos(*nombres: CommandName) -> ProjectCommandSet:
 def test_un_comando_declarado_y_sin_capacidad_exigida_se_incluye() -> None:
     comandos = _comandos(CommandName.LINT)
 
-    assert verification_rules.verification_commands(
-        comandos, ProjectCapabilities(frozenset())
-    ) == (CommandName.LINT,)
+    assert verification_rules.verification_commands(comandos, ProjectCapabilities(frozenset())) == (
+        CommandName.LINT,
+    )
 
 
 def test_el_orden_es_siempre_el_canonico() -> None:
@@ -87,6 +87,6 @@ def test_test_sin_la_capacidad_run_tests_no_se_incluye() -> None:
 
 
 def test_un_proyecto_sin_comandos_declarados_no_tiene_verificaciones() -> None:
-    assert verification_rules.verification_commands(
-        ProjectCommandSet(), TODAS_LAS_CAPACIDADES
-    ) == ()
+    assert (
+        verification_rules.verification_commands(ProjectCommandSet(), TODAS_LAS_CAPACIDADES) == ()
+    )
