@@ -18,9 +18,13 @@ from app.application.use_cases.project_queries import (
     GetRepositoryStatus,
     ListProjects,
 )
+from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
+from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
 from app.core.config import Settings
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.repository_inspector import RepositoryInspector
+from app.domain.ports.workspace_git import WorkspaceGit
+from app.domain.ports.workspace_registry import WorkspaceRegistry
 
 
 def get_settings(request: Request) -> Settings:
@@ -64,3 +68,44 @@ def get_plan_work_request(
     catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
 ) -> PlanWorkRequest:
     return PlanWorkRequest(catalog)
+
+
+# --- Workspaces ------------------------------------------------------------
+
+
+def get_workspace_git(request: Request) -> WorkspaceGit:
+    return request.app.state.workspace_git  # type: ignore[no-any-return]
+
+
+def get_workspace_registry(request: Request) -> WorkspaceRegistry:
+    return request.app.state.workspace_registry  # type: ignore[no-any-return]
+
+
+def get_create_workspace(
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+) -> CreateWorkspace:
+    return CreateWorkspace(catalog, git, registry)
+
+
+def get_remove_workspace(
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+) -> RemoveWorkspace:
+    return RemoveWorkspace(catalog, git, registry)
+
+
+def get_list_workspaces(
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+) -> ListWorkspaces:
+    return ListWorkspaces(git, registry)
+
+
+def get_workspace(
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+) -> GetWorkspace:
+    return GetWorkspace(git, registry)

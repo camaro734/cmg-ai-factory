@@ -20,11 +20,15 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.domain.entities import project_metadata as project_metadata_module
-from app.domain.entities.project_capabilities import ProjectCapabilities
+from app.domain.entities.project_capabilities import Capability, ProjectCapabilities
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.role import Role
+from app.domain.ports.project_catalog import ProjectCatalog
+from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
+from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 from app.main import create_app
 
 GIT_IDENTITY = {
@@ -155,3 +159,76 @@ def raw_operator_client(auth_env: None, api_keys: dict[Role, str]) -> Iterator[T
     with TestClient(create_app(), raise_server_exceptions=False) as client:
         client.headers["X-API-Key"] = api_keys[Role.OPERATOR]
         yield client
+
+
+# --- Workspaces -------------------------------------------------------------
+#
+# Todo ocurre en tmp_path. Ningún test crea ni modifica nada bajo
+# /opt/cmg-ai-factory: ni repositorios, ni workspaces, ni registro.
+
+
+@pytest.fixture
+def workspace_git() -> LocalWorkspaceGit:
+    return LocalWorkspaceGit()
+
+
+@pytest.fixture
+def workspace_registry(tmp_path: Path) -> JsonWorkspaceRegistry:
+    return JsonWorkspaceRegistry(tmp_path / "state" / "workspaces")
+
+
+@pytest.fixture
+def proyecto_con_workspaces(
+    repositorio_temporal: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> ProjectMetadata:
+    """Proyecto real, en tmp_path, con la capacidad 'create_workspace'.
+
+    ALLOWED_ROOT se reubica en tmp_path para poder construir la entidad de
+    verdad —con sus invariantes— sin tocar /opt/cmg-ai-factory.
+    """
+    monkeypatch.setattr(project_metadata_module, "ALLOWED_ROOT", tmp_path)
+    return ProjectMetadata(
+        key=ProjectKey.ERP,
+        name="Proyecto de prueba",
+        local_path=repositorio_temporal,
+        workspace_path=tmp_path / "workspaces" / "erp",
+        repository=REPOSITORIO_DE_PRUEBA,
+        default_branch="main",
+        capabilities=ProjectCapabilities(frozenset({Capability.READ, Capability.CREATE_WORKSPACE})),
+    )
+
+
+class CatalogoDeUnProyecto(ProjectCatalog):
+    """Catálogo mínimo en memoria, para no depender de config/projects.yaml."""
+
+    def __init__(self, project: ProjectMetadata) -> None:
+        self._project = project
+
+    def list_all(self) -> tuple[ProjectMetadata, ...]:
+        return (self._project,)
+
+    def get(self, key: ProjectKey) -> ProjectMetadata | None:
+        return self._project if key == self._project.key else None
+
+
+@pytest.fixture
+def catalogo_temporal(proyecto_con_workspaces: ProjectMetadata) -> CatalogoDeUnProyecto:
+    return CatalogoDeUnProyecto(proyecto_con_workspaces)
+
+
+@pytest.fixture
+def crear_workspace(
+    catalogo_temporal: CatalogoDeUnProyecto,
+    workspace_git: LocalWorkspaceGit,
+    workspace_registry: JsonWorkspaceRegistry,
+) -> CreateWorkspace:
+    return CreateWorkspace(catalogo_temporal, workspace_git, workspace_registry)
+
+
+@pytest.fixture
+def eliminar_workspace(
+    catalogo_temporal: CatalogoDeUnProyecto,
+    workspace_git: LocalWorkspaceGit,
+    workspace_registry: JsonWorkspaceRegistry,
+) -> RemoveWorkspace:
+    return RemoveWorkspace(catalogo_temporal, workspace_git, workspace_registry)

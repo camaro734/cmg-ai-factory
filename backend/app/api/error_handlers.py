@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
-from app.core.exceptions import AIFactoryError, NotFoundError
+from app.core.exceptions import AIFactoryError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.domain.exceptions import (
     AuthenticationError,
@@ -61,6 +61,19 @@ async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def conflict_handler(request: Request, exc: Exception) -> JSONResponse:
+    """409: el estado actual impide la operación.
+
+    El mensaje es siempre uno de los nuestros. El detalle de por qué falló git
+    —incluido su stderr, que puede contener rutas— se queda en el log.
+    """
+    logger.info("conflicto_de_estado", path=request.url.path, error=str(exc))
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": str(exc)},
+    )
+
+
 async def ai_factory_error_handler(request: Request, exc: Exception) -> JSONResponse:
     """500 genérico para el resto de errores de la plataforma.
 
@@ -89,5 +102,6 @@ def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AuthorizationError, authorization_handler)
     app.add_exception_handler(DomainValidationError, domain_validation_handler)
     app.add_exception_handler(NotFoundError, not_found_handler)
+    app.add_exception_handler(ConflictError, conflict_handler)
     app.add_exception_handler(AIFactoryError, ai_factory_error_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)

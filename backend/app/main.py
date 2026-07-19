@@ -24,8 +24,14 @@ from app.core.logging import configure_logging, get_logger
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
 from app.infrastructure.git.local_repository_inspector import LocalRepositoryInspector
+from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
+from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 
 logger = get_logger(__name__)
+
+# Métodos admitidos por CORS. Enumerados a propósito, nunca "*": PUT y PATCH no
+# existen en esta API, y si algún día existieran deben añadirse aquí a mano.
+ALLOWED_CORS_METHODS = ["GET", "POST", "DELETE", "OPTIONS"]
 
 
 @asynccontextmanager
@@ -64,13 +70,23 @@ def create_app() -> FastAPI:
     app.state.project_catalog = YamlProjectCatalog(settings.projects_config_path)
     app.state.repository_inspector = LocalRepositoryInspector()
     app.state.authenticator = ApiKeyAuthenticator(settings.api_keys)
+    app.state.workspace_git = LocalWorkspaceGit()
+    # Construir el registro no toca el disco: el directorio se crea al primer uso.
+    app.state.workspace_registry = JsonWorkspaceRegistry(settings.workspace_state_path)
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
+    #
+    # Los métodos se enumeran uno a uno, nunca "*": la lista es exactamente la
+    # que necesita la API de hoy (workspaces añade POST y DELETE; OPTIONS es el
+    # preflight). Un método nuevo exige tocar esta línea, y eso se ve en el diff.
+    #
+    # Esto NO amplía los orígenes ni expone la plataforma: sigue escuchando solo
+    # en 127.0.0.1 (ADR 0002, pendiente de TLS y rate limiting).
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET"],
+        allow_methods=ALLOWED_CORS_METHODS,
         allow_headers=["*"],
     )
 
