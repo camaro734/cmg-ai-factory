@@ -1,5 +1,7 @@
 # CMG AI Factory
 
+> 🧪 CMG AI Factory está en fase piloto.
+
 Plataforma de ingeniería asistida por IA para los proyectos de CMG Hidráulica.
 
 ## Proyectos gestionados
