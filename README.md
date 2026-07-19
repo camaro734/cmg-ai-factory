@@ -141,3 +141,5 @@ Detalle en [ADR 0006](docs/adr/0006-project-manager.md).
 - [Decisiones de arquitectura (ADR)](docs/adr/)
 
 Prueba automática de entrega realizada correctamente.
+
+Prueba final de entrega automática.
