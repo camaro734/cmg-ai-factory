@@ -12,6 +12,7 @@ from typing import Annotated
 from pydantic import BaseModel, StringConstraints
 
 from app.domain.entities.agent import AgentRole
+from app.domain.entities.command_run import CommandRunRecord, CommandRunStatus
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
 from app.domain.entities.project_command import ProjectCommandSet
@@ -367,3 +368,76 @@ class ExecutionResponse(BaseModel):
 
 class ExecutionListResponse(BaseModel):
     executions: list[ExecutionResponse]
+
+
+# --- Ejecuciones de comando ------------------------------------------------
+#
+# Sin rutas, sin variables de entorno, sin el `argv` ejecutado —que vive en el
+# catálogo— y sin la salida completa: solo un resumen acotado y ya redactado
+# (ADR 0009). `CommandOutput` rechaza en su constructor todo lo que supere el
+# límite o contenga rutas absolutas, así que estos campos no pueden traerlas.
+
+
+class RunCommandRequest(BaseModel):
+    """Petición de ejecución de un comando del catálogo.
+
+    **El único dato que se acepta es un identificador de petición.** Ni el
+    comando como cadena, ni argumentos extra, ni el directorio, ni variables de
+    entorno: todo eso sale del catálogo, que es la fuente de verdad. El comando
+    se elige por nombre en la URL, y ese nombre pertenece a un conjunto cerrado.
+
+    `run_request_id` es obligatorio y da el identificador de la ejecución de
+    comando: uno ya usado devuelve 409 y no vuelve a lanzar nada.
+
+    `requested_by` tampoco se acepta: sale de la credencial autenticada.
+    """
+
+    run_request_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+
+
+class CommandRunResponse(BaseModel):
+    run_id: str
+    run_request_id: str
+    execution_id: str
+    workspace_id: str
+    project_key: ProjectKey
+    command_name: str
+    status: CommandRunStatus
+    exit_code: int | None
+    timeout_seconds: int
+    started_at: datetime
+    finished_at: datetime | None
+    duration_ms: int | None
+    requested_by: str
+    stdout: str
+    stderr: str
+    stdout_truncated: bool
+    stderr_truncated: bool
+
+    @classmethod
+    def from_entity(cls, record: CommandRunRecord) -> CommandRunResponse:
+        return cls(
+            run_id=record.run_id.value,
+            run_request_id=record.run_request_id,
+            execution_id=record.execution_id,
+            workspace_id=record.workspace_id.value,
+            project_key=record.project_key,
+            command_name=record.command_name.value,
+            status=record.status,
+            exit_code=record.exit_code,
+            timeout_seconds=record.timeout_seconds,
+            started_at=record.started_at,
+            finished_at=record.finished_at,
+            duration_ms=record.duration_ms,
+            requested_by=record.requested_by,
+            stdout=record.output.stdout,
+            stderr=record.output.stderr,
+            stdout_truncated=record.output.stdout_truncated,
+            stderr_truncated=record.output.stderr_truncated,
+        )
+
+
+class CommandRunListResponse(BaseModel):
+    command_runs: list[CommandRunResponse]

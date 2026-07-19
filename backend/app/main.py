@@ -25,6 +25,9 @@ from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
 from app.infrastructure.git.local_repository_inspector import LocalRepositoryInspector
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
+from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
+from app.infrastructure.state.file_command_lock import FileCommandLock
+from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 
@@ -75,6 +78,14 @@ def create_app() -> FastAPI:
     # Construir el registro no toca el disco: el directorio se crea al primer uso.
     app.state.workspace_registry = JsonWorkspaceRegistry(settings.workspace_state_path)
     app.state.execution_registry = JsonExecutionRegistry(settings.execution_state_path)
+    app.state.command_run_registry = JsonCommandRunRegistry(settings.command_run_state_path)
+    app.state.command_lock = FileCommandLock(settings.command_lock_path)
+    # El entorno del ejecutor sale de la configuración validada, nunca del
+    # entorno de este proceso: ver ADR 0009.
+    app.state.command_executor = SandboxedCommandExecutor(
+        path=settings.command_runner_path,
+        home=settings.command_runner_home,
+    )
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #

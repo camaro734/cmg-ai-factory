@@ -59,8 +59,9 @@ rama principal, `toolchain`, `allowed_commands`, `capabilities` y
 `preferred_agents`.
 
 **Los comandos son listas de argumentos, nunca cadenas de shell**, y solo se
-declaran los verificados en cada repositorio. En este hito son **datos: nada
-los ejecuta**.
+declaran los verificados en cada repositorio. Quien los ejecuta —y solo los
+declarados aquí— es el [Command Runner](#command-runner); el catálogo sigue
+siendo la única fuente de verdad sobre qué comando es qué.
 
 `RepositoryInspector` da el estado del repositorio en **solo lectura y sin
 red**: `ahead`/`behind` se calculan contra referencias locales ya existentes, y
@@ -177,6 +178,67 @@ ejecución dice **qué fases tiene** sin acumular lo que escribió el usuario.
 Una ejecución interrumpida en `preparing_workspace` no se recupera sola: se
 marca con un aviso y decide una persona.
 
+## Command Runner
+
+Ejecuta **solo** comandos declarados en `allowed_commands`, dentro del workspace
+de una ejecución en estado `prepared` (ver [ADR 0009](adr/0009-command-runner.md)).
+
+Es el primer componente que **ejecuta código de un proyecto**. Todo su diseño
+consiste en acotar qué código, dónde, con qué entorno y durante cuánto tiempo.
+
+**Nada de lo que manda el cliente influye en qué se ejecuta.** El cuerpo de la
+petición tiene un solo campo, `run_request_id`. El comando se elige por nombre, y
+el nombre pertenece a un conjunto cerrado; el `argv` y el `workdir` salen del
+catálogo tal cual. **Nunca hay shell**: `shell=False` explícito y `argv` como
+lista, sin ninguna cadena de comando construida en ningún punto.
+
+**Dónde**: la ruta nunca llega desde fuera, se resuelve
+`execution_id → ejecución → workspace_id → workspace gestionado`. El repositorio
+principal queda descartado por **cinco vías independientes**: contención dentro
+de `workspace_path`, exclusión explícita de `local_path`, la entrada de
+`git worktree list`, el prefijo `ai/` de la rama, y que sea la rama de esa
+ejecución. Están en `domain/services/command_target.py`, no en el caso de uso.
+
+**Estados**: `running`, `succeeded`, `failed`, `timed_out`. Cuatro, todos
+alcanzables: sin cola no hay nada esperando y sin ejecución en segundo plano no
+hay nada que cancelar. Los tres finales son terminales; relanzar exige un
+`run_request_id` nuevo.
+
+**Plazos**: 120 s para `lint` y `typecheck`, 300 s para `test` y `build`. Viven
+en el dominio, no en el catálogo. Al vencer se señaliza al **grupo de procesos**
+—de ahí `start_new_session=True`—, primero `SIGTERM` y luego `SIGKILL`. La
+petición HTTP se mantiene abierta hasta que el comando termina.
+
+**Concurrencia**: un comando por ejecución, con un fichero de bloqueo `O_EXCL`.
+Si ya hay uno, 409 sin lanzar nada y sin tocar el bloqueo existente. Se libera
+siempre, también ante fallo o plazo vencido. Un bloqueo huérfano no se borra
+solo.
+
+**Entorno**: construido desde cero, nunca heredado. Una lista explícita de
+variables, fijada por un test. Ni `AFA_API_KEYS`, ni claves de proveedores, ni
+`SSH_AUTH_SOCK`. `PATH` se declara en configuración y se valida al arrancar; solo
+directorios absolutos.
+
+**Salida**: acotar (32 KiB por extremo, en ficheros temporales) → redactar
+(rutas y secretos) → recortar (8 KiB por flujo, cabeza y cola). El orden importa:
+recortar primero podría partir un secreto y dejar visible la mitad. `CommandOutput`
+rechaza en su constructor lo que supere el límite o contenga rutas absolutas.
+
+**Registro**: un JSON por ejecución de comando en
+`/opt/cmg-ai-factory/state/command_runs/`, con las mismas garantías que los
+anteriores. Sin base de datos. No guarda rutas, ni variables de entorno, ni el
+`argv`, ni la salida completa.
+
+> ⚠️ **No hay aislamiento real de red.** `UV_OFFLINE`, `npm_config_offline` y las
+> variables de git reducen el riesgo, pero son ajustes cooperativos: una
+> herramienta puede ignorarlos. Los repositorios y comandos ejecutados deben ser
+> **de confianza**, la plataforma debe seguir en `127.0.0.1`, y el aislamiento
+> mediante contenedores o namespaces es un hito posterior.
+
+`compose_config` **no se ejecuta** en v1, aunque siga declarado en el catálogo:
+el socket de Docker equivale a privilegios elevados sobre la máquina. En `erp`,
+donde era el único comando, hoy no hay ninguno ejecutable.
+
 ## Estado actual
 
 Implementado:
@@ -186,6 +248,7 @@ Implementado:
 - `POST /api/v1/orchestrator/plan` (planificación determinista, sin LLM)
 - Workspace Manager: crear, listar, consultar y eliminar worktrees `ai/*`
 - Execution Engine: registrar, aprobar, preparar y cancelar ejecuciones (sin LLM)
+- Command Runner: ejecutar comandos del catálogo en un workspace preparado
 - Autenticación por API key y autorización por rol
 - Validación de configuración en el arranque
 - Logging estructurado (JSON fuera de desarrollo)
@@ -226,6 +289,9 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `POST /api/v1/executions/{id}/approve` | `approve:execution` |
 | `POST /api/v1/executions/{id}/prepare` | `prepare:execution` |
 | `POST /api/v1/executions/{id}/cancel` | `cancel:execution` |
+| `POST /api/v1/executions/{id}/commands/{name}` | `run:command` |
+| `GET /api/v1/command-runs` | `read:command_runs` |
+| `GET /api/v1/command-runs/{run_id}` | `read:command_runs` |
 
 | Rol | `read:projects` | `read:project_status` | `read:project_commands` | `create:plan` |
 |---|---|---|---|---|
@@ -244,6 +310,16 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `viewer` | ❌ | ❌ | ❌ | ❌ | ❌ |
 | `operator` | ✅ | ❌ | ❌ | ❌ | ❌ |
 | `admin` | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+| Rol | `read:command_runs` | `run:command` |
+|---|---|---|
+| `viewer` | ❌ | ❌ |
+| `operator` | ✅ | ❌ |
+| `admin` | ✅ | ✅ |
+
+Lanzar un comando **ejecuta código de un proyecto**; leer el resultado no ejecuta
+nada. Son dos actos distintos, y por eso son dos permisos. Ver
+[ADR 0009](adr/0009-command-runner.md).
 
 Crear y eliminar workspaces **escribe en un repositorio**: por eso se reservan a
 `admin`. Ver [ADR 0007](adr/0007-workspace-manager.md).
