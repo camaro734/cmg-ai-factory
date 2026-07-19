@@ -1,10 +1,13 @@
 """STUBS de publicación y forja. NO hay integración real.
 
-Sin tokens, sin red, sin escritura en repositorios remotos. Igual que el
-adaptador de Claude queda desactivado hasta declarar su binario (ADR 0010), la
-entrega queda desactivada hasta que un administrador prepare las credenciales de
-GitHub **en el servidor** y active `AFA_DELIVERY_ENABLED` (ADR 0011). Mientras
-tanto, el endpoint responde 409 y estos adaptadores no se llegan a invocar.
+Sin tokens, sin red, sin escritura en repositorios remotos. Se usan mientras
+`AFA_DELIVERY_ENABLED` esté desactivado (el valor por defecto): entonces el
+endpoint responde 409 y estos adaptadores no se llegan a invocar. Con la
+entrega activada, `app/main.py` monta en su lugar los adaptadores reales
+(`app/infrastructure/git/git_publisher.py` y
+`app/infrastructure/git/github_cli_provider.py`), y solo entonces hace falta
+que un administrador haya preparado las credenciales de GitHub **en el
+servidor** (ADR 0011).
 """
 
 from __future__ import annotations
