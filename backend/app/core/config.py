@@ -5,6 +5,7 @@ Se valida al arrancar: si algo falta o es inválido, el proceso no debe levantar
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -20,6 +21,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # caracteres, así que el mínimo no estorba a una clave generada correctamente y
 # sí rechaza contraseñas escritas a mano.
 MIN_API_KEY_LENGTH = 32
+
+#: Techo duro del plazo de un agente, y también su valor por defecto. La petición
+#: HTTP se mantiene abierta todo ese tiempo (ADR 0010): por encima de quince
+#: minutos deja de ser razonable pedírselo a un cliente o a un proxy inverso.
+MAX_AGENT_TIMEOUT_SECONDS = 900
 
 
 #: Raíces bajo las que trabajan los agentes. Nada de aquí puede estar en el PATH
@@ -116,6 +122,48 @@ class Settings(BaseSettings):
     # proyecto tiene por qué poder leer si podemos evitarlo.
     command_runner_home: Path = Path("/opt/cmg-ai-factory/state/command-home")
 
+    # --- Claude Code Adapter (ADR 0010) ------------------------------------
+
+    # Registro de ejecuciones de agente. Mismo criterio que los anteriores: lo
+    # crea el adaptador, con permisos 0700, la primera vez que se guarda algo.
+    agent_run_state_path: Path = Path("/opt/cmg-ai-factory/state/agent_runs")
+
+    # PATH del proceso del agente. Deliberadamente **más estrecho** que el del
+    # Command Runner: el binario de Claude Code llega como ruta absoluta ya
+    # validada, así que aquí no hace falta encontrar nada. No se declaran ni la
+    # ruta de `uv` ni la de Node.
+    agent_runner_path: str = "/usr/local/bin:/usr/bin:/bin"
+
+    # HOME del proceso del agente, y sitio donde vive su sesión OAuth. Propio de
+    # la fábrica, nunca el del usuario: ahí están ~/.ssh y ~/.config.
+    #
+    # La sesión se prepara A MANO, una sola vez, después del merge. La plataforma
+    # NO copia nada desde ~/.claude: un adaptador que copiara credenciales del
+    # usuario sería justo lo que el ADR 0010 existe para evitar.
+    agent_home: Path = Path("/opt/cmg-ai-factory/state/agent-home")
+
+    # Ruta ABSOLUTA al binario de Claude Code. Sin declarar, el adaptador queda
+    # desactivado y el endpoint responde 409: es un fallo mucho más seguro que
+    # resolver `claude` por el PATH en tiempo de ejecución.
+    claude_binary_path: Path | None = None
+
+    # Plazo del agente. Por defecto 900 s, y 900 s es también el techo duro.
+    agent_timeout_seconds: int = MAX_AGENT_TIMEOUT_SECONDS
+
+    # Techo de gasto por ejecución. Sustituye a `--max-turns`, que no existe en
+    # la versión instalada de Claude Code (ver ADR 0010).
+    agent_max_budget_usd: float = 5.0
+
+    @property
+    def claude_config_dir(self) -> Path:
+        """Dónde vive la sesión OAuth de Claude Code.
+
+        Derivado de `agent_home` y no configurable por separado: son dos rutas
+        que solo tienen sentido juntas, y poder apuntarlas a sitios distintos
+        únicamente permitiría equivocarse.
+        """
+        return self.agent_home / ".claude"
+
     # Orígenes permitidos por CORS en desarrollo.
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
@@ -153,58 +201,137 @@ class Settings(BaseSettings):
     @field_validator("command_runner_path")
     @classmethod
     def _runner_path_is_usable(cls, value: str) -> str:
-        """El PATH de los comandos se valida al arrancar, no al usarse.
+        return _validated_path(value, "AFA_COMMAND_RUNNER_PATH")
 
-        Un directorio relativo en el PATH se resolvería contra el directorio de
-        trabajo del comando —es decir, contra un workspace donde un agente puede
-        haber escrito— y convertiría cualquier fichero ejecutable de ese
-        directorio en un binario candidato. Se rechaza al arrancar.
+    @field_validator("agent_runner_path")
+    @classmethod
+    def _agent_path_is_usable(cls, value: str) -> str:
+        """El PATH del agente se valida igual que el de los comandos.
+
+        Es un ajuste aparte y no una reutilización del anterior porque son dos
+        decisiones distintas: el Command Runner necesita encontrar `uv` y `npm`,
+        y el agente no necesita encontrar nada —su binario llega como ruta
+        absoluta—. Mantenerlos separados permite dejar este mucho más estrecho.
         """
-        entradas = [entrada for entrada in value.split(":") if entrada]
-        if not entradas:
-            raise ValueError("AFA_COMMAND_RUNNER_PATH no puede estar vacío.")
+        return _validated_path(value, "AFA_AGENT_RUNNER_PATH")
 
-        # El directorio actual va antes que la comprobación genérica: también es
-        # una ruta relativa, pero decir "no puede incluir el directorio actual"
-        # es más útil que "hay una entrada relativa", y es el caso peligroso por
-        # excelencia — se resolvería contra el workspace.
-        if "." in entradas:
-            raise ValueError("AFA_COMMAND_RUNNER_PATH no puede incluir el directorio actual.")
+    @field_validator("claude_binary_path")
+    @classmethod
+    def _claude_binary_is_usable(cls, value: Path | None) -> Path | None:
+        """El binario del agente se valida al arrancar, no al usarse.
 
-        relativas = [entrada for entrada in entradas if not Path(entrada).is_absolute()]
-        if relativas:
+        Sin declarar (`None`) el adaptador queda **desactivado**: la aplicación
+        arranca y el endpoint responde 409. Es deliberado — obligar a declararlo
+        impediría arrancar en cualquier máquina sin Claude Code instalado, y un
+        adaptador desactivado es un fallo mucho más seguro que uno que resuelve
+        el binario en tiempo de ejecución.
+
+        Declarado, se comprueba entero aquí: si algo falla, el proceso no levanta.
+        """
+        if value is None:
+            return None
+
+        if not value.is_absolute():
+            raise ValueError("AFA_CLAUDE_BINARY_PATH debe ser una ruta absoluta.")
+
+        if not value.is_file():
+            raise ValueError(f"AFA_CLAUDE_BINARY_PATH no apunta a un fichero: {value}")
+
+        if not os.access(value, os.X_OK):
+            raise ValueError(f"AFA_CLAUDE_BINARY_PATH no es ejecutable: {value}")
+
+        # El destino real, resueltos los enlaces simbólicos. Un enlace que
+        # apuntara a un directorio donde los agentes escriben convertiría
+        # cualquier fichero que dejaran ahí en el binario que se ejecuta.
+        destino = value.resolve(strict=False)
+        if _is_agent_writable(str(destino)):
             raise ValueError(
-                "AFA_COMMAND_RUNNER_PATH solo admite directorios absolutos; "
-                f"hay {len(relativas)} entrada(s) relativa(s)."
+                "AFA_CLAUDE_BINARY_PATH apunta (directamente o por enlace "
+                "simbólico) a un directorio donde los agentes escriben."
             )
 
-        # Los comodines no los expande nadie: el PATH no pasa por una shell, así
-        # que '/opt/*/bin' sería un directorio con un asterisco en el nombre. Se
-        # rechaza porque quien lo escribe cree que hace otra cosa, y confiar en
-        # un PATH que no significa lo que parece es peor que no tenerlo.
-        with_wildcards = [e for e in entradas if any(c in e for c in "*?[]")]
-        if with_wildcards:
+        return value
+
+    @field_validator("agent_timeout_seconds")
+    @classmethod
+    def _agent_timeout_is_sane(cls, value: int) -> int:
+        """Plazo del agente: positivo y con techo duro.
+
+        El techo no es una preferencia: la petición HTTP se mantiene abierta todo
+        ese tiempo, y por encima de quince minutos deja de ser razonable pedirle
+        eso a un cliente o a un proxy.
+        """
+        if value <= 0:
+            raise ValueError("AFA_AGENT_TIMEOUT_SECONDS debe ser positivo.")
+        if value > MAX_AGENT_TIMEOUT_SECONDS:
             raise ValueError(
-                "AFA_COMMAND_RUNNER_PATH no admite comodines: el PATH no pasa "
-                "por una shell y no se expanden."
+                f"AFA_AGENT_TIMEOUT_SECONDS no puede superar {MAX_AGENT_TIMEOUT_SECONDS} segundos."
             )
+        return value
 
-        # Un directorio donde un agente puede escribir es un directorio donde
-        # puede dejar un binario con el nombre de una herramienta legítima.
-        inseguros = [e for e in entradas if _is_agent_writable(e)]
-        if inseguros:
-            raise ValueError(
-                "AFA_COMMAND_RUNNER_PATH incluye directorios donde los agentes "
-                "escriben (workspaces o repositorios de proyecto). Un binario "
-                "dejado ahí suplantaría a una herramienta legítima."
-            )
+    @field_validator("agent_max_budget_usd")
+    @classmethod
+    def _agent_budget_is_sane(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("AFA_AGENT_MAX_BUDGET_USD debe ser positivo.")
+        return value
 
-        # Un duplicado no rompe la búsqueda, pero delata que la lista se ha
-        # editado a ciegas — y la lista es justo lo que debería revisarse entera.
-        if len(set(entradas)) != len(entradas):
-            raise ValueError("AFA_COMMAND_RUNNER_PATH repite algún directorio.")
 
-        return ":".join(entradas)
+def _validated_path(value: str, variable: str) -> str:
+    """Valida un PATH de proceso hijo. Compartido por los dos ajustes que lo usan.
+
+    Un directorio relativo en el PATH se resolvería contra el directorio de
+    trabajo del proceso —es decir, contra un workspace donde un agente puede
+    haber escrito— y convertiría cualquier fichero ejecutable de ese directorio
+    en un binario candidato. Se rechaza al arrancar.
+
+    `variable` es el nombre del ajuste, solo para que el mensaje de error diga
+    cuál de los dos hay que corregir.
+    """
+    entradas = [entrada for entrada in value.split(":") if entrada]
+    if not entradas:
+        raise ValueError(f"{variable} no puede estar vacío.")
+
+    # El directorio actual va antes que la comprobación genérica: también es una
+    # ruta relativa, pero decir "no puede incluir el directorio actual" es más
+    # útil que "hay una entrada relativa", y es el caso peligroso por excelencia
+    # — se resolvería contra el workspace.
+    if "." in entradas:
+        raise ValueError(f"{variable} no puede incluir el directorio actual.")
+
+    relativas = [entrada for entrada in entradas if not Path(entrada).is_absolute()]
+    if relativas:
+        raise ValueError(
+            f"{variable} solo admite directorios absolutos; "
+            f"hay {len(relativas)} entrada(s) relativa(s)."
+        )
+
+    # Los comodines no los expande nadie: el PATH no pasa por una shell, así que
+    # '/opt/*/bin' sería un directorio con un asterisco en el nombre. Se rechaza
+    # porque quien lo escribe cree que hace otra cosa, y confiar en un PATH que
+    # no significa lo que parece es peor que no tenerlo.
+    with_wildcards = [e for e in entradas if any(c in e for c in "*?[]")]
+    if with_wildcards:
+        raise ValueError(
+            f"{variable} no admite comodines: el PATH no pasa por una shell y no se expanden."
+        )
+
+    # Un directorio donde un agente puede escribir es un directorio donde puede
+    # dejar un binario con el nombre de una herramienta legítima.
+    inseguros = [e for e in entradas if _is_agent_writable(e)]
+    if inseguros:
+        raise ValueError(
+            f"{variable} incluye directorios donde los agentes escriben "
+            "(workspaces o repositorios de proyecto). Un binario dejado ahí "
+            "suplantaría a una herramienta legítima."
+        )
+
+    # Un duplicado no rompe la búsqueda, pero delata que la lista se ha editado a
+    # ciegas — y la lista es justo lo que debería revisarse entera.
+    if len(set(entradas)) != len(entradas):
+        raise ValueError(f"{variable} repite algún directorio.")
+
+    return ":".join(entradas)
 
 
 def load_settings() -> Settings:

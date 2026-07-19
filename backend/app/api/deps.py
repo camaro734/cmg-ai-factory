@@ -11,6 +11,8 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from app.application.use_cases.agent_run_commands import RunClaudeAgent
+from app.application.use_cases.agent_run_queries import GetAgentRun, ListAgentRuns
 from app.application.use_cases.command_run_commands import RunCommand
 from app.application.use_cases.command_run_queries import GetCommandRun, ListCommandRuns
 from app.application.use_cases.execution_commands import (
@@ -30,14 +32,23 @@ from app.application.use_cases.project_queries import (
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
 from app.core.config import Settings
+from app.core.exceptions import ConflictError
+from app.domain.ports.agent_executor import AgentExecutor
+from app.domain.ports.agent_run_registry import AgentRunRegistry
 from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock
 from app.domain.ports.command_run_registry import CommandRunRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.repository_inspector import RepositoryInspector
+from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
+
+AGENT_NOT_CONFIGURED = (
+    "El adaptador de Claude Code no está configurado en esta instancia. "
+    "Contacta con un administrador."
+)
 
 
 def get_settings(request: Request) -> Settings:
@@ -206,3 +217,69 @@ def get_command_run(
     registry: Annotated[CommandRunRegistry, Depends(get_command_run_registry)],
 ) -> GetCommandRun:
     return GetCommandRun(registry)
+
+
+# --- Ejecuciones de agente --------------------------------------------------
+
+
+def get_agent_run_registry(request: Request) -> AgentRunRegistry:
+    return request.app.state.agent_run_registry  # type: ignore[no-any-return]
+
+
+def get_agent_executor(request: Request) -> AgentExecutor:
+    return request.app.state.agent_executor  # type: ignore[no-any-return]
+
+
+def get_workspace_change_inspector(request: Request) -> WorkspaceChangeInspector:
+    return request.app.state.workspace_change_inspector  # type: ignore[no-any-return]
+
+
+def get_run_claude_agent(
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    workspaces: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    runs: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
+    executor: Annotated[AgentExecutor, Depends(get_agent_executor)],
+    lock: Annotated[CommandLock, Depends(get_command_lock)],
+    planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
+    changes: Annotated[WorkspaceChangeInspector, Depends(get_workspace_change_inspector)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RunClaudeAgent:
+    """Construye el caso de uso, o rechaza si el adaptador no está configurado.
+
+    Sin `AFA_CLAUDE_BINARY_PATH` no hay nada que lanzar. Se responde 409 aquí, y
+    no un 500 más adentro: no está configurado es un estado del sistema, no un
+    fallo. El mensaje no dice qué ruta falta ni dónde debería estar.
+    """
+    if settings.claude_binary_path is None:
+        raise ConflictError(AGENT_NOT_CONFIGURED)
+
+    return RunClaudeAgent(
+        catalog,
+        executions,
+        workspaces,
+        git,
+        runs,
+        executor,
+        # El MISMO bloqueo que el Command Runner, a propósito: así un comando del
+        # catálogo y un agente no pueden trabajar a la vez sobre el workspace.
+        lock,
+        planner,
+        changes,
+        binary_path=str(settings.claude_binary_path),
+        timeout_seconds=settings.agent_timeout_seconds,
+        max_budget_usd=settings.agent_max_budget_usd,
+    )
+
+
+def get_list_agent_runs(
+    registry: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
+) -> ListAgentRuns:
+    return ListAgentRuns(registry)
+
+
+def get_agent_run(
+    registry: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
+) -> GetAgentRun:
+    return GetAgentRun(registry)

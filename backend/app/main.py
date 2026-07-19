@@ -24,9 +24,14 @@ from app.core.logging import configure_logging, get_logger
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
 from app.infrastructure.git.local_repository_inspector import LocalRepositoryInspector
+from app.infrastructure.git.local_workspace_change_inspector import (
+    LocalWorkspaceChangeInspector,
+)
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
+from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.state.file_command_lock import FileCommandLock
+from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
@@ -85,6 +90,18 @@ def create_app() -> FastAPI:
     app.state.command_executor = SandboxedCommandExecutor(
         path=settings.command_runner_path,
         home=settings.command_runner_home,
+    )
+    # Claude Code Adapter (ADR 0010). El registro y el inspector se construyen
+    # siempre; el ejecutor también, porque construirlo no toca el disco ni
+    # comprueba nada. Lo que decide si el adaptador está operativo es
+    # `claude_binary_path`: sin él, la dependencia responde 409 y no se llega a
+    # lanzar nada. Ninguna credencial pasa por aquí.
+    app.state.agent_run_registry = JsonAgentRunRegistry(settings.agent_run_state_path)
+    app.state.workspace_change_inspector = LocalWorkspaceChangeInspector()
+    app.state.agent_executor = ClaudeCodeExecutor(
+        path=settings.agent_runner_path,
+        home=settings.agent_home,
+        config_dir=settings.claude_config_dir,
     )
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
