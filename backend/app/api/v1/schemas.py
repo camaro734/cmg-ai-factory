@@ -14,6 +14,12 @@ from pydantic import BaseModel, StringConstraints
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
 from app.domain.entities.command_run import CommandRunRecord, CommandRunStatus
+from app.domain.entities.delivery import (
+    Delivery,
+    DeliveryPhaseName,
+    DeliveryPhaseStatus,
+    DeliveryStatus,
+)
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
 from app.domain.entities.project_command import ProjectCommandSet
@@ -21,6 +27,7 @@ from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.repository_status import RepositoryStatus
 from app.domain.entities.workspace import Workspace
+from app.domain.ports.git_provider import PullRequest
 from app.domain.services import execution_rules
 
 
@@ -566,3 +573,66 @@ class AgentRunResponse(BaseModel):
 
 class AgentRunListResponse(BaseModel):
     agent_runs: list[AgentRunResponse]
+
+
+# --- Entrega / Pull Request ------------------------------------------------
+#
+# La entrega es síncrona (ADR 0011): la respuesta describe el desenlace de las
+# tres fases y, si se abrió, el Pull Request. Sin rutas, sin stderr de git, sin
+# el diff: el mensaje de commit se genera de forma determinista y `detail` es
+# siempre un mensaje nuestro. El enlace del Pull Request sí se expone —es su
+# razón de ser— y lo devuelve la forja, no el cliente.
+
+
+class PullRequestResponse(BaseModel):
+    number: int
+    url: str
+    title: str
+    branch: str
+
+    @classmethod
+    def from_entity(cls, pr: PullRequest) -> PullRequestResponse:
+        return cls(number=pr.number, url=pr.url, title=pr.title, branch=pr.branch)
+
+
+class DeliveryPhaseResponse(BaseModel):
+    name: DeliveryPhaseName
+    status: DeliveryPhaseStatus
+    detail: str | None
+
+
+class DeliveryResponse(BaseModel):
+    execution_id: str
+    project_key: ProjectKey
+    branch: str
+    base_branch: str
+    status: DeliveryStatus
+    phases: list[DeliveryPhaseResponse]
+    commit_message: str
+    started_at: datetime
+    finished_at: datetime
+    pull_request: PullRequestResponse | None
+    warnings: list[str]
+
+    @classmethod
+    def from_entity(cls, delivery: Delivery) -> DeliveryResponse:
+        return cls(
+            execution_id=delivery.execution_id,
+            project_key=delivery.project_key,
+            branch=delivery.branch,
+            base_branch=delivery.base_branch,
+            status=delivery.status,
+            phases=[
+                DeliveryPhaseResponse(name=phase.name, status=phase.status, detail=phase.detail)
+                for phase in delivery.phases
+            ],
+            commit_message=delivery.commit_message,
+            started_at=delivery.started_at,
+            finished_at=delivery.finished_at,
+            pull_request=(
+                None
+                if delivery.pull_request is None
+                else PullRequestResponse.from_entity(delivery.pull_request)
+            ),
+            warnings=list(delivery.warnings),
+        )

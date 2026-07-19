@@ -154,6 +154,17 @@ class Settings(BaseSettings):
     # la versión instalada de Claude Code (ver ADR 0010).
     agent_max_budget_usd: float = 5.0
 
+    # --- Entrega / Pull Request (ADR 0011) ---------------------------------
+
+    # Interruptor de la fase de entrega (commit, push, Pull Request). Por defecto
+    # **desactivada**: sin activarla, el endpoint responde 409, igual que el
+    # adaptador de Claude sin su binario. Es deliberado — la entrega escribe en
+    # el remoto y abre Pull Requests, así que no debe estar operativa hasta que
+    # un administrador haya preparado las credenciales de GitHub **en el
+    # servidor**, fuera de la plataforma y nunca por variables de entorno de este
+    # proceso. Mientras esté en False, ninguna credencial hace falta ni se toca.
+    delivery_enabled: bool = False
+
     @property
     def claude_config_dir(self) -> Path:
         """Dónde vive la sesión OAuth de Claude Code.

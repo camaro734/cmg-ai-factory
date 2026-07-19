@@ -15,6 +15,7 @@ from app.application.use_cases.agent_run_commands import RunClaudeAgent
 from app.application.use_cases.agent_run_queries import GetAgentRun, ListAgentRuns
 from app.application.use_cases.command_run_commands import RunCommand
 from app.application.use_cases.command_run_queries import GetCommandRun, ListCommandRuns
+from app.application.use_cases.delivery_commands import PublishExecution
 from app.application.use_cases.execution_commands import (
     ApproveExecution,
     CancelExecution,
@@ -39,6 +40,8 @@ from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock
 from app.domain.ports.command_run_registry import CommandRunRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
+from app.domain.ports.git_provider import GitProvider
+from app.domain.ports.git_publisher import GitPublisher
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.repository_inspector import RepositoryInspector
 from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
@@ -47,6 +50,11 @@ from app.domain.ports.workspace_registry import WorkspaceRegistry
 
 AGENT_NOT_CONFIGURED = (
     "El adaptador de Claude Code no está configurado en esta instancia. "
+    "Contacta con un administrador."
+)
+
+DELIVERY_NOT_CONFIGURED = (
+    "La entrega (commit, push y Pull Request) no está activada en esta instancia. "
     "Contacta con un administrador."
 )
 
@@ -283,3 +291,49 @@ def get_agent_run(
     registry: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
 ) -> GetAgentRun:
     return GetAgentRun(registry)
+
+
+# --- Entrega / Pull Request -------------------------------------------------
+
+
+def get_git_publisher(request: Request) -> GitPublisher:
+    return request.app.state.git_publisher  # type: ignore[no-any-return]
+
+
+def get_git_provider(request: Request) -> GitProvider:
+    return request.app.state.git_provider  # type: ignore[no-any-return]
+
+
+def get_publish_execution(
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    workspaces: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    agent_runs: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
+    publisher: Annotated[GitPublisher, Depends(get_git_publisher)],
+    provider: Annotated[GitProvider, Depends(get_git_provider)],
+    lock: Annotated[CommandLock, Depends(get_command_lock)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> PublishExecution:
+    """Construye el caso de uso, o rechaza si la entrega no está activada.
+
+    Igual que el adaptador de Claude sin su binario: sin `AFA_DELIVERY_ENABLED`
+    no hay credenciales de GitHub preparadas y no hay nada que publicar. Se
+    responde 409 aquí —no está activada es un estado del sistema, no un fallo— y
+    el mensaje no dice qué falta configurar ni dónde.
+    """
+    if not settings.delivery_enabled:
+        raise ConflictError(DELIVERY_NOT_CONFIGURED)
+
+    return PublishExecution(
+        catalog,
+        executions,
+        workspaces,
+        git,
+        agent_runs,
+        publisher,
+        provider,
+        # El MISMO bloqueo por ejecución que el agente y el Command Runner: una
+        # entrega no puede solaparse con ellos sobre el mismo workspace.
+        lock,
+    )

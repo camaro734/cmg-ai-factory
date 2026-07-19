@@ -28,6 +28,7 @@ from app.infrastructure.git.local_workspace_change_inspector import (
     LocalWorkspaceChangeInspector,
 )
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
+from app.infrastructure.git.stubs import GitHubProviderStub, GitPublisherStub
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.state.file_command_lock import FileCommandLock
@@ -103,6 +104,13 @@ def create_app() -> FastAPI:
         home=settings.agent_home,
         config_dir=settings.claude_config_dir,
     )
+    # Entrega / Pull Request (ADR 0011). El publicador y la forja se construyen
+    # siempre —construirlos no toca disco ni red—, pero son STUBS: hoy no hay
+    # integración real. Lo que decide si la entrega está operativa es
+    # `delivery_enabled`; sin él, la dependencia responde 409 y no se llega a
+    # invocar ninguno. Ninguna credencial de GitHub pasa por aquí.
+    app.state.git_publisher = GitPublisherStub()
+    app.state.git_provider = GitHubProviderStub()
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #
