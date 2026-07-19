@@ -60,6 +60,9 @@ projects:
       - role: cto
         provider: anthropic
         model: claude-opus-4-8
+      - role: security
+        provider: anthropic
+        model: claude-opus-4-8
       - role: developer
         provider: anthropic
         model: claude-sonnet-5
