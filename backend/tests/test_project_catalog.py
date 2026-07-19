@@ -105,6 +105,19 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Registro de ejecuciones: lee y escribe su estado en JSON (ADR 0008). "
         "No lee el catálogo ni el registro de workspaces, y no importa yaml."
     ),
+    "app/infrastructure/state/json_command_run_registry.py": (
+        "Registro de ejecuciones de comando: lee y escribe su estado en JSON "
+        "(ADR 0009). No lee el catálogo ni ningún otro registro, y no importa yaml."
+    ),
+    "app/infrastructure/state/file_command_lock.py": (
+        "Bloqueo por ejecución: crea y borra un fichero de bloqueo con O_EXCL "
+        "(ADR 0009). No lee ningún otro fichero, y no importa yaml."
+    ),
+    "app/infrastructure/process/sandboxed_command_executor.py": (
+        "Ejecutor de comandos del catálogo (ADR 0009): abre ficheros temporales "
+        "para acotar stdout y stderr sin cargarlos en memoria. Es el ÚNICO "
+        "módulo que lanza procesos, y no lee ningún fichero del proyecto."
+    ),
 }
 
 

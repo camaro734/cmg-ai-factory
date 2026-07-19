@@ -11,6 +11,8 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from app.application.use_cases.command_run_commands import RunCommand
+from app.application.use_cases.command_run_queries import GetCommandRun, ListCommandRuns
 from app.application.use_cases.execution_commands import (
     ApproveExecution,
     CancelExecution,
@@ -28,6 +30,9 @@ from app.application.use_cases.project_queries import (
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
 from app.core.config import Settings
+from app.domain.ports.command_executor import CommandExecutor
+from app.domain.ports.command_lock import CommandLock
+from app.domain.ports.command_run_registry import CommandRunRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.repository_inspector import RepositoryInspector
@@ -162,3 +167,42 @@ def get_execution(
     registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
 ) -> GetExecution:
     return GetExecution(registry)
+
+
+# --- Ejecuciones de comando -------------------------------------------------
+
+
+def get_command_run_registry(request: Request) -> CommandRunRegistry:
+    return request.app.state.command_run_registry  # type: ignore[no-any-return]
+
+
+def get_command_executor(request: Request) -> CommandExecutor:
+    return request.app.state.command_executor  # type: ignore[no-any-return]
+
+
+def get_command_lock(request: Request) -> CommandLock:
+    return request.app.state.command_lock  # type: ignore[no-any-return]
+
+
+def get_run_command(
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    workspaces: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    runs: Annotated[CommandRunRegistry, Depends(get_command_run_registry)],
+    executor: Annotated[CommandExecutor, Depends(get_command_executor)],
+    lock: Annotated[CommandLock, Depends(get_command_lock)],
+) -> RunCommand:
+    return RunCommand(catalog, executions, workspaces, git, runs, executor, lock)
+
+
+def get_list_command_runs(
+    registry: Annotated[CommandRunRegistry, Depends(get_command_run_registry)],
+) -> ListCommandRuns:
+    return ListCommandRuns(registry)
+
+
+def get_command_run(
+    registry: Annotated[CommandRunRegistry, Depends(get_command_run_registry)],
+) -> GetCommandRun:
+    return GetCommandRun(registry)

@@ -35,6 +35,11 @@ class Permission(StrEnum):
     APPROVE_EXECUTION = "approve:execution"
     PREPARE_EXECUTION = "prepare:execution"
     CANCEL_EXECUTION = "cancel:execution"
+    # Command Runner (ADR 0009). Lanzar un comando ejecuta código del proyecto
+    # dentro de un workspace; leer el resultado no ejecuta nada. Son dos actos
+    # distintos y por eso son dos permisos, no uno compartido.
+    READ_COMMAND_RUNS = "read:command_runs"
+    RUN_COMMAND = "run:command"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -53,6 +58,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.READ_WORKSPACES,
             # Consultar ejecuciones sí; crear, aprobar, preparar y cancelar no.
             Permission.READ_EXECUTIONS,
+            # Consultar resultados de comandos sí; lanzarlos no: eso ejecuta
+            # código del proyecto.
+            Permission.READ_COMMAND_RUNS,
         }
     ),
     Role.ADMIN: frozenset(
@@ -71,6 +79,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.APPROVE_EXECUTION,
             Permission.PREPARE_EXECUTION,
             Permission.CANCEL_EXECUTION,
+            Permission.READ_COMMAND_RUNS,
+            Permission.RUN_COMMAND,
         }
     ),
 }
