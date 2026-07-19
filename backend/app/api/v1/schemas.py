@@ -12,7 +12,8 @@ from typing import Annotated
 from pydantic import BaseModel, StringConstraints
 
 from app.domain.entities.agent import AgentRole
-from app.domain.entities.execution_plan import ExecutionPlan, RiskLevel
+from app.domain.entities.execution import Execution, ExecutionStatus
+from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
 from app.domain.entities.project_command import ProjectCommandSet
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
@@ -185,6 +186,9 @@ class PlanRequest(BaseModel):
 class PlanStepResponse(BaseModel):
     order: int
     description: str
+    # Código estable de la fase. Es lo único de un paso que se puede persistir y
+    # correlacionar después: la descripción incrusta la petición del usuario.
+    kind: PlanStepKind
 
 
 class ExecutionPlanResponse(BaseModel):
@@ -210,7 +214,7 @@ class ExecutionPlanResponse(BaseModel):
             risk=plan.risk,
             requires_human_approval=plan.requires_human_approval,
             steps=[
-                PlanStepResponse(order=step.order, description=step.description)
+                PlanStepResponse(order=step.order, description=step.description, kind=step.kind)
                 for step in plan.steps
             ],
             rationale=list(plan.rationale),
@@ -265,3 +269,101 @@ class WorkspaceResponse(BaseModel):
 
 class WorkspaceListResponse(BaseModel):
     workspaces: list[WorkspaceResponse]
+
+
+# --- Ejecuciones -----------------------------------------------------------
+#
+# Igual que en workspaces: sin rutas, sin stderr, sin secretos. Y además sin la
+# descripción de la petición y sin el texto de los pasos —que la incrusta—: de la
+# primera sale un digest, y de los segundos sus fases como código estable
+# (ADR 0008). Un test recorre las respuestas comprobando que no se filtra nada.
+
+
+class CreateExecutionRequest(BaseModel):
+    """Petición de ejecución de un plan ya creado.
+
+    Solo se aceptan los datos con los que el servidor **recalcula** el plan. Ni
+    `risk`, ni `steps`, ni `requires_human_approval`, ni el proyecto resuelto:
+    aceptarlos permitiría ejecutar un plan distinto del que clasificaron las
+    reglas. `plan_fingerprint` no es un dato de entrada del plan, sino la
+    comprobación de que el cliente vio exactamente el mismo que se recalcula.
+
+    `created_by` tampoco se acepta: sale de la credencial autenticada.
+    """
+
+    work_request_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+    project_hint: ProjectKey | None = None
+    plan_fingerprint: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=64, max_length=64)
+    ]
+
+
+class ExecutionStepResponse(BaseModel):
+    """Fase de la ejecución. Sin `description`: eso es del plan, no del registro."""
+
+    order: int
+    kind: PlanStepKind
+
+
+class ExecutionResponse(BaseModel):
+    execution_id: str
+    work_request_id: str
+    project_key: ProjectKey
+    agent: AgentRole
+    risk: RiskLevel
+    requires_human_approval: bool
+    status: ExecutionStatus
+    branch: str
+    steps: list[ExecutionStepResponse]
+    step_count: int
+    plan_fingerprint: str
+    description_digest: str
+    created_at: datetime
+    created_by: str
+    updated_at: datetime
+    approved_at: datetime | None
+    approved_by: str | None
+    cancelled_at: datetime | None
+    cancelled_by: str | None
+    workspace_id: str | None
+    failure_reason: str | None
+    warnings: list[str]
+
+    @classmethod
+    def from_entity(cls, execution: Execution) -> ExecutionResponse:
+        record = execution.record
+        return cls(
+            execution_id=record.execution_id.value,
+            work_request_id=record.work_request_id,
+            project_key=record.project_key,
+            agent=record.agent,
+            risk=record.risk,
+            requires_human_approval=record.requires_human_approval,
+            status=record.status,
+            branch=record.branch.value,
+            steps=[
+                ExecutionStepResponse(order=step.order, kind=step.kind) for step in record.steps
+            ],
+            step_count=record.step_count,
+            plan_fingerprint=record.plan_fingerprint,
+            description_digest=record.description_digest,
+            created_at=record.created_at,
+            created_by=record.created_by,
+            updated_at=record.updated_at,
+            approved_at=record.approved_at,
+            approved_by=record.approved_by,
+            cancelled_at=record.cancelled_at,
+            cancelled_by=record.cancelled_by,
+            workspace_id=(record.workspace_id.value if record.workspace_id is not None else None),
+            failure_reason=record.failure_reason,
+            warnings=list(execution.warnings),
+        )
+
+
+class ExecutionListResponse(BaseModel):
+    executions: list[ExecutionResponse]

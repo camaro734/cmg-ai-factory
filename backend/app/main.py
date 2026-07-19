@@ -25,6 +25,7 @@ from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
 from app.infrastructure.git.local_repository_inspector import LocalRepositoryInspector
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
+from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 
 logger = get_logger(__name__)
@@ -73,6 +74,7 @@ def create_app() -> FastAPI:
     app.state.workspace_git = LocalWorkspaceGit()
     # Construir el registro no toca el disco: el directorio se crea al primer uso.
     app.state.workspace_registry = JsonWorkspaceRegistry(settings.workspace_state_path)
+    app.state.execution_registry = JsonExecutionRegistry(settings.execution_state_path)
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #

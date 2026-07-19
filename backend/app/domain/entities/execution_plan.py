@@ -21,10 +21,38 @@ class RiskLevel(StrEnum):
     BLOCKED = "blocked"
 
 
+class PlanStepKind(StrEnum):
+    """Código estable de la fase que representa un paso.
+
+    Existe para poder decir **qué** se hará sin arrastrar el texto del paso, que
+    incrusta la descripción escrita por quien pide la tarea. Es un conjunto
+    cerrado: por construcción no puede contener texto libre, ni rutas, ni
+    nombres internos (ADR 0008).
+
+    Los valores son contrato: se leen desde registros ya guardados, así que se
+    añaden códigos nuevos pero **no se renombran los existentes**.
+    """
+
+    PREPARE_WORKSPACE = "prepare_workspace"
+    SECURITY_PRECHECK = "security_precheck"
+    IMPLEMENT_CHANGE = "implement_change"
+    RUN_VERIFICATIONS = "run_verifications"
+    GENERATE_REPORT = "generate_report"
+    OPEN_PULL_REQUEST = "open_pull_request"
+    HUMAN_REVIEW = "human_review"
+
+
 @dataclass(frozen=True, slots=True)
 class PlanStep:
+    """Un paso propuesto.
+
+    `description` es legible pero **no es seguro de persistir**: incrusta la
+    petición del usuario. `kind` es la versión que sí se puede guardar y mostrar.
+    """
+
     order: int
     description: str
+    kind: PlanStepKind
 
 
 @dataclass(frozen=True, slots=True)

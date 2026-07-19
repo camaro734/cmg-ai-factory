@@ -44,6 +44,8 @@ saltar por otra vía:
 - `ExecutionPlan` rechaza un plan de riesgo distinto de `low` sin aprobación
   humana previa, y un plan `blocked` que contenga pasos ejecutables o que no
   indique qué condición permitiría continuar.
+- `ExecutionRecord` rechaza convertir en ejecución un plan `blocked`, y repite
+  la invariante de aprobación previa del plan.
 
 ## Project Manager
 
@@ -132,6 +134,49 @@ obligatoria siempre, también cuando este campo es `False`.
 | `high` | Menciona producción, despliegue, migraciones, credenciales o datos reales. |
 | `blocked` | Destructiva sobre algo sensible, o acceso directo a producción. No se propone ningún paso. |
 
+## Execution Engine
+
+Coordina un plan ya aprobado. **Planifica el Orchestrator, prepara el Workspace
+Manager, y este motor lleva la cuenta** (ver [ADR 0008](adr/0008-execution-engine.md)).
+
+En v1 llega hasta preparar un workspace y **ni un paso más**: no ejecuta Claude
+Code, ni comandos del catálogo, ni pruebas; no modifica ficheros, no hace commit
+ni push, no abre Pull Requests, no habla con GitHub, no llama a ningún LLM y no
+toca producción.
+
+**El plan no se confía al cliente.** Como el Orchestrator no persiste planes,
+"ejecutar un plan ya creado" significaría reenviarlo, y un plan reenviado se
+puede falsificar. El servidor **recalcula siempre** el plan a partir de
+`work_request_id`, `description` y `project_hint`; `risk`, `steps` y
+`requires_human_approval` no se aceptan del cliente. La `plan_fingerprint`
+recibida solo sirve para comprobar que quien llama ejecuta el mismo plan que
+vio: si no coincide, 409 y no se crea nada.
+
+**Estados**: `pending_approval`, `ready`, `preparing_workspace`, `prepared`,
+`cancelled`, `failed`. Sin aristas de vuelta: reintentar exige un
+`work_request_id` nuevo. Un plan `blocked` no llega a ser ejecución (409).
+
+**El workspace se crea solo en `prepare`**, nunca al crear la ejecución. Así,
+cancelar antes de preparar significa que no se escribió nada en ningún sitio.
+**Cancelar nunca elimina el workspace ni la rama**: se devuelve el
+`workspace_id` para que un admin decida.
+
+**Identificador**: `exec--<slug>--<sha256 del work_request_id, 12 hex>`, función
+*solo* del `work_request_id` — su unicidad es la defensa contra duplicados.
+
+**Registro**: un JSON por ejecución en `/opt/cmg-ai-factory/state/executions/`,
+con escritura atómica, permisos 0600 y creación exclusiva (`O_EXCL`). Sin base
+de datos. **No guarda la descripción de la petición ni el texto de los pasos**
+—que la incrusta—: solo un digest, el recuento y las **fases** como
+`(orden, código estable)`. Los códigos (`prepare_workspace`,
+`security_precheck`, `implement_change`, `run_verifications`,
+`generate_report`, `open_pull_request`, `human_review`) son un conjunto cerrado:
+por construcción no pueden transportar texto libre, rutas ni secretos. Así una
+ejecución dice **qué fases tiene** sin acumular lo que escribió el usuario.
+
+Una ejecución interrumpida en `preparing_workspace` no se recupera sola: se
+marca con un aviso y decide una persona.
+
 ## Estado actual
 
 Implementado:
@@ -140,6 +185,7 @@ Implementado:
 - Project Manager: catálogo, detalle, estado Git de solo lectura y comandos
 - `POST /api/v1/orchestrator/plan` (planificación determinista, sin LLM)
 - Workspace Manager: crear, listar, consultar y eliminar worktrees `ai/*`
+- Execution Engine: registrar, aprobar, preparar y cancelar ejecuciones (sin LLM)
 - Autenticación por API key y autorización por rol
 - Validación de configuración en el arranque
 - Logging estructurado (JSON fuera de desarrollo)
@@ -174,6 +220,12 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `GET /api/v1/workspaces` | `read:workspaces` |
 | `GET /api/v1/workspaces/{id}` | `read:workspaces` |
 | `DELETE /api/v1/workspaces/{id}` | `delete:workspace` |
+| `POST /api/v1/executions` | `create:execution` |
+| `GET /api/v1/executions` | `read:executions` |
+| `GET /api/v1/executions/{id}` | `read:executions` |
+| `POST /api/v1/executions/{id}/approve` | `approve:execution` |
+| `POST /api/v1/executions/{id}/prepare` | `prepare:execution` |
+| `POST /api/v1/executions/{id}/cancel` | `cancel:execution` |
 
 | Rol | `read:projects` | `read:project_status` | `read:project_commands` | `create:plan` |
 |---|---|---|---|---|
@@ -187,8 +239,19 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `operator` | ✅ | ❌ | ❌ |
 | `admin` | ✅ | ✅ | ✅ |
 
+| Rol | `read:executions` | `create:execution` | `approve:execution` | `prepare:execution` | `cancel:execution` |
+|---|---|---|---|---|---|
+| `viewer` | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `operator` | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `admin` | ✅ | ✅ | ✅ | ✅ | ✅ |
+
 Crear y eliminar workspaces **escribe en un repositorio**: por eso se reservan a
 `admin`. Ver [ADR 0007](adr/0007-workspace-manager.md).
+
+Las cinco acciones sobre ejecuciones tienen **un permiso cada una**, no uno
+compartido: preparar escribe en un repositorio, aprobar levanta un control de
+seguridad y cancelar cierra una ejecución. Ver
+[ADR 0008](adr/0008-execution-engine.md).
 
 Respuestas: sin credencial o con credencial desconocida, **401 idéntico**;
 autenticado sin permiso, **403**. Los logs registran `principal_id`, rol, ruta y
