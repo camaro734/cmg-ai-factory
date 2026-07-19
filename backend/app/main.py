@@ -25,18 +25,22 @@ from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
 from app.infrastructure.git.git_publisher import LocalGitPublisher
 from app.infrastructure.git.github_cli_provider import GitHubCliProvider
+from app.infrastructure.git.local_pull_request_diff_reader import LocalPullRequestDiffReader
 from app.infrastructure.git.local_repository_inspector import LocalRepositoryInspector
 from app.infrastructure.git.local_workspace_change_inspector import (
     LocalWorkspaceChangeInspector,
 )
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
 from app.infrastructure.git.stubs import GitHubProviderStub, GitPublisherStub
+from app.infrastructure.llm.openai_provider import OpenAIProvider
+from app.infrastructure.llm.stubs import OpenAIProviderStub
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.state.file_command_lock import FileCommandLock
 from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
+from app.infrastructure.state.json_pr_review_registry import JsonPullRequestReviewRegistry
 from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 
 logger = get_logger(__name__)
@@ -128,6 +132,20 @@ def create_app() -> FastAPI:
     else:
         app.state.git_publisher = GitPublisherStub()
         app.state.git_provider = GitHubProviderStub()
+
+    # Revisor automático de Pull Requests (IA). El registro y el lector de
+    # diff se construyen siempre —ninguno de los dos toca la red ni exige una
+    # credencial—; lo que decide si se llega a llamar a OpenAI es
+    # `pr_review_enabled`. Desactivado (el valor por defecto), se monta el
+    # STUB: la Entrega sigue abriendo el Pull Request igual, solo que no se
+    # genera ninguna revisión (ver `PublishExecution`).
+    app.state.pr_review_registry = JsonPullRequestReviewRegistry(settings.pr_review_state_path)
+    app.state.pr_diff_reader = LocalPullRequestDiffReader()
+    if settings.pr_review_enabled:
+        assert settings.openai_api_key is not None  # comprobado en Settings
+        app.state.llm_provider = OpenAIProvider(api_key=settings.openai_api_key.get_secret_value())
+    else:
+        app.state.llm_provider = OpenAIProviderStub()
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #

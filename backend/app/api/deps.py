@@ -24,6 +24,8 @@ from app.application.use_cases.execution_commands import (
 )
 from app.application.use_cases.execution_queries import GetExecution, ListExecutions
 from app.application.use_cases.plan_work_request import PlanWorkRequest
+from app.application.use_cases.pr_review_commands import GeneratePullRequestReview
+from app.application.use_cases.pr_review_queries import GetPullRequestReview
 from app.application.use_cases.project_queries import (
     GetProject,
     GetProjectCommands,
@@ -42,6 +44,9 @@ from app.domain.ports.command_run_registry import CommandRunRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher
+from app.domain.ports.llm_provider import LLMProvider
+from app.domain.ports.pr_diff_reader import PullRequestDiffReader
+from app.domain.ports.pr_review_registry import PullRequestReviewRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.repository_inspector import RepositoryInspector
 from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
@@ -304,6 +309,41 @@ def get_git_provider(request: Request) -> GitProvider:
     return request.app.state.git_provider  # type: ignore[no-any-return]
 
 
+# --- Revisor automático de Pull Requests (IA) -------------------------------
+
+
+def get_pr_review_registry(request: Request) -> PullRequestReviewRegistry:
+    return request.app.state.pr_review_registry  # type: ignore[no-any-return]
+
+
+def get_pr_diff_reader(request: Request) -> PullRequestDiffReader:
+    return request.app.state.pr_diff_reader  # type: ignore[no-any-return]
+
+
+def get_llm_provider(request: Request) -> LLMProvider:
+    return request.app.state.llm_provider  # type: ignore[no-any-return]
+
+
+def get_generate_pull_request_review(
+    provider: Annotated[LLMProvider, Depends(get_llm_provider)],
+    registry: Annotated[PullRequestReviewRegistry, Depends(get_pr_review_registry)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> GeneratePullRequestReview:
+    """Se construye siempre, activada o no la revisión.
+
+    Con `AFA_PR_REVIEW_ENABLED` desactivado, `provider` es el STUB: llamarlo
+    lanza `NotImplementedAdapterError`, y `PublishExecution` lo convierte en un
+    aviso, nunca en el fracaso de una entrega ya completada.
+    """
+    return GeneratePullRequestReview(provider, registry, model=settings.openai_review_model)
+
+
+def get_pull_request_review(
+    registry: Annotated[PullRequestReviewRegistry, Depends(get_pr_review_registry)],
+) -> GetPullRequestReview:
+    return GetPullRequestReview(registry)
+
+
 def get_publish_execution(
     catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
     executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
@@ -314,6 +354,8 @@ def get_publish_execution(
     provider: Annotated[GitProvider, Depends(get_git_provider)],
     lock: Annotated[CommandLock, Depends(get_command_lock)],
     executor: Annotated[CommandExecutor, Depends(get_command_executor)],
+    diff_reader: Annotated[PullRequestDiffReader, Depends(get_pr_diff_reader)],
+    reviewer: Annotated[GeneratePullRequestReview, Depends(get_generate_pull_request_review)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> PublishExecution:
     """Construye el caso de uso, o rechaza si la entrega no está activada.
@@ -341,4 +383,9 @@ def get_publish_execution(
         # los comandos del catálogo con las mismas garantías (sin shell, sin
         # comando libre, entorno mínimo).
         executor,
+        # Revisor automático de Pull Requests: se ejecuta solo después de abrir
+        # el Pull Request con éxito, y su fallo nunca hace fracasar la entrega
+        # (ver `PublishExecution._maybe_generate_review`).
+        diff_reader=diff_reader,
+        reviewer=reviewer,
     )

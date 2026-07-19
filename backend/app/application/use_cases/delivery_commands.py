@@ -24,7 +24,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from app.core.exceptions import ConflictError, NotFoundError
+from app.application.use_cases.pr_review_commands import GeneratePullRequestReview
+from app.core.exceptions import ConflictError, NotFoundError, NotImplementedAdapterError
 from app.core.logging import get_logger
 from app.domain.entities.agent_run import AgentRunRecord
 from app.domain.entities.command_run import CommandRunStatus
@@ -39,6 +40,7 @@ from app.domain.entities.delivery import (
     DeliveryStatus,
 )
 from app.domain.entities.execution import ExecutionId, ExecutionRecord, ExecutionStatus
+from app.domain.entities.pr_review import PullRequestReviewInput
 from app.domain.entities.project_command import CommandName
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.workspace import WorkspaceRecord, WorktreeEntry
@@ -49,6 +51,8 @@ from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider, PullRequest
 from app.domain.ports.git_publisher import GitPublisher, GitPublishError, is_publishable_branch
+from app.domain.ports.llm_provider import LLMProviderError
+from app.domain.ports.pr_diff_reader import PullRequestDiffReader
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
@@ -107,6 +111,9 @@ class PublishExecution:
         provider: GitProvider,
         lock: CommandLock,
         executor: CommandExecutor,
+        *,
+        diff_reader: PullRequestDiffReader | None = None,
+        reviewer: GeneratePullRequestReview | None = None,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -117,6 +124,12 @@ class PublishExecution:
         self._provider = provider
         self._lock = lock
         self._executor = executor
+        # Revisor automático de Pull Requests (IA): opcionales a propósito, para
+        # que quien construya la entrega sin ellos (por ejemplo, una prueba de
+        # la fase de verificación) siga funcionando exactamente igual que antes
+        # — sin ninguna revisión, y sin ningún aviso por su ausencia.
+        self._diff_reader = diff_reader
+        self._reviewer = reviewer
 
     async def execute(self, execution_id: str, *, requested_by: str) -> Delivery:
         # 1. La ejecución debe existir y estar preparada (tiene workspace).
@@ -276,6 +289,18 @@ class PublishExecution:
             )
 
         pr_result, pull_request = await self._run_pull_request(ejecucion, proyecto, run, rama, base)
+
+        avisos: tuple[str, ...] = ()
+        if pr_result.succeeded and pull_request is not None:
+            avisos = await self._maybe_generate_review(
+                ejecucion=ejecucion,
+                workspace=workspace,
+                run=run,
+                rama=rama,
+                base=base,
+                pull_request=pull_request,
+            )
+
         return self._result(
             ejecucion,
             rama,
@@ -285,6 +310,7 @@ class PublishExecution:
             [verify, commit, push, pr_result],
             pull_request,
             command_results,
+            avisos,
         )
 
     def _run_verifications(
@@ -492,6 +518,61 @@ class PublishExecution:
             pull_request,
         )
 
+    async def _maybe_generate_review(
+        self,
+        *,
+        ejecucion: ExecutionRecord,
+        workspace: WorkspaceRecord,
+        run: AgentRunRecord,
+        rama: str,
+        base: str,
+        pull_request: PullRequest,
+    ) -> tuple[str, ...]:
+        """Genera la revisión automática del Pull Request recién abierto.
+
+        Es una fase auxiliar, fuera de las cuatro fases de la Entrega (ADR
+        0011): corre solo si el Pull Request se abrió con éxito, y su fallo
+        **nunca** deshace el commit, el push ni el Pull Request ya hechos.
+        Sin `diff_reader` ni `reviewer` configurados (pruebas que no los
+        pasan, o instancias sin revisión automática activada) no ocurre nada,
+        ni un aviso: es el mismo estado que sin este apartado.
+        """
+        if self._diff_reader is None or self._reviewer is None:
+            return ()
+
+        diff = self._diff_reader.diff(workspace_path=workspace.path, base_branch=base, branch=rama)
+        if diff is None:
+            return (
+                "No se ha podido calcular el diff del Pull Request: no se generó "
+                "ninguna revisión automática.",
+            )
+
+        try:
+            review_input = PullRequestReviewInput(
+                title=delivery_rules.build_pull_request_title(ejecucion),
+                description=delivery_rules.build_pull_request_body(ejecucion, run),
+                changed_files=diff.changed_files,
+                diff=diff.diff,
+            )
+            await self._reviewer.execute(
+                execution_id=ejecucion.execution_id.value,
+                pull_request=pull_request,
+                review_input=review_input,
+            )
+        except NotImplementedAdapterError:
+            # La revisión automática no está activada en esta instancia: es un
+            # estado normal, no una anomalía que merezca un aviso.
+            return ()
+        except (DomainValidationError, LLMProviderError) as exc:
+            logger.warning(
+                "revision_pr_fallida",
+                execution_id=ejecucion.execution_id.value,
+                error=type(exc).__name__,
+            )
+            return ("No se ha podido generar la revisión automática del Pull Request.",)
+
+        return ()
+
     def _result(
         self,
         ejecucion: ExecutionRecord,
@@ -502,6 +583,7 @@ class PublishExecution:
         hechas: list[DeliveryPhaseResult],
         pull_request: PullRequest | None,
         command_results: tuple[DeliveryCommandResult, ...] = (),
+        warnings: tuple[str, ...] = (),
     ) -> Delivery:
         """Ensambla la entrega, completando con `SKIPPED` las fases no intentadas.
 
@@ -530,6 +612,7 @@ class PublishExecution:
             finished_at=datetime.now(UTC),
             pull_request=pull_request,
             command_results=command_results,
+            warnings=warnings,
         )
         logger.info(
             "entrega_terminada",
