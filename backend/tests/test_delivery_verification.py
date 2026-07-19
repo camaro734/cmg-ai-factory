@@ -23,8 +23,13 @@ from app.domain.entities.agent_run import (
     WorkspaceChanges,
 )
 from app.domain.entities.ai_branch import AiBranch
-from app.domain.entities.command_run import CommandOutput
-from app.domain.entities.delivery import DeliveryPhaseName, DeliveryPhaseStatus, DeliveryStatus
+from app.domain.entities.command_run import CommandOutput, CommandRunStatus
+from app.domain.entities.delivery import (
+    DeliveryCommandKind,
+    DeliveryPhaseName,
+    DeliveryPhaseStatus,
+    DeliveryStatus,
+)
 from app.domain.entities.execution import (
     ExecutionId,
     ExecutionRecord,
@@ -102,6 +107,12 @@ def _comando_lint() -> ProjectCommand:
     return ProjectCommand(name=CommandName.LINT, argv=("python3", "verificar.py"), workdir=".")
 
 
+def _comando_prepare_backend() -> ProjectCommand:
+    return ProjectCommand(
+        name=CommandName.PREPARE_BACKEND, argv=("python3", "preparar.py"), workdir="."
+    )
+
+
 @pytest.fixture
 def proyecto_con_verificacion(
     repositorio_temporal: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -115,6 +126,24 @@ def proyecto_con_verificacion(
         repository=REPOSITORIO_DE_PRUEBA,
         default_branch="main",
         commands=ProjectCommandSet(commands=(_comando_lint(),)),
+        capabilities=ProjectCapabilities(frozenset({Capability.READ, Capability.CREATE_WORKSPACE})),
+    )
+
+
+@pytest.fixture
+def proyecto_con_preparacion(
+    repositorio_temporal: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> ProjectMetadata:
+    """Declara 'prepare_backend' además de 'lint': la preparación corre antes."""
+    monkeypatch.setattr(project_metadata_module, "ALLOWED_ROOT", tmp_path)
+    return ProjectMetadata(
+        key=ProjectKey.ERP,
+        name="Proyecto con preparación",
+        local_path=repositorio_temporal,
+        workspace_path=tmp_path / "workspaces" / "erp",
+        repository=REPOSITORIO_DE_PRUEBA,
+        default_branch="main",
+        commands=ProjectCommandSet(commands=(_comando_lint(), _comando_prepare_backend())),
         capabilities=ProjectCapabilities(frozenset({Capability.READ, Capability.CREATE_WORKSPACE})),
     )
 
@@ -218,7 +247,23 @@ def _agent_run_con_cambios(execution_id: str, workspace_id: WorkspaceId) -> Agen
 
 
 def _escribir_verificacion(workspace: Path, *, exit_code: int) -> None:
-    (workspace / "verificar.py").write_text(f"raise SystemExit({exit_code})\n", encoding="utf-8")
+    (workspace / "verificar.py").write_text(
+        "import sys\n"
+        "print('lint: revisando el código')\n"
+        "print('lint: sin problemas', file=sys.stderr)\n"
+        f"raise SystemExit({exit_code})\n",
+        encoding="utf-8",
+    )
+
+
+def _escribir_preparacion(workspace: Path, *, exit_code: int) -> None:
+    (workspace / "preparar.py").write_text(
+        "import sys\n"
+        "print('preparando dependencias del backend')\n"
+        "print('fallo al resolver el lockfile', file=sys.stderr)\n"
+        f"raise SystemExit({exit_code})\n",
+        encoding="utf-8",
+    )
 
 
 def _entrega(
@@ -480,3 +525,129 @@ async def test_sin_workspace_gestionado_no_se_verifica_nada(
 
     with pytest.raises(ConflictError, match="no gestionado"):
         await entrega.execute(EJECUCION, requested_by="test-admin")
+
+
+# --- La preparación de dependencias corre antes de verificar -----------------
+
+
+@pytest.mark.anyio
+async def test_una_preparacion_fallida_bloquea_la_entrega_entera(
+    proyecto_con_preparacion: ProjectMetadata,
+    workspace_git: LocalWorkspaceGit,
+    workspace_registry: JsonWorkspaceRegistry,
+    agent_runs: JsonAgentRunRegistry,
+    ejecutor: SandboxedCommandExecutor,
+    bloqueo: FileCommandLock,
+    tmp_path: Path,
+) -> None:
+    """Si 'prepare_backend' falla, ni siquiera se intenta el lint: mismo bloqueo
+    que una verificación fallida (commit, push y Pull Request se saltan)."""
+    workspace = _workspace_preparado(proyecto_con_preparacion, workspace_git, workspace_registry)
+    _escribir_preparacion(workspace.record.path, exit_code=1)
+    _escribir_verificacion(workspace.record.path, exit_code=0)
+
+    ejecuciones = JsonExecutionRegistry(tmp_path / "state" / "executions")
+    ejecuciones.save_new(_ejecucion_preparada(workspace))
+    agent_runs.save_new(_agent_run_con_cambios(EJECUCION, workspace.record.workspace_id))
+
+    publicador = PublicadorFalso()
+    forja = ForjaFalsa()
+    entrega = _entrega(
+        proyecto_con_preparacion,
+        workspace,
+        ejecuciones,
+        workspace_registry,
+        workspace_git,
+        agent_runs,
+        ejecutor,
+        bloqueo,
+        publicador,
+        forja,
+    )
+
+    resultado = await entrega.execute(EJECUCION, requested_by="test-admin")
+
+    assert resultado.status is DeliveryStatus.FAILED
+    assert resultado.phases[0].name is DeliveryPhaseName.VERIFY
+    assert resultado.phases[0].status is DeliveryPhaseStatus.FAILED
+    assert "prepare_backend" in (resultado.phases[0].detail or "")
+    assert [f.status for f in resultado.phases[1:]] == [DeliveryPhaseStatus.SKIPPED] * 3
+    assert resultado.pull_request is None
+
+    # Nada de git ni de la forja se llegó a invocar.
+    assert publicador.commits == []
+    assert publicador.pushes == []
+    assert forja.pull_requests == []
+
+    # El lint nunca llegó a lanzarse: solo hay un resultado de comando, el de
+    # la preparación que falló.
+    assert len(resultado.command_results) == 1
+    preparacion = resultado.command_results[0]
+    assert preparacion.kind is DeliveryCommandKind.PREPARE
+    assert preparacion.command_name is CommandName.PREPARE_BACKEND
+    assert preparacion.status is CommandRunStatus.FAILED
+    assert preparacion.exit_code == 1
+    assert "preparando dependencias del backend" in preparacion.output.stdout
+    assert "fallo al resolver el lockfile" in preparacion.output.stderr
+
+
+@pytest.mark.anyio
+async def test_una_preparacion_exitosa_permite_verificar_y_ambas_quedan_registradas(
+    proyecto_con_preparacion: ProjectMetadata,
+    workspace_git: LocalWorkspaceGit,
+    workspace_registry: JsonWorkspaceRegistry,
+    agent_runs: JsonAgentRunRegistry,
+    ejecutor: SandboxedCommandExecutor,
+    bloqueo: FileCommandLock,
+    tmp_path: Path,
+) -> None:
+    """'uv sync' corre antes que 'lint'; la entrega guarda el desenlace completo
+    -stdout, stderr y código de salida- de las dos."""
+    workspace = _workspace_preparado(proyecto_con_preparacion, workspace_git, workspace_registry)
+    _escribir_preparacion(workspace.record.path, exit_code=0)
+    _escribir_verificacion(workspace.record.path, exit_code=0)
+
+    ejecuciones = JsonExecutionRegistry(tmp_path / "state" / "executions")
+    ejecuciones.save_new(_ejecucion_preparada(workspace))
+    agent_runs.save_new(_agent_run_con_cambios(EJECUCION, workspace.record.workspace_id))
+
+    publicador = PublicadorFalso()
+    forja = ForjaFalsa()
+    entrega = _entrega(
+        proyecto_con_preparacion,
+        workspace,
+        ejecuciones,
+        workspace_registry,
+        workspace_git,
+        agent_runs,
+        ejecutor,
+        bloqueo,
+        publicador,
+        forja,
+    )
+
+    resultado = await entrega.execute(EJECUCION, requested_by="test-admin")
+
+    assert resultado.status is DeliveryStatus.SUCCEEDED
+    assert [f.status for f in resultado.phases] == [DeliveryPhaseStatus.SUCCEEDED] * 4
+    assert resultado.pull_request is not None
+
+    assert len(resultado.command_results) == 2
+    preparacion, verificacion = resultado.command_results
+
+    assert preparacion.kind is DeliveryCommandKind.PREPARE
+    assert preparacion.command_name is CommandName.PREPARE_BACKEND
+    assert preparacion.status is CommandRunStatus.SUCCEEDED
+    assert preparacion.exit_code == 0
+    assert "preparando dependencias del backend" in preparacion.output.stdout
+
+    assert verificacion.kind is DeliveryCommandKind.VERIFY
+    assert verificacion.command_name is CommandName.LINT
+    assert verificacion.status is CommandRunStatus.SUCCEEDED
+    assert verificacion.exit_code == 0
+    assert "lint: revisando el código" in verificacion.output.stdout
+
+    # Nunca la ruta absoluta del workspace, sea del comando que sea.
+    for comando in resultado.command_results:
+        assert str(workspace.record.path) not in comando.output.stdout
+        assert str(workspace.record.path) not in comando.output.stderr

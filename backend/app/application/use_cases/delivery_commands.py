@@ -31,12 +31,15 @@ from app.domain.entities.command_run import CommandRunStatus
 from app.domain.entities.delivery import (
     DELIVERY_PHASE_ORDER,
     Delivery,
+    DeliveryCommandKind,
+    DeliveryCommandResult,
     DeliveryPhaseName,
     DeliveryPhaseResult,
     DeliveryPhaseStatus,
     DeliveryStatus,
 )
 from app.domain.entities.execution import ExecutionId, ExecutionRecord, ExecutionStatus
+from app.domain.entities.project_command import CommandName
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.workspace import WorkspaceRecord, WorktreeEntry
 from app.domain.exceptions import DomainValidationError
@@ -54,6 +57,8 @@ from app.domain.services import (
     command_run_rules,
     command_target,
     delivery_rules,
+    output_safety,
+    preparation_rules,
     verification_rules,
 )
 
@@ -245,18 +250,29 @@ class PublishExecution:
             requested_by=requested_by,
         )
 
-        verify = self._run_verifications(proyecto, workspace, ejecucion, entrada)
+        verify, command_results = self._run_verifications(proyecto, workspace, ejecucion, entrada)
         if not verify.succeeded:
-            return self._result(ejecucion, rama, base, mensaje, inicio, [verify], None)
+            return self._result(
+                ejecucion, rama, base, mensaje, inicio, [verify], None, command_results
+            )
 
         commit = self._run_commit(workspace, rama, mensaje)
         if not commit.succeeded:
-            return self._result(ejecucion, rama, base, mensaje, inicio, [verify, commit], None)
+            return self._result(
+                ejecucion, rama, base, mensaje, inicio, [verify, commit], None, command_results
+            )
 
         push = self._run_push(proyecto, rama)
         if not push.succeeded:
             return self._result(
-                ejecucion, rama, base, mensaje, inicio, [verify, commit, push], None
+                ejecucion,
+                rama,
+                base,
+                mensaje,
+                inicio,
+                [verify, commit, push],
+                None,
+                command_results,
             )
 
         pr_result, pull_request = await self._run_pull_request(ejecucion, proyecto, run, rama, base)
@@ -268,6 +284,7 @@ class PublishExecution:
             inicio,
             [verify, commit, push, pr_result],
             pull_request,
+            command_results,
         )
 
     def _run_verifications(
@@ -276,70 +293,156 @@ class PublishExecution:
         workspace: WorkspaceRecord,
         ejecucion: ExecutionRecord,
         entrada: WorktreeEntry,
-    ) -> DeliveryPhaseResult:
-        """Ejecuta las verificaciones declaradas para el proyecto. Bloquea si alguna falla.
+    ) -> tuple[DeliveryPhaseResult, tuple[DeliveryCommandResult, ...]]:
+        """Prepara dependencias y ejecuta las verificaciones. Bloquea si algo falla.
+
+        Antes de cada verificación que lo necesite corre su preparación —'uv
+        sync' para lint/typecheck/test, 'npm ci' para build (ver
+        `preparation_rules.preparation_commands`)—. Si una preparación falla, la
+        entrega se bloquea igual que si fallara una verificación: ni commit, ni
+        push, ni Pull Request, y las verificaciones que dependían de ella no
+        llegan a intentarse.
 
         Solo corren los comandos que `verification_rules.verification_commands`
-        autoriza: declarados en el catálogo, no bloqueados y con la capacidad que
-        exijan. Es exactamente el mismo camino que el Command Runner —mismo
-        `command_policy`, mismo `command_target`, mismo plazo por comando— sin
-        volver a lanzar un `RunCommand` porque ya se sostiene el bloqueo de la
-        ejecución: reentrar en él se bloquearía a sí mismo.
+        y `preparation_rules.preparation_commands` autorizan: declarados en el
+        catálogo, no bloqueados y con la capacidad que exijan. Es exactamente el
+        mismo camino que el Command Runner —mismo `command_policy`, mismo
+        `command_target`, mismo plazo por comando— sin volver a lanzar un
+        `RunCommand` porque ya se sostiene el bloqueo de la ejecución: reentrar
+        en él se bloquearía a sí mismo.
 
-        No se acepta ningún comando fuera de ese conjunto, ni argumentos nuevos,
-        ni red propia: lo único que corre es lo que ya estaba autorizado.
+        No se acepta ningún comando fuera de ese conjunto, ni argumentos nuevos:
+        lo único que corre es lo que ya estaba autorizado, y solo los dos
+        comandos de preparación salen a la red (ver
+        `command_run_rules.requires_network`).
         """
         nombres = verification_rules.verification_commands(proyecto.commands, proyecto.capabilities)
         if not nombres:
-            return DeliveryPhaseResult(
-                DeliveryPhaseName.VERIFY,
-                DeliveryPhaseStatus.SUCCEEDED,
-                "El proyecto no declara comandos de verificación ejecutables.",
+            return (
+                DeliveryPhaseResult(
+                    DeliveryPhaseName.VERIFY,
+                    DeliveryPhaseStatus.SUCCEEDED,
+                    "El proyecto no declara comandos de verificación ejecutables.",
+                ),
+                (),
             )
+
+        preparaciones = preparation_rules.preparation_commands(
+            nombres, proyecto.commands, proyecto.capabilities
+        )
+
+        resultados: list[DeliveryCommandResult] = []
+
+        for nombre in preparaciones:
+            resultado = self._run_command(
+                proyecto, workspace, ejecucion, entrada, nombre, DeliveryCommandKind.PREPARE
+            )
+            if resultado is None:  # pragma: no cover - preparation_commands ya lo comprobó
+                continue
+            resultados.append(resultado)
+            if resultado.status is not CommandRunStatus.SUCCEEDED:
+                return (
+                    DeliveryPhaseResult(
+                        DeliveryPhaseName.VERIFY,
+                        DeliveryPhaseStatus.FAILED,
+                        "Preparación fallida: " + nombre.value + ". No se hace "
+                        "commit, ni push, ni se abre ningún Pull Request.",
+                    ),
+                    tuple(resultados),
+                )
 
         fallidos: list[str] = []
         for nombre in nombres:
-            comando = proyecto.commands.get(nombre)
-            if comando is None:  # pragma: no cover - verification_commands ya lo comprobó
+            resultado = self._run_command(
+                proyecto, workspace, ejecucion, entrada, nombre, DeliveryCommandKind.VERIFY
+            )
+            if resultado is None:  # pragma: no cover - verification_commands ya lo comprobó
                 continue
-
-            # Se reaplica la política aunque el catálogo ya la validó al cargarse:
-            # es barata, y así este punto no depende de cuándo se validó.
-            command_policy.validate_command(comando)
-
-            invocacion = command_target.build_invocation(
-                command=comando,
-                timeout_seconds=command_run_rules.timeout_for(nombre),
-                workspace_path=workspace.path,
-                project_local_path=proyecto.local_path,
-                project_workspace_path=proyecto.workspace_path,
-                worktree=entrada,
-                execution_branch=ejecucion.branch.value,
-                default_branch=proyecto.default_branch,
-            )
-            resultado = self._executor.run(invocacion)
-            estado = command_run_rules.status_for(resultado.exit_code, resultado.timed_out)
-
-            logger.info(
-                "verificacion_entrega",
-                execution_id=ejecucion.execution_id.value,
-                project=proyecto.key.value,
-                command=nombre.value,
-                status=estado.value,
-            )
-
-            if estado is not CommandRunStatus.SUCCEEDED:
+            resultados.append(resultado)
+            if resultado.status is not CommandRunStatus.SUCCEEDED:
                 fallidos.append(nombre.value)
 
         if fallidos:
-            return DeliveryPhaseResult(
-                DeliveryPhaseName.VERIFY,
-                DeliveryPhaseStatus.FAILED,
-                "Verificación fallida: " + ", ".join(fallidos) + ". No se hace "
-                "commit, ni push, ni se abre ningún Pull Request.",
+            return (
+                DeliveryPhaseResult(
+                    DeliveryPhaseName.VERIFY,
+                    DeliveryPhaseStatus.FAILED,
+                    "Verificación fallida: " + ", ".join(fallidos) + ". No se hace "
+                    "commit, ni push, ni se abre ningún Pull Request.",
+                ),
+                tuple(resultados),
             )
 
-        return DeliveryPhaseResult(DeliveryPhaseName.VERIFY, DeliveryPhaseStatus.SUCCEEDED)
+        return (
+            DeliveryPhaseResult(DeliveryPhaseName.VERIFY, DeliveryPhaseStatus.SUCCEEDED),
+            tuple(resultados),
+        )
+
+    def _run_command(
+        self,
+        proyecto: ProjectMetadata,
+        workspace: WorkspaceRecord,
+        ejecucion: ExecutionRecord,
+        entrada: WorktreeEntry,
+        nombre: CommandName,
+        kind: DeliveryCommandKind,
+    ) -> DeliveryCommandResult | None:
+        """Ejecuta un único comando del catálogo (preparación o verificación).
+
+        Reutiliza `command_target.known_paths` para redactar la misma salida que
+        guardaría el Command Runner: acotada, sin rutas absolutas ni secretos
+        (`output_safety.safe_output`), nunca la salida cruda del proceso.
+        """
+        comando = proyecto.commands.get(nombre)
+        if comando is None:  # pragma: no cover - quien llama ya comprobó que existe
+            return None
+
+        # Se reaplica la política aunque el catálogo ya la validó al cargarse:
+        # es barata, y así este punto no depende de cuándo se validó.
+        command_policy.validate_command(comando)
+
+        invocacion = command_target.build_invocation(
+            command=comando,
+            timeout_seconds=command_run_rules.timeout_for(nombre),
+            workspace_path=workspace.path,
+            project_local_path=proyecto.local_path,
+            project_workspace_path=proyecto.workspace_path,
+            worktree=entrada,
+            execution_branch=ejecucion.branch.value,
+            default_branch=proyecto.default_branch,
+            network=command_run_rules.requires_network(nombre),
+        )
+        resultado = self._executor.run(invocacion)
+        estado = command_run_rules.status_for(resultado.exit_code, resultado.timed_out)
+
+        evento = (
+            "preparacion_entrega" if kind is DeliveryCommandKind.PREPARE else "verificacion_entrega"
+        )
+        logger.info(
+            evento,
+            execution_id=ejecucion.execution_id.value,
+            project=proyecto.key.value,
+            command=nombre.value,
+            status=estado.value,
+        )
+
+        salida = output_safety.safe_output(
+            resultado.stdout,
+            resultado.stderr,
+            known_paths=command_target.known_paths(
+                workspace_path=workspace.path,
+                project_local_path=proyecto.local_path,
+                project_workspace_path=proyecto.workspace_path,
+            ),
+        )
+
+        return DeliveryCommandResult(
+            kind=kind,
+            command_name=nombre,
+            status=estado,
+            exit_code=resultado.exit_code,
+            output=salida,
+        )
 
     def _run_commit(
         self, workspace: WorkspaceRecord, rama: str, mensaje: str
@@ -398,6 +501,7 @@ class PublishExecution:
         inicio: datetime,
         hechas: list[DeliveryPhaseResult],
         pull_request: PullRequest | None,
+        command_results: tuple[DeliveryCommandResult, ...] = (),
     ) -> Delivery:
         """Ensambla la entrega, completando con `SKIPPED` las fases no intentadas.
 
@@ -425,6 +529,7 @@ class PublishExecution:
             started_at=inicio,
             finished_at=datetime.now(UTC),
             pull_request=pull_request,
+            command_results=command_results,
         )
         logger.info(
             "entrega_terminada",

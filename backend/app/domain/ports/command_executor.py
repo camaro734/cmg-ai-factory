@@ -8,6 +8,14 @@ Deliberadamente **no hay** parámetro de shell, ni de comando como cadena, ni de
 entorno. Un puerto que aceptara una cadena permitiría inyección aunque el
 adaptador fuese perfecto, y un puerto que aceptara un entorno permitiría colar
 credenciales desde una capa superior. La forma del puerto es la primera defensa.
+
+La única excepción es `network`, y es deliberadamente estrecha: un booleano, no
+un valor. No transporta ninguna variable de entorno ni credencial; solo le dice
+al adaptador qué diccionario de entorno —ya construido desde cero, ya sin
+secretos— usar (ver `command_run_rules.requires_network` y
+`SandboxedCommandExecutor._build_env`). Sirve para los dos únicos comandos que
+necesitan alcanzar el registro de paquetes para instalar dependencias
+('prepare_backend', 'prepare_frontend'); todo lo demás sigue sin salir a la red.
 """
 
 from __future__ import annotations
@@ -24,6 +32,9 @@ class CommandInvocation:
     argv: tuple[str, ...]
     cwd: Path
     timeout_seconds: int
+    #: Ver el docstring del módulo: la única excepción a "sin red", y acotada a
+    #: los comandos de preparación de dependencias.
+    network: bool = False
 
 
 @dataclass(frozen=True, slots=True)

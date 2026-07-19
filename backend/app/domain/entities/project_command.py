@@ -22,6 +22,8 @@ class CommandName(StrEnum):
     TYPECHECK = "typecheck"
     BUILD = "build"
     COMPOSE_CONFIG = "compose_config"
+    PREPARE_BACKEND = "prepare_backend"
+    PREPARE_FRONTEND = "prepare_frontend"
 
 
 @dataclass(frozen=True, slots=True)

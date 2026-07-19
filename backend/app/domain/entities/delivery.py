@@ -26,8 +26,16 @@ Lo que este registro **no** contiene, a propósito:
   Pull Request se construyen de forma determinista, sin una sola palabra escrita
   por el usuario (ver `domain/services/delivery_rules.py`),
 - rutas absolutas: ni la del workspace, ni la del repositorio,
-- el diff ni el `stderr` de git: solo el desenlace de cada fase y un detalle que
-  escribimos nosotros.
+- el diff ni el `stderr` de git: el desenlace de cada fase lleva un detalle que
+  escribimos nosotros, nunca la salida cruda de `commit`/`push`/Pull Request.
+
+La excepción es `command_results`: la salida de cada preparación de
+dependencias ('uv sync', 'npm ci') y cada verificación (lint, typecheck, test,
+build) que la fase VERIFY llegó a lanzar. Ya pasó por
+`domain/services/output_safety.safe_output` —acotada, sin rutas absolutas, sin
+secretos, igual que la de una ejecución de comando (ver
+`domain/entities/command_run.py`)— así que exponerla no repite el error que el
+resto de este registro evita a propósito.
 
 Las cuatro fases son un conjunto cerrado y van siempre en el mismo orden:
 verificar, luego commit, luego push, luego Pull Request. Que el resultado sea
@@ -42,6 +50,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
+from app.domain.entities.command_run import CommandOutput, CommandRunStatus
+from app.domain.entities.project_command import CommandName
 from app.domain.entities.project_key import ProjectKey
 from app.domain.exceptions import DomainValidationError
 from app.domain.ports.git_provider import PullRequest
@@ -115,6 +125,40 @@ class DeliveryPhaseResult:
         return self.status is DeliveryPhaseStatus.SUCCEEDED
 
 
+class DeliveryCommandKind(StrEnum):
+    """Si un resultado de comando viene de preparar dependencias o de verificar."""
+
+    PREPARE = "prepare"
+    VERIFY = "verify"
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryCommandResult:
+    """El desenlace de una preparación o verificación concreta, con su salida.
+
+    `output` ya pasó por `output_safety.safe_output`: acotada, sin rutas
+    absolutas y sin secretos (`CommandOutput` lo impone como invariante). Quien
+    construye este objeto es responsable de no saltarse ese camino, igual que en
+    el resto de registros de la fábrica.
+    """
+
+    kind: DeliveryCommandKind
+    command_name: CommandName
+    status: CommandRunStatus
+    exit_code: int | None
+    output: CommandOutput = CommandOutput()
+
+    def __post_init__(self) -> None:
+        # Mismo criterio que `CommandRunRecord`: un timeout no tiene código de
+        # salida propio, y "succeeded" significa exactamente exit_code == 0.
+        if self.status is CommandRunStatus.SUCCEEDED and self.exit_code != 0:
+            raise DomainValidationError("Un resultado 'succeeded' debe tener código de salida 0.")
+        if self.status is CommandRunStatus.FAILED and self.exit_code == 0:
+            raise DomainValidationError("Un resultado 'failed' no puede tener código de salida 0.")
+        if self.status is CommandRunStatus.TIMED_OUT and self.exit_code is not None:
+            raise DomainValidationError("Un resultado 'timed_out' no tiene código de salida.")
+
+
 @dataclass(frozen=True, slots=True)
 class Delivery:
     """Lo que la fábrica devuelve de una entrega. Nunca contiene secretos.
@@ -141,6 +185,7 @@ class Delivery:
     finished_at: datetime
     pull_request: PullRequest | None = None
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    command_results: tuple[DeliveryCommandResult, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if not self.execution_id.strip():
@@ -191,4 +236,10 @@ class Delivery:
         if self.pull_request is not None and self.pull_request.branch != self.branch:
             raise DomainValidationError(
                 "El Pull Request registrado no corresponde a la rama entregada."
+            )
+
+        combinaciones = [(r.kind, r.command_name) for r in self.command_results]
+        if len(set(combinaciones)) != len(combinaciones):
+            raise DomainValidationError(
+                "La entrega repite el resultado de una misma preparación o verificación."
             )
