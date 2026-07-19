@@ -1,10 +1,4 @@
-/**
- * Página inicial (placeholder).
- *
- * Solo verifica que el frontend habla con el backend. La interfaz real de la
- * plataforma todavía no está implementada.
- */
-
+import { TaskPlanner } from "@/app/task-planner";
 import { api } from "@/lib/api/client";
 import type { Project } from "@/types/api";
 
@@ -21,19 +15,25 @@ export default async function Home() {
   return (
     <main>
       <h1>CMG AI Factory</h1>
-      <p>Plataforma de ingeniería asistida por IA. Scaffold inicial.</p>
+      <p>Plataforma de ingeniería asistida por IA de CMG Hidráulica.</p>
 
-      <h2>Proyectos gestionados</h2>
       {error ? (
         <p role="alert">{error}</p>
       ) : (
-        <ul>
-          {projects.map((project) => (
-            <li key={project.key}>
-              <strong>{project.key}</strong> — rama base {project.default_branch}
-            </li>
-          ))}
-        </ul>
+        <>
+          <section>
+            <h2>Proyectos gestionados</h2>
+            <ul>
+              {projects.map((project) => (
+                <li key={project.key}>
+                  <strong>{project.name}</strong> <span>({project.key})</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <TaskPlanner projects={projects} />
+        </>
       )}
     </main>
   );

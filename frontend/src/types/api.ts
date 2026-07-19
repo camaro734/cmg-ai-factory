@@ -1,19 +1,40 @@
-/** Tipos espejo de los schemas de la API v1 del backend. */
-
 export interface HealthResponse {
   status: string;
-  version: string;
-  environment: string;
 }
 
 export interface Project {
   key: string;
-  repository: string;
-  workspaces: string;
-  default_branch: string;
-  production_access: boolean;
+  name: string;
+  languages: string[];
+  frameworks: string[];
+  uses_docker: boolean;
+  capabilities: string[];
 }
 
 export interface ProjectListResponse {
   projects: Project[];
+}
+
+export interface PlanStep {
+  order: number;
+  description: string;
+  kind: string;
+}
+
+export interface ExecutionPlan {
+  work_request_id: string;
+  project: string;
+  agent: string;
+  provider: string;
+  model: string;
+  risk: string;
+  requires_human_approval: boolean;
+  steps: PlanStep[];
+  rationale: string[];
+  unblock_condition: string | null;
+}
+
+export interface PlanRequest {
+  description: string;
+  project_hint: string;
 }
