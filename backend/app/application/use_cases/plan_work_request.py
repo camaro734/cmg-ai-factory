@@ -6,7 +6,12 @@ repositorios externos y no crea ramas en ERP ni en telemetría.
 
 from __future__ import annotations
 
-from app.domain.entities.execution_plan import ExecutionPlan, PlanStep, RiskLevel
+from app.domain.entities.execution_plan import (
+    ExecutionPlan,
+    PlanStep,
+    PlanStepKind,
+    RiskLevel,
+)
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.work_request import WorkRequest
 from app.domain.ports.project_catalog import ProjectCatalog
@@ -14,18 +19,32 @@ from app.domain.services import planning_rules
 
 
 def _proposed_steps(project: ProjectKey, description: str) -> tuple[PlanStep, ...]:
-    """Pasos derivados del flujo obligatorio de AGENTS.md."""
+    """Pasos derivados del flujo obligatorio de AGENTS.md.
+
+    Cada paso lleva un código estable (`kind`) además del texto. El texto es
+    para leerlo; el código es lo único que se persiste y se expone después,
+    porque el paso de implementación incrusta la petición del usuario.
+    """
     steps = (
-        f"Crear la rama ai/<tipo>/<descripcion> en el proyecto '{project}'.",
-        "Crear un worktree independiente para la rama.",
-        "Ejecutar scripts/preflight.sh sobre el worktree.",
-        f"Analizar e implementar el cambio solicitado: {description.strip()}",
-        "Ejecutar las pruebas del proyecto.",
-        "Generar el informe en reports/.",
-        "Abrir un Pull Request.",
-        "Esperar la aprobación humana del Pull Request.",
+        (
+            f"Crear la rama ai/<tipo>/<descripcion> en el proyecto '{project}'.",
+            PlanStepKind.PREPARE_WORKSPACE,
+        ),
+        ("Crear un worktree independiente para la rama.", PlanStepKind.PREPARE_WORKSPACE),
+        ("Ejecutar scripts/preflight.sh sobre el worktree.", PlanStepKind.SECURITY_PRECHECK),
+        (
+            f"Analizar e implementar el cambio solicitado: {description.strip()}",
+            PlanStepKind.IMPLEMENT_CHANGE,
+        ),
+        ("Ejecutar las pruebas del proyecto.", PlanStepKind.RUN_VERIFICATIONS),
+        ("Generar el informe en reports/.", PlanStepKind.GENERATE_REPORT),
+        ("Abrir un Pull Request.", PlanStepKind.OPEN_PULL_REQUEST),
+        ("Esperar la aprobación humana del Pull Request.", PlanStepKind.HUMAN_REVIEW),
     )
-    return tuple(PlanStep(order=index, description=text) for index, text in enumerate(steps, 1))
+    return tuple(
+        PlanStep(order=index, description=text, kind=kind)
+        for index, (text, kind) in enumerate(steps, 1)
+    )
 
 
 class PlanWorkRequest:

@@ -1,0 +1,161 @@
+"""Execution Engine: coordinación de un plan ya aprobado.
+
+Lo que estos endpoints **no** hacen, y no pueden hacer en v1: ejecutar Claude
+Code, llamar a un LLM, ejecutar comandos del catálogo o pruebas, modificar
+ficheros, hacer commit o push, abrir Pull Requests, hablar con GitHub o tocar
+producción (ADR 0008). El motor llega hasta preparar un workspace vacío.
+
+Cada acción sensible tiene su propio permiso: registrar una ejecución, aprobarla,
+prepararla y cancelarla son cuatro decisiones distintas.
+
+Ninguna respuesta incluye rutas, stderr de git ni la descripción de la petición.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, status
+
+from app.api.deps import (
+    get_approve_execution,
+    get_cancel_execution,
+    get_create_execution,
+    get_execution,
+    get_list_executions,
+    get_prepare_execution,
+)
+from app.api.security import require_permission
+from app.api.v1.schemas import (
+    CreateExecutionRequest,
+    ExecutionListResponse,
+    ExecutionResponse,
+)
+from app.application.use_cases.execution_commands import (
+    ApproveExecution,
+    CancelExecution,
+    CreateExecution,
+    PrepareExecution,
+)
+from app.application.use_cases.execution_queries import GetExecution, ListExecutions
+from app.domain.entities.authenticated_principal import AuthenticatedPrincipal
+from app.domain.entities.role import Permission
+
+router = APIRouter(prefix="/executions", tags=["executions"])
+
+
+@router.post(
+    "",
+    response_model=ExecutionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_execution(
+    payload: CreateExecutionRequest,
+    use_case: Annotated[CreateExecution, Depends(get_create_execution)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.CREATE_EXECUTION))
+    ],
+) -> ExecutionResponse:
+    """Registra una ejecución. **No crea el workspace ni escribe en el repositorio.**
+
+    El servidor recalcula el plan a partir de `work_request_id`, `description` y
+    `project_hint`, y comprueba que su huella coincide con `plan_fingerprint`.
+
+    - 409 si la huella no coincide, si el plan resulta bloqueado, o si ya existe
+      una ejecución para esa petición.
+    - La ejecución nace en `pending_approval` si el plan exige aprobación humana,
+      y en `ready` si no.
+    """
+    execution = use_case.execute(
+        work_request_id=payload.work_request_id,
+        description=payload.description,
+        project_hint=payload.project_hint,
+        plan_fingerprint=payload.plan_fingerprint,
+        # La autoría sale de la credencial, no del cuerpo de la petición.
+        created_by=principal.principal_id,
+    )
+    return ExecutionResponse.from_entity(execution)
+
+
+@router.get(
+    "",
+    response_model=ExecutionListResponse,
+    dependencies=[Depends(require_permission(Permission.READ_EXECUTIONS))],
+)
+def list_executions(
+    use_case: Annotated[ListExecutions, Depends(get_list_executions)],
+) -> ExecutionListResponse:
+    return ExecutionListResponse(
+        executions=[ExecutionResponse.from_entity(e) for e in use_case.execute()]
+    )
+
+
+@router.get(
+    "/{execution_id}",
+    response_model=ExecutionResponse,
+    dependencies=[Depends(require_permission(Permission.READ_EXECUTIONS))],
+)
+def get_execution_detail(
+    execution_id: str,
+    use_case: Annotated[GetExecution, Depends(get_execution)],
+) -> ExecutionResponse:
+    return ExecutionResponse.from_entity(use_case.execute(execution_id))
+
+
+@router.post("/{execution_id}/approve", response_model=ExecutionResponse)
+def approve_execution(
+    execution_id: str,
+    use_case: Annotated[ApproveExecution, Depends(get_approve_execution)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.APPROVE_EXECUTION))
+    ],
+) -> ExecutionResponse:
+    """Aprobación humana previa. Solo desde `pending_approval`.
+
+    `approved_by` sale de la credencial autenticada: nadie puede atribuir una
+    aprobación a otra persona.
+    """
+    return ExecutionResponse.from_entity(
+        use_case.execute(execution_id, approved_by=principal.principal_id)
+    )
+
+
+@router.post("/{execution_id}/prepare", response_model=ExecutionResponse)
+def prepare_execution(
+    execution_id: str,
+    use_case: Annotated[PrepareExecution, Depends(get_prepare_execution)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.PREPARE_EXECUTION))
+    ],
+) -> ExecutionResponse:
+    """Crea el workspace de la ejecución. Solo desde `ready`.
+
+    Es el único punto del motor que escribe fuera de su propio registro, y lo
+    hace a través del Workspace Manager. Sigue sin ejecutarse nada dentro del
+    workspace.
+
+    Si la creación falla, la ejecución queda en `failed` y se responde 409 con un
+    mensaje nuestro: ni stderr de git, ni rutas.
+    """
+    return ExecutionResponse.from_entity(
+        use_case.execute(execution_id, prepared_by=principal.principal_id)
+    )
+
+
+@router.post("/{execution_id}/cancel", response_model=ExecutionResponse)
+def cancel_execution(
+    execution_id: str,
+    use_case: Annotated[CancelExecution, Depends(get_cancel_execution)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.CANCEL_EXECUTION))
+    ],
+) -> ExecutionResponse:
+    """Cancela antes de que se modifique una sola línea de código.
+
+    **Nunca elimina el workspace ni la rama.** Si la ejecución estaba preparada,
+    la respuesta incluye `workspace_id` y un aviso, para que un admin decida
+    después qué hacer con él.
+    """
+    return ExecutionResponse.from_entity(
+        use_case.execute(execution_id, cancelled_by=principal.principal_id)
+    )

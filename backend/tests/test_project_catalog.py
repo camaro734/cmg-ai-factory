@@ -101,6 +101,10 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Registro de workspaces: lee y escribe su estado en JSON (ADR 0007). "
         "No lee el catálogo, y por eso NO puede importar yaml."
     ),
+    "app/infrastructure/state/json_execution_registry.py": (
+        "Registro de ejecuciones: lee y escribe su estado en JSON (ADR 0008). "
+        "No lee el catálogo ni el registro de workspaces, y no importa yaml."
+    ),
 }
 
 

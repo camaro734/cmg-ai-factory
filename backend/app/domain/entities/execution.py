@@ -1,0 +1,166 @@
+"""Entidades del Execution Engine.
+
+Una *ejecución* es el seguimiento de un `ExecutionPlan` ya aprobado. En v1 llega
+como mucho hasta `prepared`: se registra la intención y se prepara un workspace,
+pero **nada ejecuta código, ni llama a un LLM, ni toca GitHub** (ADR 0008).
+
+`ExecutionRecord` es lo que se persiste; `Execution` es lo que se devuelve, y
+añade los avisos calculados en el momento de la consulta.
+
+Lo que este registro **no** contiene, a propósito:
+
+- la descripción de la petición (solo su digest, para poder correlacionar),
+- el texto de los pasos del plan, que incrusta esa descripción,
+- rutas absolutas: la ruta del workspace vive en el registro de workspaces.
+
+Lo que **sí** contiene, para que una ejecución no sea opaca: sus fases, como
+`(orden, código estable)`. El código sale de un conjunto cerrado
+(`PlanStepKind`), así que por construcción no puede colar texto libre.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+
+from app.domain.entities.agent import AgentRole
+from app.domain.entities.ai_branch import AiBranch
+from app.domain.entities.execution_plan import PlanStepKind, RiskLevel
+from app.domain.entities.project_key import ProjectKey
+from app.domain.entities.workspace import WorkspaceId
+from app.domain.exceptions import DomainValidationError
+
+# exec--<slug legible>--<hash corto del work_request_id>
+#
+# Sin puntos ni barras: el identificador llega por URL y da nombre a un fichero
+# del registro, así que no debe poder expresar una travesía de rutas.
+EXECUTION_ID_PATTERN = re.compile(r"^exec--[a-z0-9][a-z0-9\-]*--[0-9a-f]{12}$")
+
+
+class ExecutionStatus(StrEnum):
+    PENDING_APPROVAL = "pending_approval"
+    READY = "ready"
+    PREPARING_WORKSPACE = "preparing_workspace"
+    PREPARED = "prepared"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+#: Estados de los que ya no se sale. `prepared` es terminal en v1 porque lo
+#: siguiente sería ejecutar, y ejecutar está fuera de alcance (ADR 0008).
+TERMINAL_STATUSES: frozenset[ExecutionStatus] = frozenset(
+    {
+        ExecutionStatus.CANCELLED,
+        ExecutionStatus.FAILED,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionId:
+    value: str
+
+    def __post_init__(self) -> None:
+        if not EXECUTION_ID_PATTERN.match(self.value):
+            raise DomainValidationError("El identificador de ejecución no tiene un formato válido.")
+
+    def __str__(self) -> str:
+        return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionStep:
+    """Una fase de la ejecución, sin una sola palabra escrita por el usuario.
+
+    Es la representación segura de un `PlanStep`: se queda con el orden y el
+    código, y descarta el texto.
+    """
+
+    order: int
+    kind: PlanStepKind
+
+    def __post_init__(self) -> None:
+        if self.order < 1:
+            raise DomainValidationError("El orden de una fase empieza en 1.")
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionRecord:
+    """Lo que la fábrica guarda de una ejecución. Nunca contiene secretos.
+
+    `plan_fingerprint` es la huella del plan **recalculado por el servidor**, no
+    la que envió el cliente: si ambas no coincidían, la ejecución no llegó a
+    crearse.
+    """
+
+    execution_id: ExecutionId
+    work_request_id: str
+    project_key: ProjectKey
+    agent: AgentRole
+    risk: RiskLevel
+    requires_human_approval: bool
+    steps: tuple[ExecutionStep, ...]
+    step_count: int
+    plan_fingerprint: str
+    description_digest: str
+    branch: AiBranch
+    status: ExecutionStatus
+    created_at: datetime
+    created_by: str
+    updated_at: datetime
+    approved_at: datetime | None = None
+    approved_by: str | None = None
+    cancelled_at: datetime | None = None
+    cancelled_by: str | None = None
+    workspace_id: WorkspaceId | None = None
+    failure_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.work_request_id.strip():
+            raise DomainValidationError("La ejecución necesita el identificador de la petición.")
+        if not self.created_by.strip():
+            raise DomainValidationError("La ejecución debe registrar quién la creó.")
+        if not self.plan_fingerprint:
+            raise DomainValidationError("La ejecución debe registrar la huella de su plan.")
+        if self.step_count < 0:
+            raise DomainValidationError("El número de pasos no puede ser negativo.")
+
+        # Si ambos pudieran discrepar, el recuento diría una cosa y las fases
+        # otra, y no habría forma de saber cuál miente.
+        if self.step_count != len(self.steps):
+            raise DomainValidationError("El número de pasos no coincide con las fases registradas.")
+
+        if [step.order for step in self.steps] != list(range(1, len(self.steps) + 1)):
+            raise DomainValidationError("Las fases deben ir numeradas de 1 a N, sin huecos.")
+
+        # Un plan bloqueado no llega nunca a ser una ejecución: se rechaza antes
+        # de crear registro. La invariante se codifica aquí para que tampoco
+        # pueda construirse por otra vía.
+        if self.risk is RiskLevel.BLOCKED:
+            raise DomainValidationError("Un plan bloqueado no puede convertirse en ejecución.")
+
+        # Espejo de la invariante de ExecutionPlan: sin aprobación previa, un
+        # riesgo distinto de 'low' no puede estar listo para ejecutarse.
+        if self.risk is not RiskLevel.LOW and not self.requires_human_approval:
+            raise DomainValidationError(
+                f"Una ejecución de riesgo '{self.risk}' exige aprobación humana previa."
+            )
+
+        # Solo se puede estar aprobado si se sabe quién y cuándo.
+        if (self.approved_at is None) != (self.approved_by is None):
+            raise DomainValidationError(
+                "La aprobación necesita autor y fecha, o ninguno de los dos."
+            )
+
+        if self.status is ExecutionStatus.PREPARED and self.workspace_id is None:
+            raise DomainValidationError("Una ejecución preparada debe registrar su workspace.")
+
+
+@dataclass(frozen=True, slots=True)
+class Execution:
+    """Una ejecución con los avisos calculados en el momento de consultarla."""
+
+    record: ExecutionRecord
+    warnings: tuple[str, ...] = field(default_factory=tuple)

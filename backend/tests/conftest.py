@@ -20,6 +20,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.application.use_cases.execution_commands import (
+    ApproveExecution,
+    CancelExecution,
+    CreateExecution,
+    PrepareExecution,
+)
+from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.domain.entities import project_metadata as project_metadata_module
 from app.domain.entities.project_capabilities import Capability, ProjectCapabilities
@@ -28,6 +35,7 @@ from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.role import Role
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
+from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 from app.main import create_app
 
@@ -223,6 +231,40 @@ def crear_workspace(
     workspace_registry: JsonWorkspaceRegistry,
 ) -> CreateWorkspace:
     return CreateWorkspace(catalogo_temporal, workspace_git, workspace_registry)
+
+
+@pytest.fixture
+def execution_registry(tmp_path: Path) -> JsonExecutionRegistry:
+    return JsonExecutionRegistry(tmp_path / "state" / "executions")
+
+
+@pytest.fixture
+def planificador(catalogo_temporal: CatalogoDeUnProyecto) -> PlanWorkRequest:
+    return PlanWorkRequest(catalogo_temporal)
+
+
+@pytest.fixture
+def crear_ejecucion(
+    execution_registry: JsonExecutionRegistry, planificador: PlanWorkRequest
+) -> CreateExecution:
+    return CreateExecution(execution_registry, planificador)
+
+
+@pytest.fixture
+def aprobar_ejecucion(execution_registry: JsonExecutionRegistry) -> ApproveExecution:
+    return ApproveExecution(execution_registry)
+
+
+@pytest.fixture
+def preparar_ejecucion(
+    execution_registry: JsonExecutionRegistry, crear_workspace: CreateWorkspace
+) -> PrepareExecution:
+    return PrepareExecution(execution_registry, crear_workspace)
+
+
+@pytest.fixture
+def cancelar_ejecucion(execution_registry: JsonExecutionRegistry) -> CancelExecution:
+    return CancelExecution(execution_registry)
 
 
 @pytest.fixture

@@ -26,6 +26,15 @@ class Permission(StrEnum):
     READ_WORKSPACES = "read:workspaces"
     CREATE_WORKSPACE = "create:workspace"
     DELETE_WORKSPACE = "delete:workspace"
+    # Execution Engine (ADR 0008). Cada acción sensible tiene su propio permiso:
+    # preparar un workspace no es lo mismo que registrar una ejecución, y
+    # aprobar no es lo mismo que cancelar. Reutilizar un permiso para dos actos
+    # distintos impide retirar uno sin retirar el otro.
+    READ_EXECUTIONS = "read:executions"
+    CREATE_EXECUTION = "create:execution"
+    APPROVE_EXECUTION = "approve:execution"
+    PREPARE_EXECUTION = "prepare:execution"
+    CANCEL_EXECUTION = "cancel:execution"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -42,6 +51,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # Consultar workspaces sí; crearlos o borrarlos escribe en un
             # repositorio, y eso queda reservado a administración.
             Permission.READ_WORKSPACES,
+            # Consultar ejecuciones sí; crear, aprobar, preparar y cancelar no.
+            Permission.READ_EXECUTIONS,
         }
     ),
     Role.ADMIN: frozenset(
@@ -55,6 +66,11 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.READ_WORKSPACES,
             Permission.CREATE_WORKSPACE,
             Permission.DELETE_WORKSPACE,
+            Permission.READ_EXECUTIONS,
+            Permission.CREATE_EXECUTION,
+            Permission.APPROVE_EXECUTION,
+            Permission.PREPARE_EXECUTION,
+            Permission.CANCEL_EXECUTION,
         }
     ),
 }

@@ -11,6 +11,13 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from app.application.use_cases.execution_commands import (
+    ApproveExecution,
+    CancelExecution,
+    CreateExecution,
+    PrepareExecution,
+)
+from app.application.use_cases.execution_queries import GetExecution, ListExecutions
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.application.use_cases.project_queries import (
     GetProject,
@@ -21,6 +28,7 @@ from app.application.use_cases.project_queries import (
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
 from app.core.config import Settings
+from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.repository_inspector import RepositoryInspector
 from app.domain.ports.workspace_git import WorkspaceGit
@@ -109,3 +117,48 @@ def get_workspace(
     registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
 ) -> GetWorkspace:
     return GetWorkspace(git, registry)
+
+
+# --- Ejecuciones -----------------------------------------------------------
+
+
+def get_execution_registry(request: Request) -> ExecutionRegistry:
+    return request.app.state.execution_registry  # type: ignore[no-any-return]
+
+
+def get_create_execution(
+    registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
+) -> CreateExecution:
+    return CreateExecution(registry, planner)
+
+
+def get_approve_execution(
+    registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+) -> ApproveExecution:
+    return ApproveExecution(registry)
+
+
+def get_prepare_execution(
+    registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    create_workspace: Annotated[CreateWorkspace, Depends(get_create_workspace)],
+) -> PrepareExecution:
+    return PrepareExecution(registry, create_workspace)
+
+
+def get_cancel_execution(
+    registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+) -> CancelExecution:
+    return CancelExecution(registry)
+
+
+def get_list_executions(
+    registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+) -> ListExecutions:
+    return ListExecutions(registry)
+
+
+def get_execution(
+    registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+) -> GetExecution:
+    return GetExecution(registry)

@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     # crea el adaptador, con permisos 0700, la primera vez que se guarda algo.
     workspace_state_path: Path = Path("/opt/cmg-ai-factory/state/workspaces")
 
+    # Registro de ejecuciones (ADR 0008). Mismo criterio: el adaptador lo crea
+    # con permisos 0700 la primera vez que se guarda algo.
+    execution_state_path: Path = Path("/opt/cmg-ai-factory/state/executions")
+
     # Orígenes permitidos por CORS en desarrollo.
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
