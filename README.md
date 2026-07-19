@@ -32,6 +32,7 @@ Funciona hoy:
 - **Command Runner**: ejecutar comandos del catálogo en un workspace preparado
 - **Claude Code Adapter**: lanzar un agente dentro de un workspace preparado y
   registrar qué cambió
+- La ejecución de planes de riesgo bajo ya está disponible desde el panel web
 - Validación de configuración al arrancar y logging estructurado
 
 Definido pero sin implementar (stubs): proveedores OpenAI, Kimi y GitHub;
