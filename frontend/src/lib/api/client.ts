@@ -1,17 +1,21 @@
-/**
- * Cliente tipado del backend.
- *
- * Sin autenticación todavía: cuando se añada, la cabecera correspondiente se
- * inyecta aquí y en ningún otro sitio.
- */
+import "server-only";
 
 import type { HealthResponse, ProjectListResponse } from "@/types/api";
 
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const BASE_URL = process.env.API_URL ?? "http://127.0.0.1:8000";
+const API_KEY = process.env.AFA_FRONTEND_API_KEY;
 
 async function get<T>(path: string): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+
+  if (API_KEY) {
+    headers["X-API-Key"] = API_KEY;
+  }
+
   const response = await fetch(`${BASE_URL}${path}`, {
-    headers: { Accept: "application/json" },
+    headers,
     cache: "no-store",
   });
 
