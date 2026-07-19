@@ -103,6 +103,8 @@ def build_agent_invocation(
         PERMISSION_MODE,
         "--tools",
         ",".join(ALLOWED_TOOLS),
+        "--allowedTools",
+        ",".join(ALLOWED_TOOLS),
         "--disallowedTools",
         ",".join(DISALLOWED_TOOLS),
         # Sin --mcp-config, esto deja la sesión sin ningún servidor MCP.
