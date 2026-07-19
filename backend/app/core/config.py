@@ -67,6 +67,10 @@ class Settings(BaseSettings):
 
     projects_config_path: Path = REPO_ROOT / "config" / "projects.yaml"
 
+    # Registro de workspaces (ADR 0007). No se exige que exista al arrancar: lo
+    # crea el adaptador, con permisos 0700, la primera vez que se guarda algo.
+    workspace_state_path: Path = Path("/opt/cmg-ai-factory/state/workspaces")
+
     # Orígenes permitidos por CORS en desarrollo.
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 

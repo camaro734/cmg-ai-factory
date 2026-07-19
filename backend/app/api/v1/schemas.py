@@ -6,6 +6,7 @@ evolucionar sin arrastrar al dominio, y así se controla qué se expone.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import BaseModel, StringConstraints
@@ -16,6 +17,7 @@ from app.domain.entities.project_command import ProjectCommandSet
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.repository_status import RepositoryStatus
+from app.domain.entities.workspace import Workspace
 
 
 class HealthResponse(BaseModel):
@@ -214,3 +216,52 @@ class ExecutionPlanResponse(BaseModel):
             rationale=list(plan.rationale),
             unblock_condition=plan.unblock_condition,
         )
+
+
+# --- Workspaces ------------------------------------------------------------
+#
+# Igual que en el catálogo: estos schemas NO tienen campo para la ruta del
+# workspace. Es deliberado y hay un test que lo comprueba (ADR 0006, ADR 0007).
+# La ruta absoluta solo aparece en los logs del servidor.
+
+
+class CreateWorkspaceRequest(BaseModel):
+    """Petición de creación.
+
+    `created_by` NO se acepta del cliente: se toma de la identidad autenticada,
+    para que nadie pueda atribuir un workspace a otra persona.
+    """
+
+    project_key: ProjectKey
+    branch: Annotated[str, StringConstraints(min_length=4, max_length=120, strip_whitespace=True)]
+
+
+class WorkspaceResponse(BaseModel):
+    workspace_id: str
+    project_key: ProjectKey
+    branch: str
+    base_branch: str
+    exists: bool
+    clean: bool | None
+    created_at: datetime
+    created_by: str
+    warnings: list[str]
+
+    @classmethod
+    def from_entity(cls, workspace: Workspace) -> WorkspaceResponse:
+        record = workspace.record
+        return cls(
+            workspace_id=record.workspace_id.value,
+            project_key=record.project_key,
+            branch=record.branch.value,
+            base_branch=record.base_branch,
+            exists=workspace.exists,
+            clean=workspace.clean,
+            created_at=record.created_at,
+            created_by=record.created_by,
+            warnings=list(workspace.warnings),
+        )
+
+
+class WorkspaceListResponse(BaseModel):
+    workspaces: list[WorkspaceResponse]

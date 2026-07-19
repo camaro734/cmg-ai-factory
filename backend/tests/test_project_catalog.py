@@ -88,6 +88,21 @@ def test_ningun_proyecto_real_declara_acceso_a_produccion() -> None:
 
 ADAPTADOR = "app/infrastructure/config_files/yaml_project_catalog.py"
 
+# Lista explícita de adaptadores AUTORIZADOS a leer ficheros del disco, con el
+# motivo de cada uno. Cualquier otro módulo que empiece a hacer E/S rompe la
+# suite, aunque sea infraestructura y aunque parezca inocuo.
+#
+# NO AÑADAS ENTRADAS sin aprobación: el valor del test está en que sean pocas y
+# se justifiquen una a una. Añadir una línea aquí es una decisión de diseño
+# revisable en el diff, no un trámite para que pasen los tests.
+ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
+    ADAPTADOR: "Catálogo de proyectos: lee config/projects.yaml (ADR 0006).",
+    "app/infrastructure/state/json_workspace_registry.py": (
+        "Registro de workspaces: lee y escribe su estado en JSON (ADR 0007). "
+        "No lee el catálogo, y por eso NO puede importar yaml."
+    ),
+}
+
 
 def _modulos_de_la_aplicacion() -> list[Path]:
     return sorted((REPO_ROOT / "backend" / "app").rglob("*.py"))
@@ -107,22 +122,38 @@ def test_solo_el_adaptador_importa_yaml() -> None:
     )
 
 
-def test_solo_el_adaptador_lee_ficheros_del_disco() -> None:
-    """Nadie más abre ficheros: mencionarlos en un mensaje o comentario sí vale.
+def test_solo_los_adaptadores_autorizados_leen_ficheros_del_disco() -> None:
+    """Solo los adaptadores de la lista blanca hacen E/S de ficheros.
 
-    Es la garantía que importa. Un módulo podría leer el catálogo sin importar
-    YAML, así que se comprueba la E/S en sí, no el nombre del fichero.
+    Se comprueba la E/S en sí, no el nombre del fichero: un módulo podría leer
+    el catálogo sin importar YAML. Mencionar un fichero en un comentario o en un
+    mensaje de error sí vale; lo que no vale es abrirlo.
+
+    Un tercer módulo que empiece a leer ficheros rompe este test **aunque el
+    cambio parezca inocuo**. Ese es justo el punto: que la decisión pase por una
+    revisión y no se cuele.
     """
     lecturas = ("open(", ".read_text(", ".read_bytes(", ".open(")
-    culpables = [
+    lectores = {
         modulo.relative_to(REPO_ROOT / "backend").as_posix()
         for modulo in _modulos_de_la_aplicacion()
         if any(marca in modulo.read_text(encoding="utf-8") for marca in lecturas)
-    ]
+    }
+    autorizados = set(ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS)
 
-    assert culpables == [ADAPTADOR], (
-        f"Estos módulos leen ficheros directamente: {culpables}. "
-        "El acceso al catálogo debe pasar por el puerto ProjectCatalog."
+    no_autorizados = sorted(lectores - autorizados)
+    assert not no_autorizados, (
+        f"Estos módulos leen ficheros sin estar autorizados: {no_autorizados}. "
+        "El acceso al catálogo debe pasar por el puerto ProjectCatalog, y el "
+        "estado persistido por el puerto WorkspaceRegistry. Si un adaptador "
+        "nuevo necesita E/S, añádelo a ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS "
+        "con su motivo, y que se revise en el diff."
+    )
+
+    # Una entrada que ya no lee ficheros es permiso concedido de más: se retira.
+    sobrantes = sorted(autorizados - lectores)
+    assert not sobrantes, (
+        f"Estos adaptadores ya no leen ficheros: {sobrantes}. Retíralos de la lista de autorizados."
     )
 
 

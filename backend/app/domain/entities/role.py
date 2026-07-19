@@ -23,6 +23,9 @@ class Permission(StrEnum):
     READ_PROJECT_STATUS = "read:project_status"
     READ_PROJECT_COMMANDS = "read:project_commands"
     CREATE_PLAN = "create:plan"
+    READ_WORKSPACES = "read:workspaces"
+    CREATE_WORKSPACE = "create:workspace"
+    DELETE_WORKSPACE = "delete:workspace"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -36,6 +39,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.READ_PROJECTS,
             Permission.READ_PROJECT_STATUS,
             Permission.CREATE_PLAN,
+            # Consultar workspaces sí; crearlos o borrarlos escribe en un
+            # repositorio, y eso queda reservado a administración.
+            Permission.READ_WORKSPACES,
         }
     ),
     Role.ADMIN: frozenset(
@@ -46,6 +52,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # solo administración.
             Permission.READ_PROJECT_COMMANDS,
             Permission.CREATE_PLAN,
+            Permission.READ_WORKSPACES,
+            Permission.CREATE_WORKSPACE,
+            Permission.DELETE_WORKSPACE,
         }
     ),
 }

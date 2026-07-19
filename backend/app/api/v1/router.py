@@ -12,7 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from app.api.security import require_principal
-from app.api.v1 import orchestrator, projects, status
+from app.api.v1 import orchestrator, projects, status, workspaces
 
 api_v1_router = APIRouter(
     prefix="/api/v1",
@@ -21,3 +21,4 @@ api_v1_router = APIRouter(
 api_v1_router.include_router(status.router)
 api_v1_router.include_router(projects.router)
 api_v1_router.include_router(orchestrator.router)
+api_v1_router.include_router(workspaces.router)

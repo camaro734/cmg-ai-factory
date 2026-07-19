@@ -66,6 +66,42 @@ si faltan se devuelve un warning en lugar de hacer `fetch`.
 
 La API **no expone `local_path`, `workspace_path` ni la URL del repositorio**.
 
+## Workspace Manager
+
+Prepara zonas de trabajo aisladas con **Git worktrees**: un worktree bajo el
+`workspace_path` del proyecto, con una rama `ai/*` propia (ver
+[ADR 0007](adr/0007-workspace-manager.md)).
+
+Es el primer componente que **escribe**, y escribe poco: `refs/heads/<rama>`,
+`.git/worktrees/` y el directorio del workspace. `main`, el árbol de trabajo
+principal, el índice y los ficheros versionados quedan intactos.
+
+Todo es **local**: no hay `fetch`, `pull`, `push`, `clone`, `checkout`, `commit`,
+`merge`, `rebase`, `reset` ni `clean`. El adaptador tiene su propia lista blanca
+—que fija también el sub-subcomando de `worktree`— en lugar de ampliar la del
+`RepositoryInspector`, que sigue siendo de solo lectura. Un test registra todos
+los comandos git de un ciclo completo y exige que estén en esa lista.
+
+Tampoco ejecuta código, ni tests, ni comandos del catálogo, ni llama a ningún
+LLM, ni abre Pull Requests.
+
+**Identificador**: `<proyecto>--<slug>--<sha256 de la rama, 12 hex>`. El hash no
+es un secreto: evita que dos ramas con el mismo slug (`ai/feat/x` y `ai/feat-x`)
+colisionen en la misma ruta.
+
+**Registro**: un JSON por workspace en `/opt/cmg-ai-factory/state/workspaces/`,
+con escritura atómica y permisos 0600. Sin base de datos. Un worktree **sin**
+registro de la fábrica se considera no gestionado y **nunca se elimina**; un
+registro sin worktree produce un warning de huérfano. En v1 no hay limpieza
+automática de ninguno de los dos.
+
+**Eliminación**: `git worktree remove` sin `--force`, jamás `rm -rf`. Se rechaza
+con 409 si el workspace tiene cambios o ficheros sin seguimiento. **La rama se
+conserva**: borrarla podría perder commits.
+
+La API **no devuelve rutas absolutas**, ni siquiera a `admin`, y `created_by`
+sale de la credencial, no del cuerpo de la petición.
+
 ## Orchestrator
 
 `POST /api/v1/orchestrator/plan` recibe una descripción en lenguaje natural y
@@ -103,6 +139,7 @@ Implementado:
 - `GET /health` (público) y `GET /api/v1/status` (autenticado)
 - Project Manager: catálogo, detalle, estado Git de solo lectura y comandos
 - `POST /api/v1/orchestrator/plan` (planificación determinista, sin LLM)
+- Workspace Manager: crear, listar, consultar y eliminar worktrees `ai/*`
 - Autenticación por API key y autorización por rol
 - Validación de configuración en el arranque
 - Logging estructurado (JSON fuera de desarrollo)
@@ -133,12 +170,25 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `GET /api/v1/projects/{key}/status` | `read:project_status` |
 | `GET /api/v1/projects/{key}/commands` | `read:project_commands` |
 | `POST /api/v1/orchestrator/plan` | `create:plan` |
+| `POST /api/v1/workspaces` | `create:workspace` |
+| `GET /api/v1/workspaces` | `read:workspaces` |
+| `GET /api/v1/workspaces/{id}` | `read:workspaces` |
+| `DELETE /api/v1/workspaces/{id}` | `delete:workspace` |
 
 | Rol | `read:projects` | `read:project_status` | `read:project_commands` | `create:plan` |
 |---|---|---|---|---|
 | `viewer` | ✅ | ❌ | ❌ | ❌ |
 | `operator` | ✅ | ✅ | ❌ | ✅ |
 | `admin` | ✅ | ✅ | ✅ | ✅ |
+
+| Rol | `read:workspaces` | `create:workspace` | `delete:workspace` |
+|---|---|---|---|
+| `viewer` | ❌ | ❌ | ❌ |
+| `operator` | ✅ | ❌ | ❌ |
+| `admin` | ✅ | ✅ | ✅ |
+
+Crear y eliminar workspaces **escribe en un repositorio**: por eso se reservan a
+`admin`. Ver [ADR 0007](adr/0007-workspace-manager.md).
 
 Respuestas: sin credencial o con credencial desconocida, **401 idéntico**;
 autenticado sin permiso, **403**. Los logs registran `principal_id`, rol, ruta y
