@@ -1,15 +1,21 @@
-"""Caso de uso de la Entrega: commit, push y Pull Request tras el agente.
+"""Caso de uso de la Entrega: verificar, commit, push y Pull Request tras el agente.
 
 Es la fase posterior al agente (ADR 0011). Ocurre **entera en el servidor**: el
 navegador nunca ve un token de GitHub ni habla con la forja. Solo se ejecuta si
 un agente terminó `succeeded` y dejó cambios, y solo abre el Pull Request si el
 gating de aprobación lo permite.
 
+**Antes de tocar git**, la entrega ejecuta las verificaciones automáticas que el
+catálogo declara para el proyecto —los mismos comandos, con las mismas
+comprobaciones, que el Command Runner (ADR 0009)—. Si alguna falla, la entrega
+entera se bloquea: no hay commit, no hay push y no se abre ningún Pull Request.
+
 Lo que sigue estando fuera de alcance, sin excepción: fusionar el Pull Request,
 hacer `push` a la rama principal, entregar una ejecución que no esté preparada o
-cuyo agente no dejara cambios, y tocar producción.
+cuyo agente no dejara cambios, tocar producción, y ejecutar cualquier comando
+que el proyecto no haya declarado ya en `allowed_commands`.
 
-La entrega es **síncrona**: cuando el método vuelve, las tres fases ya se han
+La entrega es **síncrona**: cuando el método vuelve, las cuatro fases ya se han
 resuelto y el resultado dice qué pasó en cada una. En cuanto una fase falla, las
 siguientes se marcan `SKIPPED` y no se intenta nada más.
 """
@@ -21,6 +27,7 @@ from datetime import UTC, datetime
 from app.core.exceptions import ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.domain.entities.agent_run import AgentRunRecord
+from app.domain.entities.command_run import CommandRunStatus
 from app.domain.entities.delivery import (
     DELIVERY_PHASE_ORDER,
     Delivery,
@@ -31,9 +38,10 @@ from app.domain.entities.delivery import (
 )
 from app.domain.entities.execution import ExecutionId, ExecutionRecord, ExecutionStatus
 from app.domain.entities.project_metadata import ProjectMetadata
-from app.domain.entities.workspace import WorkspaceRecord
+from app.domain.entities.workspace import WorkspaceRecord, WorktreeEntry
 from app.domain.exceptions import DomainValidationError
 from app.domain.ports.agent_run_registry import AgentRunRegistry
+from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider, PullRequest
@@ -41,7 +49,13 @@ from app.domain.ports.git_publisher import GitPublisher, GitPublishError, is_pub
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
-from app.domain.services import command_target, delivery_rules
+from app.domain.services import (
+    command_policy,
+    command_run_rules,
+    command_target,
+    delivery_rules,
+    verification_rules,
+)
 
 logger = get_logger(__name__)
 
@@ -70,7 +84,7 @@ LOCKED_MESSAGE = (
 
 
 class PublishExecution:
-    """Entrega los cambios de una ejecución: commit, push y Pull Request.
+    """Entrega los cambios de una ejecución: verificar, commit, push y Pull Request.
 
     No confía en el cliente para nada sensible: la ruta se resuelve
     `execution_id → ejecución → workspace`, la rama base sale del catálogo, y el
@@ -87,6 +101,7 @@ class PublishExecution:
         publisher: GitPublisher,
         provider: GitProvider,
         lock: CommandLock,
+        executor: CommandExecutor,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -96,6 +111,7 @@ class PublishExecution:
         self._publisher = publisher
         self._provider = provider
         self._lock = lock
+        self._executor = executor
 
     async def execute(self, execution_id: str, *, requested_by: str) -> Delivery:
         # 1. La ejecución debe existir y estar preparada (tiene workspace).
@@ -133,7 +149,7 @@ class PublishExecution:
 
         # 6. Y el workspace debe ser ese worktree, descartando el principal por
         #    las mismas vías que el Command Runner (reutilizadas, no reescritas).
-        self._verify_worktree(proyecto, workspace, ejecucion)
+        entrada = self._verify_worktree(proyecto, workspace, ejecucion)
 
         mensaje = delivery_rules.build_commit_message(ejecucion)
 
@@ -145,6 +161,7 @@ class PublishExecution:
                     ejecucion=ejecucion,
                     proyecto=proyecto,
                     workspace=workspace,
+                    entrada=entrada,
                     run=run,
                     rama=rama,
                     base=base,
@@ -173,12 +190,15 @@ class PublishExecution:
         proyecto: ProjectMetadata,
         workspace: WorkspaceRecord,
         ejecucion: ExecutionRecord,
-    ) -> None:
+    ) -> WorktreeEntry:
         """Comprueba que el workspace es el worktree 'ai/' de esta ejecución.
 
         Se apoya en `git worktree list` real y en `resolve_workdir`, que descarta
         el repositorio principal y la rama base por cinco vías distintas; aquí
         solo se traduce su rechazo a un 409 con el mensaje intacto (sin rutas).
+
+        Devuelve la entrada del worktree: la fase de verificación la reutiliza
+        para construir sus invocaciones, en vez de volver a llamar a git.
         """
         entrada = command_target.find_worktree(
             self._git.list_worktrees(proyecto.local_path), workspace.path
@@ -199,12 +219,15 @@ class PublishExecution:
         except command_target.CommandTargetError as exc:
             raise ConflictError(str(exc)) from exc
 
+        return entrada
+
     async def _deliver(
         self,
         *,
         ejecucion: ExecutionRecord,
         proyecto: ProjectMetadata,
         workspace: WorkspaceRecord,
+        entrada: WorktreeEntry,
         run: AgentRunRecord,
         rama: str,
         base: str,
@@ -222,18 +245,101 @@ class PublishExecution:
             requested_by=requested_by,
         )
 
+        verify = self._run_verifications(proyecto, workspace, ejecucion, entrada)
+        if not verify.succeeded:
+            return self._result(ejecucion, rama, base, mensaje, inicio, [verify], None)
+
         commit = self._run_commit(workspace, rama, mensaje)
         if not commit.succeeded:
-            return self._result(ejecucion, rama, base, mensaje, inicio, [commit], None)
+            return self._result(ejecucion, rama, base, mensaje, inicio, [verify, commit], None)
 
         push = self._run_push(proyecto, rama)
         if not push.succeeded:
-            return self._result(ejecucion, rama, base, mensaje, inicio, [commit, push], None)
+            return self._result(
+                ejecucion, rama, base, mensaje, inicio, [verify, commit, push], None
+            )
 
         pr_result, pull_request = await self._run_pull_request(ejecucion, proyecto, run, rama, base)
         return self._result(
-            ejecucion, rama, base, mensaje, inicio, [commit, push, pr_result], pull_request
+            ejecucion,
+            rama,
+            base,
+            mensaje,
+            inicio,
+            [verify, commit, push, pr_result],
+            pull_request,
         )
+
+    def _run_verifications(
+        self,
+        proyecto: ProjectMetadata,
+        workspace: WorkspaceRecord,
+        ejecucion: ExecutionRecord,
+        entrada: WorktreeEntry,
+    ) -> DeliveryPhaseResult:
+        """Ejecuta las verificaciones declaradas para el proyecto. Bloquea si alguna falla.
+
+        Solo corren los comandos que `verification_rules.verification_commands`
+        autoriza: declarados en el catálogo, no bloqueados y con la capacidad que
+        exijan. Es exactamente el mismo camino que el Command Runner —mismo
+        `command_policy`, mismo `command_target`, mismo plazo por comando— sin
+        volver a lanzar un `RunCommand` porque ya se sostiene el bloqueo de la
+        ejecución: reentrar en él se bloquearía a sí mismo.
+
+        No se acepta ningún comando fuera de ese conjunto, ni argumentos nuevos,
+        ni red propia: lo único que corre es lo que ya estaba autorizado.
+        """
+        nombres = verification_rules.verification_commands(proyecto.commands, proyecto.capabilities)
+        if not nombres:
+            return DeliveryPhaseResult(
+                DeliveryPhaseName.VERIFY,
+                DeliveryPhaseStatus.SUCCEEDED,
+                "El proyecto no declara comandos de verificación ejecutables.",
+            )
+
+        fallidos: list[str] = []
+        for nombre in nombres:
+            comando = proyecto.commands.get(nombre)
+            if comando is None:  # pragma: no cover - verification_commands ya lo comprobó
+                continue
+
+            # Se reaplica la política aunque el catálogo ya la validó al cargarse:
+            # es barata, y así este punto no depende de cuándo se validó.
+            command_policy.validate_command(comando)
+
+            invocacion = command_target.build_invocation(
+                command=comando,
+                timeout_seconds=command_run_rules.timeout_for(nombre),
+                workspace_path=workspace.path,
+                project_local_path=proyecto.local_path,
+                project_workspace_path=proyecto.workspace_path,
+                worktree=entrada,
+                execution_branch=ejecucion.branch.value,
+                default_branch=proyecto.default_branch,
+            )
+            resultado = self._executor.run(invocacion)
+            estado = command_run_rules.status_for(resultado.exit_code, resultado.timed_out)
+
+            logger.info(
+                "verificacion_entrega",
+                execution_id=ejecucion.execution_id.value,
+                project=proyecto.key.value,
+                command=nombre.value,
+                status=estado.value,
+            )
+
+            if estado is not CommandRunStatus.SUCCEEDED:
+                fallidos.append(nombre.value)
+
+        if fallidos:
+            return DeliveryPhaseResult(
+                DeliveryPhaseName.VERIFY,
+                DeliveryPhaseStatus.FAILED,
+                "Verificación fallida: " + ", ".join(fallidos) + ". No se hace "
+                "commit, ni push, ni se abre ningún Pull Request.",
+            )
+
+        return DeliveryPhaseResult(DeliveryPhaseName.VERIFY, DeliveryPhaseStatus.SUCCEEDED)
 
     def _run_commit(
         self, workspace: WorkspaceRecord, rama: str, mensaje: str

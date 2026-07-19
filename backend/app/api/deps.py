@@ -313,6 +313,7 @@ def get_publish_execution(
     publisher: Annotated[GitPublisher, Depends(get_git_publisher)],
     provider: Annotated[GitProvider, Depends(get_git_provider)],
     lock: Annotated[CommandLock, Depends(get_command_lock)],
+    executor: Annotated[CommandExecutor, Depends(get_command_executor)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> PublishExecution:
     """Construye el caso de uso, o rechaza si la entrega no está activada.
@@ -336,4 +337,8 @@ def get_publish_execution(
         # El MISMO bloqueo por ejecución que el agente y el Command Runner: una
         # entrega no puede solaparse con ellos sobre el mismo workspace.
         lock,
+        # El MISMO ejecutor que el Command Runner: la fase de verificación corre
+        # los comandos del catálogo con las mismas garantías (sin shell, sin
+        # comando libre, entorno mínimo).
+        executor,
     )
