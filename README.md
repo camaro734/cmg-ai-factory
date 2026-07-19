@@ -139,3 +139,5 @@ Detalle en [ADR 0006](docs/adr/0006-project-manager.md).
 - [Política de seguridad](docs/SECURITY_POLICY.md)
 - [Reglas para agentes](AGENTS.md)
 - [Decisiones de arquitectura (ADR)](docs/adr/)
+
+Prueba automática de entrega realizada correctamente.
