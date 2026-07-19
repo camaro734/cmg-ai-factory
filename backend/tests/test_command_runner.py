@@ -632,6 +632,40 @@ def test_el_entorno_del_ejecutor_es_exactamente_el_declarado(
     assert entorno["GIT_SSH_COMMAND"] == "false"
 
 
+def test_allow_network_solo_quita_las_tres_variables_de_offline(
+    ejecutor: SandboxedCommandExecutor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La excepción de red es estrecha: nada de AFA, claves ni SSH_AUTH_SOCK aparece nunca."""
+    monkeypatch.setenv("AFA_API_KEYS", "clave-secreta-del-servidor")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agente-ssh")
+
+    entorno = ejecutor._build_env(allow_network=True)  # noqa: SLF001 - se comprueba justo esto
+
+    assert set(entorno) == {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "CI",
+        "NO_COLOR",
+        "TERM",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONUNBUFFERED",
+        "GIT_TERMINAL_PROMPT",
+        "GIT_ASKPASS",
+        "GIT_SSH_COMMAND",
+        "GIT_OPTIONAL_LOCKS",
+        "npm_config_audit",
+        "npm_config_fund",
+        "npm_config_update_notifier",
+    }
+    assert "AFA_API_KEYS" not in entorno
+    assert "SSH_AUTH_SOCK" not in entorno
+    assert entorno["GIT_SSH_COMMAND"] == "false"
+
+
 def test_la_salida_enorme_no_se_guarda_entera(
     ejecutar_comando: RunCommand, workspace_preparado: Workspace
 ) -> None:

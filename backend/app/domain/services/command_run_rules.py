@@ -27,6 +27,8 @@ TIMEOUTS: dict[CommandName, int] = {
     CommandName.TEST: 300,
     CommandName.BUILD: 300,
     CommandName.COMPOSE_CONFIG: 120,
+    CommandName.PREPARE_BACKEND: 300,
+    CommandName.PREPARE_FRONTEND: 300,
 }
 
 #: Comandos declarados en el catálogo que el runner **no** ejecuta en v1.
@@ -54,6 +56,17 @@ BLOCKED_COMMAND_MESSAGE = (
 REQUIRED_CAPABILITY: dict[CommandName, Capability] = {
     CommandName.TEST: Capability.RUN_TESTS,
 }
+
+#: Comandos que necesitan alcanzar el registro de paquetes (PyPI, npm) para
+#: instalar lo que declara el lockfile. Son la única excepción a que el proceso
+#: hijo no sale a la red: el resto de comandos declarados (lint, typecheck,
+#: test, build) siguen corriendo con `UV_OFFLINE`/`npm_config_offline`
+#: activados (ver `SandboxedCommandExecutor._build_env`). La excepción está
+#: acotada a estos dos nombres, no a una bandera libre que cualquier comando
+#: pudiera pedir.
+NETWORK_COMMANDS: frozenset[CommandName] = frozenset(
+    {CommandName.PREPARE_BACKEND, CommandName.PREPARE_FRONTEND}
+)
 
 #: Transiciones permitidas. Los tres estados finales son terminales: sin cola ni
 #: ejecución en segundo plano, una ejecución de comando que acabó, acabó.
@@ -106,6 +119,10 @@ def is_blocked(command_name: CommandName) -> bool:
 
 def required_capability(command_name: CommandName) -> Capability | None:
     return REQUIRED_CAPABILITY.get(command_name)
+
+
+def requires_network(command_name: CommandName) -> bool:
+    return command_name in NETWORK_COMMANDS
 
 
 def status_for(exit_code: int | None, timed_out: bool) -> CommandRunStatus:

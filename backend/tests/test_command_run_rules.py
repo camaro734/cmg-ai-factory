@@ -61,6 +61,8 @@ def test_el_identificador_del_comando_compuesto_usa_guiones() -> None:
         (CommandName.TYPECHECK, 120),
         (CommandName.TEST, 300),
         (CommandName.BUILD, 300),
+        (CommandName.PREPARE_BACKEND, 300),
+        (CommandName.PREPARE_FRONTEND, 300),
     ],
 )
 def test_los_plazos_son_los_aprobados(comando: CommandName, esperado: int) -> None:
@@ -82,10 +84,34 @@ def test_compose_config_esta_bloqueado() -> None:
 
 @pytest.mark.parametrize(
     "comando",
-    [CommandName.TEST, CommandName.LINT, CommandName.TYPECHECK, CommandName.BUILD],
+    [
+        CommandName.TEST,
+        CommandName.LINT,
+        CommandName.TYPECHECK,
+        CommandName.BUILD,
+        CommandName.PREPARE_BACKEND,
+        CommandName.PREPARE_FRONTEND,
+    ],
 )
 def test_los_demas_comandos_no_estan_bloqueados(comando: CommandName) -> None:
     assert not command_run_rules.is_blocked(comando)
+
+
+# --- Red ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("comando", [CommandName.PREPARE_BACKEND, CommandName.PREPARE_FRONTEND])
+def test_las_preparaciones_exigen_red(comando: CommandName) -> None:
+    """Son la única excepción a "sin red": necesitan alcanzar el registro de paquetes."""
+    assert command_run_rules.requires_network(comando)
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [CommandName.TEST, CommandName.LINT, CommandName.TYPECHECK, CommandName.BUILD],
+)
+def test_las_verificaciones_no_exigen_red(comando: CommandName) -> None:
+    assert not command_run_rules.requires_network(comando)
 
 
 # --- Capacidades ------------------------------------------------------------
@@ -97,7 +123,13 @@ def test_test_exige_la_capacidad_run_tests() -> None:
 
 @pytest.mark.parametrize(
     "comando",
-    [CommandName.LINT, CommandName.TYPECHECK, CommandName.BUILD],
+    [
+        CommandName.LINT,
+        CommandName.TYPECHECK,
+        CommandName.BUILD,
+        CommandName.PREPARE_BACKEND,
+        CommandName.PREPARE_FRONTEND,
+    ],
 )
 def test_el_resto_se_autoriza_solo_con_el_catalogo(comando: CommandName) -> None:
     """Estar declarado en `allowed_commands` ya es la autorización (D5)."""

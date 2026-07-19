@@ -79,7 +79,7 @@ class SandboxedCommandExecutor(CommandExecutor):
         self._home = home
 
     def run(self, invocation: CommandInvocation) -> RawCommandResult:
-        entorno = self._build_env()
+        entorno = self._build_env(allow_network=invocation.network)
         inicio = time.monotonic()
 
         # Ficheros temporales, no tuberías en memoria. Se borran solos al
@@ -126,7 +126,7 @@ class SandboxedCommandExecutor(CommandExecutor):
 
     # --- Interno ------------------------------------------------------------
 
-    def _build_env(self) -> dict[str, str]:
+    def _build_env(self, *, allow_network: bool = False) -> dict[str, str]:
         """Entorno mínimo, construido desde cero.
 
         **Nunca se copia el entorno del servidor.** Si esta función empezara
@@ -137,10 +137,18 @@ class SandboxedCommandExecutor(CommandExecutor):
         Añadir una variable aquí es una decisión de seguridad, y hay un test que
         compara el diccionario completo con la lista esperada: crecer sin
         justificarlo rompe la suite.
+
+        `allow_network` quita `UV_OFFLINE`, `UV_NO_SYNC` y `npm_config_offline`:
+        nada más. Las variables de aislamiento de git y de identidad del proceso
+        (`HOME`, `PATH`, `GIT_SSH_COMMAND`...) están presentes siempre, con o sin
+        red: la excepción es estrictamente "puede alcanzar el registro de
+        paquetes para instalar dependencias", no "sin restricciones". Por
+        defecto es `False`, así que el entorno de siempre no cambia para nadie
+        que no pida explícitamente lo contrario.
         """
         self._home.mkdir(parents=True, exist_ok=True, mode=HOME_MODE)
 
-        return {
+        entorno = {
             # PATH de configuración validada, no el del proceso servidor.
             "PATH": self._path,
             # HOME propio: las herramientas necesitan dónde escribir cachés, y no
@@ -157,20 +165,26 @@ class SandboxedCommandExecutor(CommandExecutor):
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUNBUFFERED": "1",
             # Si algo intentara salir por SSH o pedir credenciales, falla en vez
-            # de conectarse o de quedarse esperando una contraseña.
+            # de conectarse o de quedarse esperando una contraseña. Se mantiene
+            # también con `allow_network`: la excepción es para el registro de
+            # paquetes, no para git.
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_ASKPASS": "",
             "GIT_SSH_COMMAND": "false",
             "GIT_OPTIONAL_LOCKS": "0",
-            # Cooperativo, no aislamiento: reduce la salida a red de las
-            # herramientas que lo respetan. Ver el docstring del módulo.
-            "UV_OFFLINE": "1",
-            "UV_NO_SYNC": "1",
-            "npm_config_offline": "true",
             "npm_config_audit": "false",
             "npm_config_fund": "false",
             "npm_config_update_notifier": "false",
         }
+
+        if not allow_network:
+            # Cooperativo, no aislamiento: reduce la salida a red de las
+            # herramientas que lo respetan. Ver el docstring del módulo.
+            entorno["UV_OFFLINE"] = "1"
+            entorno["UV_NO_SYNC"] = "1"
+            entorno["npm_config_offline"] = "true"
+
+        return entorno
 
     @staticmethod
     def _wait(proceso: subprocess.Popen[bytes], timeout: int) -> tuple[int | None, bool]:

@@ -48,6 +48,12 @@ projects:
       compose_config:
         workdir: "."
         argv: [docker, compose, -f, infra/docker-compose.yml, config, -q]
+      prepare_backend:
+        workdir: backend
+        argv: [uv, sync]
+      prepare_frontend:
+        workdir: frontend
+        argv: [npm, ci]
 
     capabilities:
       - read

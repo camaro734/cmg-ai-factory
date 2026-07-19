@@ -132,12 +132,17 @@ def build_invocation(
     worktree: WorktreeEntry,
     execution_branch: str,
     default_branch: str,
+    network: bool = False,
 ) -> CommandInvocation:
     """Invocación completa: `argv` del catálogo y `cwd` ya comprobado.
 
     Es el único camino por el que un comando llega al ejecutor, y por tanto el
     único sitio donde hay que mirar para saber qué puede ejecutarse y dónde. La
     capa de aplicación no construye rutas: pide esto.
+
+    `network`, igual que `timeout_seconds`, lo decide quien llama —normalmente
+    `command_run_rules.requires_network(command.name)`—: este módulo no importa
+    `command_run_rules` porque no le corresponde decidir políticas, solo dónde.
     """
     return CommandInvocation(
         # Tal cual está declarado en el catálogo. Ni se añade, ni se quita, ni se
@@ -153,4 +158,5 @@ def build_invocation(
             workdir=command.workdir,
         ),
         timeout_seconds=timeout_seconds,
+        network=network,
     )
