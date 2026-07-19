@@ -8,6 +8,28 @@ interface TaskPlannerProps {
   projects: Project[];
 }
 
+const RISK_LABELS: Record<string, string> = {
+  low: "Bajo",
+  medium: "Medio",
+  high: "Alto",
+  blocked: "Bloqueado",
+};
+
+function riskBadgeClass(risk: string): string {
+  switch (risk) {
+    case "low":
+      return "badge badge--risk-low";
+    case "medium":
+      return "badge badge--risk-medium";
+    case "high":
+      return "badge badge--risk-high";
+    case "blocked":
+      return "badge badge--risk-blocked";
+    default:
+      return "badge badge--neutral";
+  }
+}
+
 export function TaskPlanner({ projects }: TaskPlannerProps) {
   const [project, setProject] = useState(projects[0]?.key ?? "");
   const [description, setDescription] = useState("");
@@ -48,59 +70,92 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
   }
 
   return (
-    <section>
-      <h2>Nueva tarea</h2>
+    <section className="panel">
+      <div className="panel__header">
+        <h2>Nueva tarea</h2>
+      </div>
 
       <form onSubmit={handleSubmit}>
-        <label htmlFor="project">Proyecto</label>
-        <select
-          id="project"
-          value={project}
-          onChange={(event) => setProject(event.target.value)}
-          required
-        >
-          {projects.map((item) => (
-            <option key={item.key} value={item.key}>
-              {item.name}
-            </option>
-          ))}
-        </select>
+        <div className="form-field">
+          <label htmlFor="project">Proyecto</label>
+          <select
+            id="project"
+            value={project}
+            onChange={(event) => setProject(event.target.value)}
+            required
+          >
+            {projects.map((item) => (
+              <option key={item.key} value={item.key}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </div>
 
-        <label htmlFor="description">Describe el cambio</label>
-        <textarea
-          id="description"
-          value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          rows={6}
-          placeholder="Ejemplo: Añadir una pantalla para consultar las ejecuciones recientes."
-          required
-        />
+        <div className="form-field">
+          <label htmlFor="description">Describe el cambio</label>
+          <textarea
+            id="description"
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            rows={6}
+            placeholder="Ejemplo: Añadir una pantalla para consultar las ejecuciones recientes."
+            required
+          />
+        </div>
 
-        <button type="submit" disabled={loading}>
-          {loading ? "Generando plan..." : "Generar plan"}
-        </button>
+        <div className="form-actions">
+          <button type="submit" className="button" disabled={loading}>
+            {loading ? "Generando plan..." : "Generar plan"}
+          </button>
+        </div>
       </form>
 
-      {error ? <p role="alert">{error}</p> : null}
+      {error ? (
+        <div className="alert alert--error alert--spaced" role="alert">
+          {error}
+        </div>
+      ) : null}
 
       {plan ? (
-        <article>
-          <h3>Plan generado</h3>
-          <p>
-            <strong>Proyecto:</strong> {plan.project}
-          </p>
-          <p>
-            <strong>Agente:</strong> {plan.agent} · {plan.model}
-          </p>
-          <p>
-            <strong>Riesgo:</strong> {plan.risk}
-          </p>
-          <p>
-            <strong>Aprobación humana:</strong>{" "}
-            {plan.requires_human_approval ? "Sí" : "No"}
-          </p>
+        <article className="plan-result">
+          <h3 className="plan-result__title">Plan generado</h3>
 
-          <ol>
+          <div className="plan-result__meta">
+            <div className="plan-result__meta-item">
+              <span className="plan-result__meta-label">Proyecto</span>
+              <span className="plan-result__meta-value">{plan.project}</span>
+            </div>
+
+            <div className="plan-result__meta-item">
+              <span className="plan-result__meta-label">Agente</span>
+              <span className="plan-result__meta-value">
+                {plan.agent} · {plan.model}
+              </span>
+            </div>
+
+            <div className="plan-result__meta-item">
+              <span className="plan-result__meta-label">Riesgo</span>
+              <span className={riskBadgeClass(plan.risk)}>
+                {RISK_LABELS[plan.risk] ?? plan.risk}
+              </span>
+            </div>
+
+            <div className="plan-result__meta-item">
+              <span className="plan-result__meta-label">Aprobación humana</span>
+              <span
+                className={
+                  plan.requires_human_approval
+                    ? "badge badge--approval-yes"
+                    : "badge badge--approval-no"
+                }
+              >
+                {plan.requires_human_approval ? "Requerida" : "No requerida"}
+              </span>
+            </div>
+          </div>
+
+          <ol className="plan-result__steps">
             {plan.steps.map((step) => (
               <li key={`${step.order}-${step.kind}`}>{step.description}</li>
             ))}
