@@ -2,7 +2,13 @@
 
 import { FormEvent, useState } from "react";
 
-import type { AgentRun, ExecuteResult, ExecutionPlan, Project } from "@/types/api";
+import type {
+  AgentRun,
+  Delivery,
+  ExecuteResult,
+  ExecutionPlan,
+  Project,
+} from "@/types/api";
 
 interface TaskPlannerProps {
   projects: Project[];
@@ -21,6 +27,31 @@ const AGENT_STATUS_LABELS: Record<string, string> = {
   failed: "Fallido",
   timed_out: "Tiempo agotado",
 };
+
+const DELIVERY_PHASE_LABELS: Record<string, string> = {
+  commit: "Commit",
+  push: "Subida de la rama",
+  pull_request: "Pull Request",
+};
+
+const DELIVERY_STATUS_LABELS: Record<string, string> = {
+  succeeded: "Completado",
+  failed: "Fallido",
+  skipped: "Omitido",
+};
+
+function deliveryStatusBadgeClass(status: string): string {
+  switch (status) {
+    case "succeeded":
+      return "badge badge--risk-low";
+    case "failed":
+      return "badge badge--risk-high";
+    case "skipped":
+      return "badge badge--neutral";
+    default:
+      return "badge badge--neutral";
+  }
+}
 
 function riskBadgeClass(risk: string): string {
   switch (risk) {
@@ -78,10 +109,55 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
   const [executeError, setExecuteError] = useState<string | null>(null);
   const [executeResult, setExecuteResult] = useState<ExecuteResult | null>(null);
 
+  const [delivering, setDelivering] = useState(false);
+  const [deliverError, setDeliverError] = useState<string | null>(null);
+  const [delivery, setDelivery] = useState<Delivery | null>(null);
+
   function resetExecution() {
     setExecuting(false);
     setExecuteError(null);
     setExecuteResult(null);
+    setDelivering(false);
+    setDeliverError(null);
+    setDelivery(null);
+  }
+
+  async function handleDeliver() {
+    if (!executeResult) {
+      return;
+    }
+
+    setDelivering(true);
+    setDeliverError(null);
+    setDelivery(null);
+
+    try {
+      const response = await fetch("/api/deliver", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          execution_id: executeResult.execution.execution_id,
+        }),
+      });
+
+      const result = (await response.json()) as Delivery | { error: string };
+
+      if (!response.ok) {
+        throw new Error(
+          "error" in result ? result.error : "No se ha podido entregar la ejecución.",
+        );
+      }
+
+      setDelivery(result as Delivery);
+    } catch (caught) {
+      setDeliverError(
+        caught instanceof Error ? caught.message : "Ha ocurrido un error al entregar.",
+      );
+    } finally {
+      setDelivering(false);
+    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -286,14 +362,148 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
             </div>
           ) : null}
 
-          {executeResult ? <ExecutionResult result={executeResult} /> : null}
+          {executeResult ? (
+            <ExecutionResult
+              result={executeResult}
+              onDeliver={handleDeliver}
+              delivering={delivering}
+              deliverError={deliverError}
+              delivery={delivery}
+            />
+          ) : null}
         </article>
       ) : null}
     </section>
   );
 }
 
-function ExecutionResult({ result }: { result: ExecuteResult }) {
+/** True si la ejecución terminó bien y dejó cambios: solo entonces hay algo que entregar. */
+function canDeliver(run: AgentRun): boolean {
+  return (
+    run.status === "succeeded" &&
+    run.changes !== null &&
+    run.changes.files_modified + run.changes.files_created + run.changes.files_deleted > 0
+  );
+}
+
+function DeliverySection({
+  run,
+  onDeliver,
+  delivering,
+  deliverError,
+  delivery,
+}: {
+  run: AgentRun;
+  onDeliver: () => void;
+  delivering: boolean;
+  deliverError: string | null;
+  delivery: Delivery | null;
+}) {
+  if (!canDeliver(run)) {
+    return (
+      <div className="agent-result__section">
+        <h5 className="agent-result__subtitle">Entrega</h5>
+        <div className="alert" role="note">
+          No hay cambios que entregar: solo se crea un Pull Request cuando el
+          agente termina correctamente y deja cambios.
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="agent-result__section">
+      <h5 className="agent-result__subtitle">Entrega y Pull Request</h5>
+
+      {delivery === null ? (
+        <>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button"
+              onClick={onDeliver}
+              disabled={delivering}
+            >
+              {delivering ? "Entregando..." : "Entregar (commit, subir y crear Pull Request)"}
+            </button>
+          </div>
+          <p className="plan-result__hint">
+            Se hace commit, se sube la rama y se abre un Pull Request contra la
+            rama principal. No se fusiona nada: la revisión final es humana.
+          </p>
+        </>
+      ) : (
+        <DeliveryResult delivery={delivery} />
+      )}
+
+      {deliverError ? (
+        <div className="alert alert--error alert--spaced" role="alert">
+          {deliverError}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DeliveryResult({ delivery }: { delivery: Delivery }) {
+  return (
+    <div className="agent-result">
+      <div className="plan-result__meta">
+        <div className="plan-result__meta-item">
+          <span className="plan-result__meta-label">Estado</span>
+          <span className={deliveryStatusBadgeClass(delivery.status)}>
+            {DELIVERY_STATUS_LABELS[delivery.status] ?? delivery.status}
+          </span>
+        </div>
+        <div className="plan-result__meta-item">
+          <span className="plan-result__meta-label">Rama</span>
+          <span className="plan-result__meta-value">
+            {delivery.branch} → {delivery.base_branch}
+          </span>
+        </div>
+      </div>
+
+      <ul className="agent-result__files">
+        {delivery.phases.map((phase) => (
+          <li key={phase.name}>
+            <span className={deliveryStatusBadgeClass(phase.status)}>
+              {DELIVERY_STATUS_LABELS[phase.status] ?? phase.status}
+            </span>{" "}
+            {DELIVERY_PHASE_LABELS[phase.name] ?? phase.name}
+            {phase.detail ? ` — ${phase.detail}` : ""}
+          </li>
+        ))}
+      </ul>
+
+      {delivery.pull_request ? (
+        <p className="plan-result__hint">
+          Pull Request #{delivery.pull_request.number}:{" "}
+          <a href={delivery.pull_request.url} target="_blank" rel="noreferrer">
+            {delivery.pull_request.title}
+          </a>
+        </p>
+      ) : (
+        <div className="alert" role="note">
+          No se ha abierto ningún Pull Request. Revisa el estado de las fases.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExecutionResult({
+  result,
+  onDeliver,
+  delivering,
+  deliverError,
+  delivery,
+}: {
+  result: ExecuteResult;
+  onDeliver: () => void;
+  delivering: boolean;
+  deliverError: string | null;
+  delivery: Delivery | null;
+}) {
   const run: AgentRun = result.agent_run;
   const changes = run.changes;
 
@@ -374,6 +584,14 @@ function ExecutionResult({ result }: { result: ExecuteResult }) {
           </pre>
         </div>
       ) : null}
+
+      <DeliverySection
+        run={run}
+        onDeliver={onDeliver}
+        delivering={delivering}
+        deliverError={deliverError}
+        delivery={delivery}
+      />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import "server-only";
 import type {
   AgentRun,
   CreateExecutionRequest,
+  Delivery,
   Execution,
   ExecutionPlan,
   HealthResponse,
@@ -101,4 +102,8 @@ export const api = {
       `/api/v1/executions/${encodeURIComponent(executionId)}/agents/claude`,
       payload,
     ),
+  // Entrega: commit, push y Pull Request. Todo en el servidor; la credencial de
+  // GitHub nunca llega al navegador.
+  deliverExecution: (executionId: string) =>
+    post<Delivery>(`/api/v1/executions/${encodeURIComponent(executionId)}/delivery`, {}),
 };

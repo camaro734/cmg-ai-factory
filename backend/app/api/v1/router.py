@@ -15,6 +15,7 @@ from app.api.security import require_principal
 from app.api.v1 import (
     agent_runs,
     command_runs,
+    delivery,
     executions,
     orchestrator,
     projects,
@@ -33,3 +34,4 @@ api_v1_router.include_router(workspaces.router)
 api_v1_router.include_router(executions.router)
 api_v1_router.include_router(command_runs.router)
 api_v1_router.include_router(agent_runs.router)
+api_v1_router.include_router(delivery.router)

@@ -45,6 +45,11 @@ class Permission(StrEnum):
     # mientras que leer el resultado no modifica nada.
     READ_AGENT_RUNS = "read:agent_runs"
     RUN_AGENT = "run:agent"
+    # Entrega / Pull Request (ADR 0011). Publicar los cambios de una ejecución
+    # —commit, push y abrir un Pull Request— es un acto distinto de lanzar el
+    # agente: escribe en el historial y en el remoto, así que tiene su propio
+    # permiso y queda reservado a administración.
+    RUN_DELIVERY = "run:delivery"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -91,6 +96,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.RUN_COMMAND,
             Permission.READ_AGENT_RUNS,
             Permission.RUN_AGENT,
+            # Solo administración entrega: commit, push y abrir el Pull Request.
+            Permission.RUN_DELIVERY,
         }
     ),
 }

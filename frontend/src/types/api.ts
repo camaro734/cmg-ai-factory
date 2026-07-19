@@ -124,3 +124,31 @@ export interface ExecuteResult {
   execution: Execution;
   agent_run: AgentRun;
 }
+
+export interface PullRequestInfo {
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+}
+
+export interface DeliveryPhase {
+  name: string;
+  status: string;
+  detail: string | null;
+}
+
+/** Resultado de la fase de entrega (commit, push, Pull Request). */
+export interface Delivery {
+  execution_id: string;
+  project_key: string;
+  branch: string;
+  base_branch: string;
+  status: string;
+  phases: DeliveryPhase[];
+  commit_message: string;
+  started_at: string;
+  finished_at: string;
+  pull_request: PullRequestInfo | null;
+  warnings: string[];
+}
