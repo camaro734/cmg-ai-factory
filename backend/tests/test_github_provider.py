@@ -54,17 +54,13 @@ sys.exit(1)
     )
 
 
-def test_open_pull_request_devuelve_numero_url_titulo_y_rama(
-    tmp_path: Path, gh_home: Path
-) -> None:
+def test_open_pull_request_devuelve_numero_url_titulo_y_rama(tmp_path: Path, gh_home: Path) -> None:
     proveedor = GitHubCliProvider(
         binary_path=_fake_gh_pr_create(tmp_path), home=gh_home, path="/usr/bin:/bin"
     )
 
     pr = asyncio.run(
-        proveedor.open_pull_request(
-            REPOSITORIO, branch=RAMA, base=BASE, title=TITULO, body=CUERPO
-        )
+        proveedor.open_pull_request(REPOSITORIO, branch=RAMA, base=BASE, title=TITULO, body=CUERPO)
     )
 
     assert pr == PullRequest(
@@ -89,9 +85,7 @@ print("https://github.com/cmg-hidraulica/erp/pull/7")
     proveedor = GitHubCliProvider(binary_path=script, home=gh_home, path="/usr/bin:/bin")
 
     pr = asyncio.run(
-        proveedor.open_pull_request(
-            REPOSITORIO, branch=RAMA, base=BASE, title=TITULO, body=CUERPO
-        )
+        proveedor.open_pull_request(REPOSITORIO, branch=RAMA, base=BASE, title=TITULO, body=CUERPO)
     )
     assert pr.number == 7
 
@@ -196,9 +190,7 @@ sys.exit(1)
     asyncio.run(proveedor.create_branch(REPOSITORIO, RAMA, BASE))
 
 
-def test_create_branch_falla_si_no_se_puede_resolver_la_base(
-    tmp_path: Path, gh_home: Path
-) -> None:
+def test_create_branch_falla_si_no_se_puede_resolver_la_base(tmp_path: Path, gh_home: Path) -> None:
     script = _script_ejecutable(tmp_path / "gh", "import sys\nsys.exit(1)")
     proveedor = GitHubCliProvider(binary_path=script, home=gh_home, path="/usr/bin:/bin")
 
