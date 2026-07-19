@@ -328,8 +328,59 @@ solo `prompt_digest`, `plan_fingerprint` y `prompt_chars`.
 > caben los ajustes cooperativos que allí reducían el riesgo. La plataforma debe
 > seguir en `127.0.0.1`.
 
-**Las verificaciones se ejecutan después con el Command Runner, no con Claude.**
-Son dos actos distintos y quedan en dos registros distintos.
+**Las verificaciones no se ejecutan con Claude.** Las lanza el Command Runner —a
+mano, o automáticamente como parte de la Entrega, justo antes de hacer commit—
+y quedan en un registro distinto del de la ejecución de agente.
+
+## Delivery (Entrega)
+
+`POST /api/v1/executions/{id}/delivery` es la fase posterior al agente (ver
+ADR 0011): verifica, hace commit, sube la rama `ai/*` y abre un Pull Request
+contra la rama principal. Ocurre entera en el servidor y es **síncrona**: la
+respuesta ya incluye el desenlace de las cuatro fases.
+
+Solo se ejecuta si una ejecución de agente terminó `succeeded` y dejó cambios,
+y solo abre el Pull Request si el riesgo del plan (medium/high/blocked) ya tiene
+aprobación humana. Nunca fusiona el Pull Request ni hace `push` a la rama
+principal.
+
+### Verificar antes de entregar
+
+La primera fase, **`verify`**, ejecuta las verificaciones automáticas que
+`config/projects.yaml` declara para el proyecto —los mismos comandos y las
+mismas garantías que el [Command Runner](#command-runner) (ADR 0009)—:
+
+- **Solo comandos ya autorizados.** `domain/services/verification_rules.py`
+  elige, de un conjunto cerrado (`lint`, `typecheck`, `test`, `build`), los que
+  el proyecto declara en `allowed_commands`, que no estén bloqueados
+  (`compose_config` nunca corre) y para los que declare la capacidad que exijan
+  (`test` exige `run_tests`). No hay comando libre, ni argumentos añadidos, ni
+  uno inventado para la ocasión.
+- **Sin red propia y sin shell.** La fase reutiliza el mismo `CommandExecutor`,
+  el mismo `command_policy` y el mismo `command_target` que el Command Runner:
+  `shell=False`, entorno mínimo construido desde cero, y las cinco
+  comprobaciones que descartan el repositorio principal.
+- **Bloquea la entrega entera.** Si algún comando falla o vence su plazo, la
+  fase `verify` termina en `FAILED` y las tres fases siguientes (`commit`,
+  `push`, `pull_request`) se marcan `SKIPPED`: no se escribe nada en git ni se
+  abre ningún Pull Request.
+- **Un proyecto sin comandos de verificación declarados** (como `erp`) no
+  bloquea nunca por esta fase: no hay nada que comprobar, así que `verify`
+  termina en `SUCCEEDED` con un detalle que lo dice.
+
+No se reutiliza el caso de uso `RunCommand` para ejecutar cada verificación: la
+Entrega ya sostiene el bloqueo por ejecución cuando llega a esta fase, y
+`RunCommand` intentaría tomarlo de nuevo. En su lugar, la fase de verificación
+llama directamente al mismo `CommandExecutor`, con las mismas comprobaciones de
+política y de destino aplicadas a mano.
+
+### Qué no guarda el registro
+
+Igual que el resto de la plataforma: ni la descripción de la tarea, ni rutas
+absolutas, ni el `stderr` de git, ni el diff. El mensaje de commit y el cuerpo
+del Pull Request se construyen de forma determinista
+(`domain/services/delivery_rules.py`), sin una palabra escrita por quien pidió
+la tarea.
 
 ## Estado actual
 
@@ -343,6 +394,9 @@ Implementado:
 - Command Runner: ejecutar comandos del catálogo en un workspace preparado
 - Claude Code Adapter: lanzar un agente en un workspace preparado y registrar
   qué cambió (requiere `AFA_CLAUDE_BINARY_PATH` y una sesión preparada a mano)
+- Delivery: verificar (con los comandos ya autorizados del catálogo), commit,
+  push y Pull Request tras un agente que terminó bien (requiere
+  `AFA_DELIVERY_ENABLED` y las credenciales de GitHub preparadas a mano)
 - Autenticación por API key y autorización por rol
 - Validación de configuración en el arranque
 - Logging estructurado (JSON fuera de desarrollo)
@@ -389,6 +443,7 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `POST /api/v1/executions/{id}/agents/claude` | `run:agent` |
 | `GET /api/v1/agent-runs` | `read:agent_runs` |
 | `GET /api/v1/agent-runs/{agent_run_id}` | `read:agent_runs` |
+| `POST /api/v1/executions/{id}/delivery` | `run:delivery` |
 
 | Rol | `read:projects` | `read:project_status` | `read:project_commands` | `create:plan` |
 |---|---|---|---|---|
@@ -420,12 +475,23 @@ público hay que sacarlo de ese router, y eso se ve en el diff.
 | `operator` | ✅ | ❌ |
 | `admin` | ✅ | ✅ |
 
+| Rol | `run:delivery` |
+|---|---|
+| `viewer` | ❌ |
+| `operator` | ❌ |
+| `admin` | ✅ |
+
 Lanzar un comando **ejecuta código de un proyecto**; leer el resultado no ejecuta
 nada. Son dos actos distintos, y por eso son dos permisos. Ver
 [ADR 0009](adr/0009-command-runner.md).
 
 Lo mismo con el agente, y por una razón más fuerte: lanzarlo **modifica ficheros
 del proyecto**. Ver [ADR 0010](adr/0010-claude-code-adapter.md).
+
+Entregar **escribe en el historial de git y en la forja**: commit, push y Pull
+Request. Reservado por completo a `admin`, sin permiso de solo lectura
+separado — la respuesta de la entrega ya incluye el desenlace de cada fase, así
+que no hace falta un segundo endpoint para consultarlo. Ver ADR 0011.
 
 Crear y eliminar workspaces **escribe en un repositorio**: por eso se reservan a
 `admin`. Ver [ADR 0007](adr/0007-workspace-manager.md).

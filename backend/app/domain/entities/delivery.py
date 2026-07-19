@@ -1,8 +1,10 @@
 """Entidades de la Entrega (Delivery): la fase posterior al agente.
 
 Una *entrega* es lo que la fábrica hace **después** de que un agente termine
-correctamente y deje cambios: generar un mensaje de commit, `git add` + commit,
-subir la rama `ai/*` al remoto y abrir un Pull Request contra la rama principal.
+correctamente y deje cambios: ejecutar las verificaciones automáticas
+declaradas para el proyecto, y solo si todas pasan, generar un mensaje de
+commit, `git add` + commit, subir la rama `ai/*` al remoto y abrir un Pull
+Request contra la rama principal.
 
 Lo que esta fase **no** hace, y no puede hacer:
 
@@ -12,6 +14,11 @@ Lo que esta fase **no** hace, y no puede hacer:
 - ejecutarse si el agente no terminó `succeeded` o no dejó cambios.
 - ejecutarse sin aprobación humana previa cuando el riesgo es medium, high o
   blocked.
+- hacer commit, push o abrir un Pull Request si alguna verificación falla: la
+  entrega se bloquea entera, con las tres fases siguientes en `SKIPPED`.
+- ejecutar un comando distinto de los que el catálogo del proyecto ya declara
+  (ADR 0009): la verificación no acepta comandos libres, ni argumentos, ni red
+  propia; reutiliza exactamente las mismas comprobaciones del Command Runner.
 
 Lo que este registro **no** contiene, a propósito:
 
@@ -22,10 +29,11 @@ Lo que este registro **no** contiene, a propósito:
 - el diff ni el `stderr` de git: solo el desenlace de cada fase y un detalle que
   escribimos nosotros.
 
-Las tres fases son un conjunto cerrado y van siempre en el mismo orden. Que el
-resultado sea coherente —una fase fallida no puede ir seguida de otra con éxito,
-y el Pull Request solo existe si su fase terminó bien— es una **invariante**, no
-una comprobación que otra capa pueda saltarse.
+Las cuatro fases son un conjunto cerrado y van siempre en el mismo orden:
+verificar, luego commit, luego push, luego Pull Request. Que el resultado sea
+coherente —una fase fallida no puede ir seguida de otra con éxito, y el Pull
+Request solo existe si su fase terminó bien— es una **invariante**, no una
+comprobación que otra capa pueda saltarse.
 """
 
 from __future__ import annotations
@@ -40,20 +48,22 @@ from app.domain.ports.git_provider import PullRequest
 
 
 class DeliveryPhaseName(StrEnum):
-    """Las tres fases de una entrega, en el orden en que se ejecutan.
+    """Las cuatro fases de una entrega, en el orden en que se ejecutan.
 
     Los valores son contrato: se leen desde respuestas HTTP y se muestran en el
     panel. Se añaden códigos nuevos, pero no se renombran los existentes.
     """
 
+    VERIFY = "verify"
     COMMIT = "commit"
     PUSH = "push"
     PULL_REQUEST = "pull_request"
 
 
-#: Orden canónico de las fases. Una entrega registra exactamente estas tres, en
-#: esta secuencia: commit, luego push, luego Pull Request.
+#: Orden canónico de las fases. Una entrega registra exactamente estas cuatro,
+#: en esta secuencia: verificar, luego commit, luego push, luego Pull Request.
 DELIVERY_PHASE_ORDER: tuple[DeliveryPhaseName, ...] = (
+    DeliveryPhaseName.VERIFY,
     DeliveryPhaseName.COMMIT,
     DeliveryPhaseName.PUSH,
     DeliveryPhaseName.PULL_REQUEST,
@@ -111,10 +121,10 @@ class Delivery:
 
     Invariantes, comprobadas aquí para que no puedan sortearse desde otra capa:
 
-    - Las fases son exactamente las tres conocidas y en su orden canónico.
+    - Las fases son exactamente las cuatro conocidas y en su orden canónico.
     - Una fase fallida no puede ir seguida de una con éxito: en cuanto una falla,
       las siguientes son `SKIPPED`.
-    - `status` es `SUCCEEDED` si y solo si las tres fases lo son.
+    - `status` es `SUCCEEDED` si y solo si las cuatro fases lo son.
     - El Pull Request existe si y solo si su fase terminó con éxito.
     - La rama que se entrega es `ai/*` y nunca la rama base: no se sube nada a la
       rama principal.
@@ -149,8 +159,8 @@ class Delivery:
         nombres = tuple(phase.name for phase in self.phases)
         if nombres != DELIVERY_PHASE_ORDER:
             raise DomainValidationError(
-                "Una entrega debe registrar las tres fases (commit, push, "
-                "pull_request) en su orden canónico."
+                "Una entrega debe registrar las cuatro fases (verify, commit, "
+                "push, pull_request) en su orden canónico."
             )
 
         # Una fase fallida o saltada no puede ir seguida de una con éxito: sería
