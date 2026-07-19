@@ -115,9 +115,7 @@ def proyecto_con_verificacion(
         repository=REPOSITORIO_DE_PRUEBA,
         default_branch="main",
         commands=ProjectCommandSet(commands=(_comando_lint(),)),
-        capabilities=ProjectCapabilities(
-            frozenset({Capability.READ, Capability.CREATE_WORKSPACE})
-        ),
+        capabilities=ProjectCapabilities(frozenset({Capability.READ, Capability.CREATE_WORKSPACE})),
     )
 
 
@@ -134,9 +132,7 @@ def proyecto_sin_verificacion(
         workspace_path=tmp_path / "workspaces" / "erp",
         repository=REPOSITORIO_DE_PRUEBA,
         default_branch="main",
-        capabilities=ProjectCapabilities(
-            frozenset({Capability.READ, Capability.CREATE_WORKSPACE})
-        ),
+        capabilities=ProjectCapabilities(frozenset({Capability.READ, Capability.CREATE_WORKSPACE})),
     )
 
 
@@ -166,11 +162,13 @@ def agent_runs(tmp_path: Path) -> JsonAgentRunRegistry:
 
 
 def _workspace_preparado(
-    proyecto: ProjectMetadata, workspace_git: LocalWorkspaceGit, workspace_registry: JsonWorkspaceRegistry
+    proyecto: ProjectMetadata,
+    workspace_git: LocalWorkspaceGit,
+    workspace_registry: JsonWorkspaceRegistry,
 ) -> Workspace:
-    return CreateWorkspace(CatalogoDeUnProyecto(proyecto), workspace_git, workspace_registry).execute(
-        project_key=proyecto.key.value, branch=RAMA, created_by="test-admin"
-    )
+    return CreateWorkspace(
+        CatalogoDeUnProyecto(proyecto), workspace_git, workspace_registry
+    ).execute(project_key=proyecto.key.value, branch=RAMA, created_by="test-admin")
 
 
 def _ejecucion_preparada(workspace: Workspace) -> ExecutionRecord:
@@ -220,9 +218,7 @@ def _agent_run_con_cambios(execution_id: str, workspace_id: WorkspaceId) -> Agen
 
 
 def _escribir_verificacion(workspace: Path, *, exit_code: int) -> None:
-    (workspace / "verificar.py").write_text(
-        f"raise SystemExit({exit_code})\n", encoding="utf-8"
-    )
+    (workspace / "verificar.py").write_text(f"raise SystemExit({exit_code})\n", encoding="utf-8")
 
 
 def _entrega(
@@ -419,9 +415,7 @@ async def test_compose_config_declarado_no_se_ejecuta_como_verificacion(
                 ),
             )
         ),
-        capabilities=ProjectCapabilities(
-            frozenset({Capability.READ, Capability.CREATE_WORKSPACE})
-        ),
+        capabilities=ProjectCapabilities(frozenset({Capability.READ, Capability.CREATE_WORKSPACE})),
     )
     workspace = _workspace_preparado(proyecto, workspace_git, workspace_registry)
 
