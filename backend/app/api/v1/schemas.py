@@ -21,6 +21,7 @@ from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.repository_status import RepositoryStatus
 from app.domain.entities.workspace import Workspace
+from app.domain.services import execution_rules
 
 
 class HealthResponse(BaseModel):
@@ -204,6 +205,11 @@ class ExecutionPlanResponse(BaseModel):
     steps: list[PlanStepResponse]
     rationale: list[str]
     unblock_condition: str | None
+    # Huella del plan (sha256), la misma que exige `CreateExecutionRequest`. Es un
+    # digest, no un secreto: se expone para que el cliente pueda ejecutar el plan
+    # que vio sin tener que reimplementar la receta del hash. El servidor la
+    # recalcula y la compara al crear la ejecución (ver ADR 0008).
+    plan_fingerprint: str
 
     @classmethod
     def from_entity(cls, plan: ExecutionPlan) -> ExecutionPlanResponse:
@@ -221,6 +227,7 @@ class ExecutionPlanResponse(BaseModel):
             ],
             rationale=list(plan.rationale),
             unblock_condition=plan.unblock_condition,
+            plan_fingerprint=execution_rules.plan_fingerprint(plan),
         )
 
 

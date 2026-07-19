@@ -32,9 +32,95 @@ export interface ExecutionPlan {
   steps: PlanStep[];
   rationale: string[];
   unblock_condition: string | null;
+  plan_fingerprint: string;
 }
 
 export interface PlanRequest {
   description: string;
   project_hint: string;
+}
+
+export interface CreateExecutionRequest {
+  work_request_id: string;
+  description: string;
+  project_hint: string;
+  plan_fingerprint: string;
+}
+
+export interface ExecutionStep {
+  order: number;
+  kind: string;
+}
+
+export interface Execution {
+  execution_id: string;
+  work_request_id: string;
+  project_key: string;
+  agent: string;
+  risk: string;
+  requires_human_approval: boolean;
+  status: string;
+  branch: string;
+  steps: ExecutionStep[];
+  step_count: number;
+  plan_fingerprint: string;
+  description_digest: string;
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  approved_at: string | null;
+  approved_by: string | null;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+  workspace_id: string | null;
+  failure_reason: string | null;
+  warnings: string[];
+}
+
+export interface RunAgentRequest {
+  agent_run_request_id: string;
+  description: string;
+  project_hint: string;
+  plan_fingerprint: string;
+}
+
+export interface WorkspaceChanges {
+  files_modified: number;
+  files_created: number;
+  files_deleted: number;
+  lines_added: number;
+  lines_removed: number;
+  paths: string[];
+  paths_truncated: boolean;
+}
+
+export interface AgentRun {
+  agent_run_id: string;
+  agent_run_request_id: string;
+  execution_id: string;
+  workspace_id: string;
+  project_key: string;
+  model: string;
+  status: string;
+  exit_code: number | null;
+  timeout_seconds: number;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+  requested_by: string;
+  prompt_digest: string;
+  plan_fingerprint: string;
+  prompt_chars: number;
+  stdout: string;
+  stderr: string;
+  stdout_truncated: boolean;
+  stderr_truncated: boolean;
+  changes: WorkspaceChanges | null;
+  warnings: string[];
+}
+
+/** Resultado del flujo "aprobar y ejecutar con Claude" que devuelve /api/execute. */
+export interface ExecuteResult {
+  execution: Execution;
+  agent_run: AgentRun;
 }

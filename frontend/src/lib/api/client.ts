@@ -1,14 +1,48 @@
 import "server-only";
 
 import type {
+  AgentRun,
+  CreateExecutionRequest,
+  Execution,
   ExecutionPlan,
   HealthResponse,
   PlanRequest,
   ProjectListResponse,
+  RunAgentRequest,
 } from "@/types/api";
 
 const BASE_URL = process.env.API_URL ?? "http://127.0.0.1:8000";
 const API_KEY = process.env.AFA_FRONTEND_API_KEY;
+
+/**
+ * Error de una llamada al backend. Lleva el código HTTP y, si el backend lo
+ * envió, el mensaje de negocio (`detail`). Nunca contiene rutas ni secretos: el
+ * backend ya redacta sus respuestas de error.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string | null;
+
+  constructor(status: number, detail: string | null) {
+    super(detail ?? `El backend devolvió ${status}.`);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function errorFrom(response: Response): Promise<ApiError> {
+  let detail: string | null = null;
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === "string") {
+      detail = body.detail;
+    }
+  } catch {
+    // Sin cuerpo JSON: nos quedamos solo con el código de estado.
+  }
+  return new ApiError(response.status, detail);
+}
 
 function headers(): Record<string, string> {
   const result: Record<string, string> = {
@@ -29,7 +63,7 @@ async function get<T>(path: string): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new Error(`GET ${path} devolvió ${response.status}`);
+    throw await errorFrom(response);
   }
 
   return (await response.json()) as T;
@@ -47,7 +81,7 @@ async function post<T>(path: string, payload: unknown): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new Error(`POST ${path} devolvió ${response.status}`);
+    throw await errorFrom(response);
   }
 
   return (await response.json()) as T;
@@ -58,4 +92,13 @@ export const api = {
   listProjects: () => get<ProjectListResponse>("/api/v1/projects"),
   createPlan: (payload: PlanRequest) =>
     post<ExecutionPlan>("/api/v1/orchestrator/plan", payload),
+  createExecution: (payload: CreateExecutionRequest) =>
+    post<Execution>("/api/v1/executions", payload),
+  prepareExecution: (executionId: string) =>
+    post<Execution>(`/api/v1/executions/${encodeURIComponent(executionId)}/prepare`, {}),
+  runClaudeAgent: (executionId: string, payload: RunAgentRequest) =>
+    post<AgentRun>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/agents/claude`,
+      payload,
+    ),
 };
