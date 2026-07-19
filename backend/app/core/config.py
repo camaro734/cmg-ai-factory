@@ -165,6 +165,30 @@ class Settings(BaseSettings):
     # proceso. Mientras esté en False, ninguna credencial hace falta ni se toca.
     delivery_enabled: bool = False
 
+    # HOME propio del publicador de commits/push (`LocalGitPublisher`). Ahí
+    # viven `~/.gitconfig` (identidad del autor) y `~/.ssh` (clave de despliegue
+    # y su `known_hosts`), preparados a mano por un administrador **en el
+    # servidor**, igual que la sesión OAuth de Claude Code (ADR 0010). Nunca se
+    # copia el HOME del proceso servidor.
+    delivery_git_home: Path = Path("/opt/cmg-ai-factory/state/delivery-git-home")
+
+    # PATH del proceso que ejecuta `git add`/`commit`/`push`. Mismo criterio que
+    # los demás PATH declarados: absoluto, sin comodines, sin directorios donde
+    # escriben los agentes.
+    delivery_git_runner_path: str = "/usr/local/bin:/usr/bin:/bin"
+
+    # Ruta ABSOLUTA al binario de GitHub CLI ('gh'), usado para abrir Pull
+    # Requests. Sin declarar, el proveedor de GitHub no puede activarse: se
+    # exige cuando `delivery_enabled` es verdadero (ver validador de abajo). El
+    # binario no se resuelve nunca por PATH en tiempo de ejecución.
+    delivery_gh_binary_path: Path | None = None
+
+    # HOME propio del proveedor de GitHub. Ahí vive la sesión de
+    # `gh auth login`, preparada a mano por un administrador **en el servidor**.
+    # La plataforma no ejecuta `gh auth login` por sí misma y no copia el HOME
+    # del proceso servidor.
+    delivery_gh_home: Path = Path("/opt/cmg-ai-factory/state/delivery-gh-home")
+
     @property
     def claude_config_dir(self) -> Path:
         """Dónde vive la sesión OAuth de Claude Code.
@@ -200,6 +224,24 @@ class Settings(BaseSettings):
             # No se indica cuál está repetida: eso filtraría información.
             raise ValueError("Hay API keys duplicadas en AFA_API_KEYS.")
 
+        return self
+
+    @model_validator(mode="after")
+    def _delivery_is_usable(self) -> Settings:
+        """Con la entrega activada, el binario de GitHub CLI debe estar declarado.
+
+        Sin `AFA_DELIVERY_GH_BINARY_PATH` no hay forma de abrir un Pull Request, y
+        un adaptador activado sin binario sería un fallo que solo se descubre al
+        usarlo. Con la entrega desactivada (el valor por defecto) no se exige
+        nada: ninguna credencial de GitHub hace falta hasta que un administrador
+        decida activarla.
+        """
+        if self.delivery_enabled and self.delivery_gh_binary_path is None:
+            raise ValueError(
+                "AFA_DELIVERY_ENABLED está activo pero no se ha declarado "
+                "AFA_DELIVERY_GH_BINARY_PATH: no hay binario de GitHub CLI con el "
+                "que abrir Pull Requests."
+            )
         return self
 
     @field_validator("projects_config_path")
@@ -258,6 +300,44 @@ class Settings(BaseSettings):
         if _is_agent_writable(str(destino)):
             raise ValueError(
                 "AFA_CLAUDE_BINARY_PATH apunta (directamente o por enlace "
+                "simbólico) a un directorio donde los agentes escriben."
+            )
+
+        return value
+
+    @field_validator("delivery_git_runner_path")
+    @classmethod
+    def _delivery_git_path_is_usable(cls, value: str) -> str:
+        """Mismo criterio que los demás PATH declarados (ver `_validated_path`)."""
+        return _validated_path(value, "AFA_DELIVERY_GIT_RUNNER_PATH")
+
+    @field_validator("delivery_gh_binary_path")
+    @classmethod
+    def _delivery_gh_binary_is_usable(cls, value: Path | None) -> Path | None:
+        """El binario de GitHub CLI se valida al arrancar, igual que Claude Code.
+
+        Sin declarar (`None`), la entrega no puede activarse (ver
+        `_delivery_is_usable`). Declarado, se comprueba entero aquí: ruta
+        absoluta, existente, ejecutable y fuera de cualquier directorio donde
+        escriben los agentes — un enlace simbólico hacia ahí convertiría un
+        fichero dejado por un agente en el binario que se ejecuta.
+        """
+        if value is None:
+            return None
+
+        if not value.is_absolute():
+            raise ValueError("AFA_DELIVERY_GH_BINARY_PATH debe ser una ruta absoluta.")
+
+        if not value.is_file():
+            raise ValueError(f"AFA_DELIVERY_GH_BINARY_PATH no apunta a un fichero: {value}")
+
+        if not os.access(value, os.X_OK):
+            raise ValueError(f"AFA_DELIVERY_GH_BINARY_PATH no es ejecutable: {value}")
+
+        destino = value.resolve(strict=False)
+        if _is_agent_writable(str(destino)):
+            raise ValueError(
+                "AFA_DELIVERY_GH_BINARY_PATH apunta (directamente o por enlace "
                 "simbólico) a un directorio donde los agentes escriben."
             )
 

@@ -23,6 +23,8 @@ from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging, get_logger
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
+from app.infrastructure.git.git_publisher import LocalGitPublisher
+from app.infrastructure.git.github_cli_provider import GitHubCliProvider
 from app.infrastructure.git.local_repository_inspector import LocalRepositoryInspector
 from app.infrastructure.git.local_workspace_change_inspector import (
     LocalWorkspaceChangeInspector,
@@ -104,13 +106,28 @@ def create_app() -> FastAPI:
         home=settings.agent_home,
         config_dir=settings.claude_config_dir,
     )
-    # Entrega / Pull Request (ADR 0011). El publicador y la forja se construyen
-    # siempre —construirlos no toca disco ni red—, pero son STUBS: hoy no hay
-    # integración real. Lo que decide si la entrega está operativa es
-    # `delivery_enabled`; sin él, la dependencia responde 409 y no se llega a
-    # invocar ninguno. Ninguna credencial de GitHub pasa por aquí.
-    app.state.git_publisher = GitPublisherStub()
-    app.state.git_provider = GitHubProviderStub()
+    # Entrega / Pull Request (ADR 0011). Con `delivery_enabled` desactivado (el
+    # valor por defecto) se montan los STUBS: no hay integración real, ninguna
+    # credencial de GitHub hace falta y el endpoint responde 409 antes de
+    # invocar nada (ver `get_publish_execution`). Solo con la entrega activada
+    # se construyen los adaptadores reales, y solo entonces con las rutas que un
+    # administrador preparó en el servidor (`delivery_git_home`,
+    # `delivery_gh_binary_path`, `delivery_gh_home`) — nunca con el entorno de
+    # este proceso.
+    if settings.delivery_enabled:
+        app.state.git_publisher = LocalGitPublisher(
+            home=settings.delivery_git_home,
+            path=settings.delivery_git_runner_path,
+        )
+        assert settings.delivery_gh_binary_path is not None  # comprobado en Settings
+        app.state.git_provider = GitHubCliProvider(
+            binary_path=settings.delivery_gh_binary_path,
+            home=settings.delivery_gh_home,
+            path=settings.delivery_git_runner_path,
+        )
+    else:
+        app.state.git_publisher = GitPublisherStub()
+        app.state.git_provider = GitHubProviderStub()
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #
