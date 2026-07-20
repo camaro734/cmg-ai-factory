@@ -108,6 +108,8 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
   const [executing, setExecuting] = useState(false);
   const [executeError, setExecuteError] = useState<string | null>(null);
   const [executeResult, setExecuteResult] = useState<ExecuteResult | null>(null);
+  const [highRiskConfirmed, setHighRiskConfirmed] = useState(false);
+  const [highRiskPhrase, setHighRiskPhrase] = useState("");
 
   const [delivering, setDelivering] = useState(false);
   const [deliverError, setDeliverError] = useState<string | null>(null);
@@ -117,6 +119,8 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     setExecuting(false);
     setExecuteError(null);
     setExecuteResult(null);
+    setHighRiskConfirmed(false);
+    setHighRiskPhrase("");
     setDelivering(false);
     setDeliverError(null);
     setDelivery(null);
@@ -214,6 +218,9 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
           project_hint: plan.project,
           plan_fingerprint: plan.plan_fingerprint,
           risk: plan.risk,
+          confirmed: plan.risk === "high" ? highRiskConfirmed : undefined,
+          confirmation_phrase:
+            plan.risk === "high" ? highRiskPhrase : undefined,
         }),
       });
 
@@ -334,12 +341,51 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
           <div className="plan-result__execute">
             {canExecute ? (
               <>
+                {plan.risk === "high" ? (
+                  <div className="high-risk-confirmation">
+                    <div className="alert alert--warning" role="note">
+                      Esta tarea es de riesgo alto. Revisa el plan antes de aprobarla.
+                      Nunca se fusionará automáticamente.
+                    </div>
+
+                    <label className="high-risk-confirmation__checkbox">
+                      <input
+                        type="checkbox"
+                        checked={highRiskConfirmed}
+                        onChange={(event) =>
+                          setHighRiskConfirmed(event.target.checked)
+                        }
+                      />
+                      Confirmo que he revisado el plan y autorizo su ejecución.
+                    </label>
+
+                    <div className="form-field">
+                      <label htmlFor="high-risk-confirmation-phrase">
+                        Escribe exactamente:
+                        <strong> Apruebo la ejecución de esta tarea de alto riesgo</strong>
+                      </label>
+                      <input
+                        id="high-risk-confirmation-phrase"
+                        type="text"
+                        value={highRiskPhrase}
+                        onChange={(event) => setHighRiskPhrase(event.target.value)}
+                        autoComplete="off"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="form-actions">
                   <button
                     type="button"
                     className="button"
                     onClick={handleExecute}
-                    disabled={executing}
+                    disabled={
+                      executing ||
+                      (plan.risk === "high" &&
+                        (!highRiskConfirmed ||
+                          highRiskPhrase !== "Apruebo la ejecución de esta tarea de alto riesgo"))
+                    }
                   >
                     {executing
                       ? "Ejecutando con Claude..."
