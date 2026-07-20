@@ -143,3 +143,5 @@ Detalle en [ADR 0006](docs/adr/0006-project-manager.md).
 Prueba automática de entrega realizada correctamente.
 
 Prueba final de entrega automática.
+
+Prueba del revisor automático OpenAI.
