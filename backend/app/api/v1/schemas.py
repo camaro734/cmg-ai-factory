@@ -46,6 +46,17 @@ class StatusResponse(BaseModel):
     environment: str
 
 
+class MeResponse(BaseModel):
+    """Identidad autenticada de la petición: quién es y con qué rol.
+
+    Es lo que permite al frontend decidir si mostrar el botón de aprobación
+    reforzada de riesgo alto: solo con `role == "admin"`.
+    """
+
+    principal_id: str
+    role: str
+
+
 # --- Catálogo de proyectos -------------------------------------------------
 #
 # Estos schemas NO tienen campos para local_path, workspace_path ni la URL del
@@ -213,6 +224,11 @@ class ExecutionPlanResponse(BaseModel):
     steps: list[PlanStepResponse]
     rationale: list[str]
     unblock_condition: str | None
+    # Vocabulario cerrado, pensado para la ventana de confirmación reforzada de
+    # un plan de riesgo alto: qué se prevé que se vea afectado y qué medidas de
+    # seguridad exige antes de aprobarlo.
+    affected_areas: list[str]
+    required_security_measures: list[str]
     # Huella del plan (sha256), la misma que exige `CreateExecutionRequest`. Es un
     # digest, no un secreto: se expone para que el cliente pueda ejecutar el plan
     # que vio sin tener que reimplementar la receta del hash. El servidor la
@@ -235,6 +251,8 @@ class ExecutionPlanResponse(BaseModel):
             ],
             rationale=list(plan.rationale),
             unblock_condition=plan.unblock_condition,
+            affected_areas=list(plan.affected_areas),
+            required_security_measures=list(plan.required_security_measures),
             plan_fingerprint=execution_rules.plan_fingerprint(plan),
         )
 
@@ -318,6 +336,26 @@ class CreateExecutionRequest(BaseModel):
     plan_fingerprint: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=64, max_length=64)
     ]
+
+
+class ApproveExecutionRequest(BaseModel):
+    """Aprobación de una ejecución `pending_approval`.
+
+    Para riesgo medio, ambos campos pueden omitirse: la confirmación simple es
+    invocar el endpoint, ya restringido a administración. Para riesgo alto,
+    `confirmed` debe ser `true` y `confirmation_phrase` debe coincidir
+    literalmente con la frase de aprobación reforzada (ver
+    `execution_commands.HIGH_RISK_CONFIRMATION_PHRASE`); si no coincide, 409.
+
+    Ambos campos tienen valor por defecto: el cuerpo entero es opcional, así
+    que una petición sin cuerpo nunca produce 422 por sí sola. Si la ejecución
+    no existe, el 404 llega antes que cualquier comprobación de riesgo.
+    """
+
+    confirmed: bool = False
+    confirmation_phrase: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=200)
+    ] = ""
 
 
 class ExecutionStepResponse(BaseModel):

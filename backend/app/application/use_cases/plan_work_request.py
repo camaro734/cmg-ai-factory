@@ -77,6 +77,8 @@ class PlanWorkRequest:
             requires_human_approval=risk is not RiskLevel.LOW,
             rationale=tuple(rationale),
             unblock_condition=assessment.unblock_condition,
+            affected_areas=assessment.affected_areas,
+            required_security_measures=assessment.required_security_measures,
         )
 
 

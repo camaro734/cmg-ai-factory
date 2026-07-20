@@ -48,6 +48,17 @@ DUPLICATE_MESSAGE = (
     "y planifica de nuevo."
 )
 
+# Frase que un administrador debe escribir literalmente para aprobar un plan de
+# riesgo alto. No es un secreto —está en el código y en la interfaz—, es una
+# barrera deliberada contra la aprobación por clic accidental.
+HIGH_RISK_CONFIRMATION_PHRASE = "Apruebo la ejecución de esta tarea de alto riesgo"
+
+REINFORCED_APPROVAL_REQUIRED_MESSAGE = (
+    "Este plan es de riesgo alto y exige aprobación reforzada: marca la "
+    "casilla de confirmación y escribe exactamente la frase de aprobación "
+    f'"{HIGH_RISK_CONFIRMATION_PHRASE}".'
+)
+
 FINGERPLAN_MISMATCH_MESSAGE = (
     "El plan recalculado por el servidor no coincide con la huella enviada. "
     "No se ha creado ninguna ejecución ni ningún workspace. Vuelve a planificar "
@@ -187,12 +198,46 @@ class CreateExecution(_ExecutionCommand):
         return _with_warnings(record)
 
 
-class ApproveExecution(_ExecutionCommand):
-    """Aprobación humana previa. Solo desde `pending_approval`."""
+#: Riesgos que exigen aprobación reforzada: casilla de confirmación marcada y
+#: la frase de aprobación escrita literalmente. Un riesgo medio solo exige la
+#: confirmación simple de llamar al endpoint (ya protegido por permiso de
+#: administración); un riesgo bajo ni siquiera pasa por aquí. Un plan
+#: bloqueado nunca llega a ser una ejecución, así que nunca llega hasta aquí.
+REINFORCED_APPROVAL_RISKS: frozenset[RiskLevel] = frozenset({RiskLevel.HIGH})
 
-    def execute(self, execution_id: str, approved_by: str) -> Execution:
+
+class ApproveExecution(_ExecutionCommand):
+    """Aprobación humana previa. Solo desde `pending_approval`.
+
+    Riesgo alto exige aprobación **reforzada**: `confirmed` debe ser `True` y
+    `confirmation_phrase` debe coincidir, literalmente, con
+    `HIGH_RISK_CONFIRMATION_PHRASE`. Riesgo medio solo exige la confirmación
+    simple de invocar el endpoint, que ya está restringido a administración
+    (`Permission.APPROVE_EXECUTION`).
+    """
+
+    def execute(
+        self,
+        execution_id: str,
+        approved_by: str,
+        confirmed: bool = False,
+        confirmation_phrase: str = "",
+    ) -> Execution:
         record = self._load(execution_id)
         self._require_transition(record, ExecutionStatus.READY)
+
+        if record.risk in REINFORCED_APPROVAL_RISKS:
+            frase_correcta = confirmation_phrase.strip() == HIGH_RISK_CONFIRMATION_PHRASE
+            if not confirmed or not frase_correcta:
+                logger.info(
+                    "aprobacion_reforzada_rechazada",
+                    execution_id=record.execution_id.value,
+                    risk=record.risk.value,
+                    approved_by=approved_by,
+                    confirmed=confirmed,
+                    phrase_matches=frase_correcta,
+                )
+                raise ConflictError(REINFORCED_APPROVAL_REQUIRED_MESSAGE)
 
         ahora = _now()
         aprobado = replace(
@@ -205,11 +250,19 @@ class ApproveExecution(_ExecutionCommand):
         )
         self._registry.update(aprobado)
 
+        # Auditoría: quién aprobó, cuándo, con qué nivel de riesgo, sobre qué
+        # proyecto y qué ejecución resultó. Nunca la descripción de la
+        # petición ni ningún secreto.
         logger.info(
             "ejecucion_aprobada",
             execution_id=aprobado.execution_id.value,
+            work_request_id=aprobado.work_request_id,
+            project=aprobado.project_key.value,
             risk=aprobado.risk.value,
+            reinforced_approval=aprobado.risk in REINFORCED_APPROVAL_RISKS,
             approved_by=approved_by,
+            approved_at=ahora.isoformat(),
+            resulting_status=aprobado.status.value,
         )
         return _with_warnings(aprobado)
 

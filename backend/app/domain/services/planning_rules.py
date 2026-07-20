@@ -16,6 +16,9 @@ una palabra suelta:
   acceso sin sistema de producción ........... medium
   petición ambigua ........................... medium
   resto ...................................... low
+
+Un riesgo `blocked` no propone pasos y no existe ninguna política que lo
+convierta en ejecutable: es el techo de riesgo, sin excepción (ver ADR 0004).
 """
 
 from __future__ import annotations
@@ -122,24 +125,60 @@ DIRECT_ACCESS_ACTIONS: tuple[str, ...] = (
     "exportar de",
 )
 
+# Seguridad y permisos: la tarea puede no tocar producción y aun así ser
+# sensible por sí misma (ADR de aprobación de riesgo alto/crítico).
+SECURITY_TOPICS: tuple[str, ...] = (
+    "seguridad",
+    "vulnerabilidad",
+    "vulnerabilidades",
+    "exploit",
+    "autenticacion",
+    "autorizacion",
+    "cifrado",
+    "encriptacion",
+)
+
+PERMISSIONS_TOPICS: tuple[str, ...] = (
+    "permisos",
+    "permiso",
+    "roles",
+    "privilegios",
+    "control de acceso",
+    "rol de administrador",
+    "iam",
+)
+
+INFRASTRUCTURE_TOPICS: tuple[str, ...] = (
+    "infraestructura",
+    "firewall",
+    "kubernetes",
+    "servidores",
+)
+
 # Temas que exigen aprobación humana aunque solo se mencionen.
-SENSITIVE_TOPICS: tuple[str, ...] = PRODUCTION_SYSTEMS + (
-    "despliegue",
-    "desplegar",
-    "deploy",
-    "migracion",
-    "migraciones",
-    "migrar",
-    "credenciales",
-    "credencial",
-    "secreto",
-    "secretos",
-    "api key",
-    "token",
-    "base de datos real",
-    "datos reales",
-    "backup",
-    "copia de seguridad",
+SENSITIVE_TOPICS: tuple[str, ...] = (
+    PRODUCTION_SYSTEMS
+    + SECURITY_TOPICS
+    + PERMISSIONS_TOPICS
+    + INFRASTRUCTURE_TOPICS
+    + (
+        "despliegue",
+        "desplegar",
+        "deploy",
+        "migracion",
+        "migraciones",
+        "migrar",
+        "credenciales",
+        "credencial",
+        "secreto",
+        "secretos",
+        "api key",
+        "token",
+        "base de datos real",
+        "datos reales",
+        "backup",
+        "copia de seguridad",
+    )
 )
 
 ACTION_SIGNALS: tuple[str, ...] = (
@@ -214,6 +253,39 @@ PROVIDER_BY_ROLE: dict[AgentRole, tuple[str, str]] = {
 }
 
 
+#: Medidas de seguridad exigidas a cualquier plan que no sea de riesgo bajo.
+#: Repiten las invariantes globales de AGENTS.md a propósito: quien aprueba una
+#: tarea de riesgo alto o crítico debe verlas explícitas, no dar por hecho que
+#: se cumplen.
+BASE_REQUIRED_SECURITY_MEASURES: tuple[str, ...] = (
+    "Ejecutar siempre en una rama y un workspace aislados; nunca directamente sobre main.",
+    "Ejecutar las verificaciones automáticas del proyecto antes de abrir el Pull Request.",
+    "Abrir un Pull Request; la fusión final nunca es automática y exige revisión humana.",
+)
+
+CREDENTIALS_TERMS: tuple[str, ...] = (
+    "credenciales",
+    "credencial",
+    "secreto",
+    "secretos",
+    "api key",
+    "token",
+)
+
+DATA_TERMS: tuple[str, ...] = (
+    "base de datos",
+    "bases de datos",
+    "bbdd",
+    "database",
+    "backup",
+    "copia de seguridad",
+    "datos reales",
+    "base de datos real",
+    "migracion",
+    "migraciones",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Assessment:
     project: ProjectKey
@@ -223,6 +295,10 @@ class Assessment:
     risk: RiskLevel
     rationale: tuple[str, ...]
     unblock_condition: str | None
+    # Vocabulario cerrado, nunca texto libre de la petición: seguro de mostrar
+    # en una ventana de confirmación y de guardar en auditoría.
+    affected_areas: tuple[str, ...] = ()
+    required_security_measures: tuple[str, ...] = ()
 
 
 def normalize(text: str) -> str:
@@ -367,6 +443,11 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
     agent = _select_agent(text, risk, ambiguous=ambiguous_action or ambiguous_project)
     provider, model = PROVIDER_BY_ROLE[agent]
 
+    security = _matches(text, SECURITY_TOPICS)
+    permissions = _matches(text, PERMISSIONS_TOPICS)
+    credentials = tuple(term for term in sensitive_objects if term in CREDENTIALS_TERMS)
+    data = tuple(term for term in sensitive_objects if term in DATA_TERMS)
+
     return Assessment(
         project=project,
         agent=agent,
@@ -375,4 +456,67 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
         risk=risk,
         rationale=tuple(rationale),
         unblock_condition=unblock,
+        affected_areas=_affected_areas(
+            project=project,
+            production=production,
+            direct_access=direct_access,
+            credentials=credentials,
+            data=data,
+            security=security,
+            permissions=permissions,
+        ),
+        required_security_measures=_required_security_measures(
+            risk, touches_credentials=bool(credentials), touches_production=bool(production)
+        ),
     )
+
+
+def _affected_areas(
+    *,
+    project: ProjectKey,
+    production: tuple[str, ...],
+    direct_access: tuple[str, ...],
+    credentials: tuple[str, ...],
+    data: tuple[str, ...],
+    security: tuple[str, ...],
+    permissions: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Áreas previsiblemente afectadas, en un vocabulario cerrado.
+
+    El Orchestrator v1 no sabe qué ficheros tocará un agente todavía por
+    ejecutar: esto no es una lista de rutas, es la mejor descripción honesta de
+    qué zona del sistema está en juego, derivada del mismo vocabulario que
+    clasifica el riesgo.
+    """
+    areas: list[str] = []
+    if production or direct_access:
+        areas.append("infraestructura y sistemas en producción")
+    if credentials:
+        areas.append("credenciales y secretos")
+    if data:
+        areas.append("datos y base de datos")
+    if security:
+        areas.append("seguridad de la plataforma")
+    if permissions:
+        areas.append("permisos y control de acceso")
+    if not areas:
+        areas.append(f"código y configuración del proyecto '{project.value}'")
+    return tuple(dict.fromkeys(areas))
+
+
+def _required_security_measures(
+    risk: RiskLevel, *, touches_credentials: bool, touches_production: bool
+) -> tuple[str, ...]:
+    if risk is RiskLevel.LOW:
+        return ()
+
+    measures = list(BASE_REQUIRED_SECURITY_MEASURES) if risk is RiskLevel.HIGH else []
+
+    if touches_credentials:
+        measures.append(
+            "Revisar manualmente cualquier cambio sobre secretos o credenciales antes de fusionar."
+        )
+    if touches_production:
+        measures.append("Confirmar que ningún paso accede directamente a un sistema de producción.")
+
+    return tuple(dict.fromkeys(measures))

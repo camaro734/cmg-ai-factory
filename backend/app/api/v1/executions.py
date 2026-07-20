@@ -27,6 +27,7 @@ from app.api.deps import (
 )
 from app.api.security import require_permission
 from app.api.v1.schemas import (
+    ApproveExecutionRequest,
     CreateExecutionRequest,
     ExecutionListResponse,
     ExecutionResponse,
@@ -109,14 +110,29 @@ def approve_execution(
     principal: Annotated[
         AuthenticatedPrincipal, Depends(require_permission(Permission.APPROVE_EXECUTION))
     ],
+    # Sin valor por defecto propio: None es opcional de por sí, así que la
+    # ausencia de cuerpo nunca produce 422 antes de comprobar permiso o
+    # existencia de la ejecución.
+    payload: ApproveExecutionRequest | None = None,
 ) -> ExecutionResponse:
     """Aprobación humana previa. Solo desde `pending_approval`.
+
+    Riesgo medio: confirmación simple, basta con invocar el endpoint (ya
+    restringido a administración). Riesgo alto: aprobación reforzada —
+    `confirmed=true` y `confirmation_phrase` con la frase exacta de
+    aprobación; si no coinciden, 409.
 
     `approved_by` sale de la credencial autenticada: nadie puede atribuir una
     aprobación a otra persona.
     """
+    cuerpo = payload if payload is not None else ApproveExecutionRequest()
     return ExecutionResponse.from_entity(
-        use_case.execute(execution_id, approved_by=principal.principal_id)
+        use_case.execute(
+            execution_id,
+            approved_by=principal.principal_id,
+            confirmed=cuerpo.confirmed,
+            confirmation_phrase=cuerpo.confirmation_phrase,
+        )
     )
 
 

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from app.application.use_cases.execution_commands import (
+    HIGH_RISK_CONFIRMATION_PHRASE,
     ApproveExecution,
     CancelExecution,
     CreateExecution,
@@ -235,11 +236,56 @@ def test_aprobar_pasa_de_pendiente_a_lista(
 ) -> None:
     ejecucion = crear(crear_ejecucion, planificador, description=TAREA_HIGH)
 
-    aprobada = aprobar_ejecucion.execute(ejecucion.record.execution_id.value, approved_by="carlos")
+    aprobada = aprobar_ejecucion.execute(
+        ejecucion.record.execution_id.value,
+        approved_by="carlos",
+        confirmed=True,
+        confirmation_phrase=HIGH_RISK_CONFIRMATION_PHRASE,
+    )
 
     assert aprobada.record.status is ExecutionStatus.READY
     assert aprobada.record.approved_by == "carlos"
     assert aprobada.record.approved_at is not None
+
+
+def test_aprobar_un_riesgo_alto_sin_confirmacion_reforzada_es_409(
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    planificador: PlanWorkRequest,
+) -> None:
+    ejecucion = crear(crear_ejecucion, planificador, description=TAREA_HIGH)
+
+    with pytest.raises(ConflictError):
+        aprobar_ejecucion.execute(ejecucion.record.execution_id.value, approved_by="carlos")
+
+
+def test_aprobar_un_riesgo_alto_con_frase_incorrecta_es_409(
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    planificador: PlanWorkRequest,
+) -> None:
+    ejecucion = crear(crear_ejecucion, planificador, description=TAREA_HIGH)
+
+    with pytest.raises(ConflictError):
+        aprobar_ejecucion.execute(
+            ejecucion.record.execution_id.value,
+            approved_by="carlos",
+            confirmed=True,
+            confirmation_phrase="lo apruebo",
+        )
+
+
+def test_aprobar_un_riesgo_bajo_no_exige_confirmacion_reforzada(
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    planificador: PlanWorkRequest,
+) -> None:
+    """Solo riesgo alto exige confirmación reforzada; medio se aprueba sin ella."""
+    ejecucion = crear(crear_ejecucion, planificador, description="Algo del sistema")
+
+    aprobada = aprobar_ejecucion.execute(ejecucion.record.execution_id.value, approved_by="carlos")
+
+    assert aprobada.record.status is ExecutionStatus.READY
 
 
 def test_no_se_puede_aprobar_una_ejecucion_ya_lista(

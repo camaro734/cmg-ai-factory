@@ -7,6 +7,7 @@ import type {
   Execution,
   ExecutionPlan,
   HealthResponse,
+  Me,
   PlanRequest,
   ProjectListResponse,
   RunAgentRequest,
@@ -90,15 +91,22 @@ async function post<T>(path: string, payload: unknown): Promise<T> {
 
 export const api = {
   health: () => get<HealthResponse>("/health"),
+  me: () => get<Me>("/api/v1/me"),
   listProjects: () => get<ProjectListResponse>("/api/v1/projects"),
   createPlan: (payload: PlanRequest) =>
     post<ExecutionPlan>("/api/v1/orchestrator/plan", payload),
   createExecution: (payload: CreateExecutionRequest) =>
     post<Execution>("/api/v1/executions", payload),
-  approveExecution: (executionId: string) =>
+  // Riesgo medio: confirmación simple, sin argumentos. Riesgo alto/crítico:
+  // aprobación reforzada, exige `confirmed=true` y la frase de aprobación
+  // exacta (la valida el backend; aquí solo se transporta).
+  approveExecution: (
+    executionId: string,
+    confirmation?: { confirmed: boolean; confirmation_phrase: string },
+  ) =>
     post<Execution>(
       `/api/v1/executions/${encodeURIComponent(executionId)}/approve`,
-      {},
+      confirmation ?? {},
     ),
   prepareExecution: (executionId: string) =>
     post<Execution>(`/api/v1/executions/${encodeURIComponent(executionId)}/prepare`, {}),

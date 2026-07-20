@@ -19,6 +19,9 @@ from app.api.deps import (
     get_workspace_git,
     get_workspace_registry,
 )
+from app.application.use_cases.execution_commands import (
+    HIGH_RISK_CONFIRMATION_PHRASE as FRASE_DE_APROBACION_REFORZADA,
+)
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.domain.entities.execution import ExecutionId, ExecutionRecord
 from app.domain.entities.execution_plan import PlanStepKind
@@ -316,7 +319,10 @@ def test_ciclo_completo_aprobar_preparar(admin: TestClient, proyecto: ProjectMet
     creada = admin.post("/api/v1/executions", json=cuerpo(proyecto, description=TAREA_HIGH)).json()
     identificador = creada["execution_id"]
 
-    aprobada = admin.post(f"/api/v1/executions/{identificador}/approve")
+    aprobada = admin.post(
+        f"/api/v1/executions/{identificador}/approve",
+        json={"confirmed": True, "confirmation_phrase": FRASE_DE_APROBACION_REFORZADA},
+    )
     assert aprobada.status_code == 200
     assert aprobada.json()["status"] == "ready"
     assert aprobada.json()["approved_by"] == "test-admin"
@@ -325,6 +331,37 @@ def test_ciclo_completo_aprobar_preparar(admin: TestClient, proyecto: ProjectMet
     assert preparada.status_code == 200
     assert preparada.json()["status"] == "prepared"
     assert preparada.json()["workspace_id"] is not None
+
+
+def test_aprobar_riesgo_alto_sin_cuerpo_es_409_no_422(
+    admin: TestClient, proyecto: ProjectMetadata
+) -> None:
+    """Sin `confirmed` ni `confirmation_phrase`: rechazado, pero no por el body."""
+    creada = admin.post("/api/v1/executions", json=cuerpo(proyecto, description=TAREA_HIGH)).json()
+
+    respuesta = admin.post(f"/api/v1/executions/{creada['execution_id']}/approve")
+
+    assert respuesta.status_code == 409
+
+
+def test_aprobar_riesgo_alto_con_frase_incorrecta_es_409(
+    admin: TestClient, proyecto: ProjectMetadata
+) -> None:
+    creada = admin.post("/api/v1/executions", json=cuerpo(proyecto, description=TAREA_HIGH)).json()
+
+    respuesta = admin.post(
+        f"/api/v1/executions/{creada['execution_id']}/approve",
+        json={"confirmed": True, "confirmation_phrase": "lo apruebo"},
+    )
+
+    assert respuesta.status_code == 409
+
+
+def test_aprobar_una_ejecucion_inexistente_sin_cuerpo_es_404(admin: TestClient) -> None:
+    """El cuerpo opcional no debe adelantarse a la comprobación de existencia."""
+    respuesta = admin.post(f"/api/v1/executions/{EJECUCION_INEXISTENTE}/approve")
+
+    assert respuesta.status_code == 404
 
 
 def test_preparar_sin_aprobar_devuelve_409(

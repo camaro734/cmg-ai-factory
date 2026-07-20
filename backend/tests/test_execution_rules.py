@@ -121,7 +121,11 @@ def test_la_huella_es_estable() -> None:
 @pytest.mark.parametrize(
     "cambio",
     [
-        {"risk": RiskLevel.HIGH, "requires_human_approval": True},
+        {
+            "risk": RiskLevel.HIGH,
+            "requires_human_approval": True,
+            "required_security_measures": ("Revisar el cambio antes de fusionar.",),
+        },
         {"project": ProjectKey.TELEMETRY},
         {"agent": AgentRole.REVIEWER},
         {"model": "otro-modelo"},
