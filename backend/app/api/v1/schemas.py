@@ -22,6 +22,7 @@ from app.domain.entities.delivery import (
 )
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
+from app.domain.entities.pr_review import PullRequestReview, PullRequestReviewVerdict
 from app.domain.entities.project_command import ProjectCommandSet
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
@@ -635,4 +636,37 @@ class DeliveryResponse(BaseModel):
                 else PullRequestResponse.from_entity(delivery.pull_request)
             ),
             warnings=list(delivery.warnings),
+        )
+
+
+# --- Revisor automático de Pull Requests (IA) -------------------------------
+#
+# Sin el diff, sin la lista de archivos cambiados y sin el prompt que se le
+# pidió al modelo: igual que el registro que lo respalda, solo se expone el
+# veredicto estructurado (ver `domain/entities/pr_review.py`).
+
+
+class PullRequestReviewResponse(BaseModel):
+    execution_id: str
+    pull_request_number: int
+    pull_request_url: str
+    model: str
+    verdict: PullRequestReviewVerdict
+    summary: str
+    risks: list[str]
+    recommended_tests: list[str]
+    created_at: datetime
+
+    @classmethod
+    def from_entity(cls, review: PullRequestReview) -> PullRequestReviewResponse:
+        return cls(
+            execution_id=review.execution_id,
+            pull_request_number=review.pull_request_number,
+            pull_request_url=review.pull_request_url,
+            model=review.model,
+            verdict=review.verdict,
+            summary=review.summary,
+            risks=list(review.risks),
+            recommended_tests=list(review.recommended_tests),
+            created_at=review.created_at,
         )

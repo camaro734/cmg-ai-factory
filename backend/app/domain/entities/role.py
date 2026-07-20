@@ -50,6 +50,10 @@ class Permission(StrEnum):
     # agente: escribe en el historial y en el remoto, así que tiene su propio
     # permiso y queda reservado a administración.
     RUN_DELIVERY = "run:delivery"
+    # Revisor automático de Pull Requests (IA). Solo lectura: la revisión se
+    # genera sola, dentro de la Entrega. Mismo criterio que
+    # READ_AGENT_RUNS/READ_COMMAND_RUNS: consultarla no ejecuta ni modifica nada.
+    READ_PR_REVIEWS = "read:pr_reviews"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -74,6 +78,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # Consultar lo que hizo un agente sí; lanzarlo no: eso modifica
             # ficheros del proyecto.
             Permission.READ_AGENT_RUNS,
+            # Consultar la revisión automática de un Pull Request sí: es de
+            # solo lectura y no publica nada en GitHub.
+            Permission.READ_PR_REVIEWS,
         }
     ),
     Role.ADMIN: frozenset(
@@ -98,6 +105,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.RUN_AGENT,
             # Solo administración entrega: commit, push y abrir el Pull Request.
             Permission.RUN_DELIVERY,
+            Permission.READ_PR_REVIEWS,
         }
     ),
 }

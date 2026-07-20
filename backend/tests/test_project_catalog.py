@@ -96,6 +96,12 @@ ADAPTADOR = "app/infrastructure/config_files/yaml_project_catalog.py"
 # se justifiquen una a una. Añadir una línea aquí es una decisión de diseño
 # revisable en el diff, no un trámite para que pasen los tests.
 ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
+    "app/infrastructure/llm/openai_provider.py": (
+        "Cliente OpenAI: lee la respuesta HTTP del proveedor para generar la revisión."
+    ),
+    "app/infrastructure/state/json_pr_review_registry.py": (
+        "Registro de revisiones de Pull Request: lee y escribe su estado en JSON."
+    ),
     ADAPTADOR: "Catálogo de proyectos: lee config/projects.yaml (ADR 0006).",
     "app/infrastructure/state/json_workspace_registry.py": (
         "Registro de workspaces: lee y escribe su estado en JSON (ADR 0007). "

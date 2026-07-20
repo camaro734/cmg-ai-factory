@@ -189,6 +189,31 @@ class Settings(BaseSettings):
     # del proceso servidor.
     delivery_gh_home: Path = Path("/opt/cmg-ai-factory/state/delivery-gh-home")
 
+    # --- Revisor automático de Pull Requests (IA) ---------------------------
+
+    # Interruptor de la revisión automática de Pull Requests con OpenAI. Por
+    # defecto **desactivada**: la Entrega sigue abriendo el Pull Request igual,
+    # pero no se genera ninguna revisión y no se llama a OpenAI. Es deliberado
+    # — hablar con OpenAI exige una clave, y esa clave no debe hacer falta hasta
+    # que un administrador decida activar la revisión.
+    pr_review_enabled: bool = False
+
+    # Clave de la API de OpenAI. SecretStr: no aparece en logs, en el repr de
+    # Settings ni al serializar. Solo se lee una vez, al construir el
+    # adaptador (`app/main.py`), y de ahí solo pasa a la cabecera
+    # `Authorization` de la petición HTTPS a OpenAI.
+    openai_api_key: SecretStr | None = None
+
+    # Modelo usado para la revisión. Configurable porque el catálogo de
+    # modelos de OpenAI cambia con el tiempo: no hay motivo para fijarlo en
+    # código.
+    openai_review_model: str = "gpt-4o-mini"
+
+    # Registro de revisiones de Pull Request. Mismo criterio que los demás
+    # registros: lo crea el adaptador, con permisos 0700, la primera vez que
+    # se guarda algo.
+    pr_review_state_path: Path = Path("/opt/cmg-ai-factory/state/pr_reviews")
+
     @property
     def claude_config_dir(self) -> Path:
         """Dónde vive la sesión OAuth de Claude Code.
@@ -241,6 +266,22 @@ class Settings(BaseSettings):
                 "AFA_DELIVERY_ENABLED está activo pero no se ha declarado "
                 "AFA_DELIVERY_GH_BINARY_PATH: no hay binario de GitHub CLI con el "
                 "que abrir Pull Requests."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _pr_review_is_usable(self) -> Settings:
+        """Con la revisión activada, la clave de OpenAI debe estar declarada.
+
+        Mismo criterio que `_delivery_is_usable`: sin `AFA_OPENAI_API_KEY` no
+        hay forma de hablar con OpenAI, y un adaptador activado sin clave sería
+        un fallo que solo se descubre al usarlo. Con la revisión desactivada
+        (el valor por defecto) no se exige nada.
+        """
+        if self.pr_review_enabled and self.openai_api_key is None:
+            raise ValueError(
+                "AFA_PR_REVIEW_ENABLED está activo pero no se ha declarado "
+                "AFA_OPENAI_API_KEY: no hay credencial con la que hablar con OpenAI."
             )
         return self
 

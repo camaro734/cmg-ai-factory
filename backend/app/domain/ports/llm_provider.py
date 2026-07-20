@@ -24,6 +24,15 @@ class CompletionResult:
     output_tokens: int
 
 
+class LLMProviderError(Exception):
+    """Un adaptador de LLM no ha podido completar la petición.
+
+    El mensaje lo escribe la implementación, sin nunca incluir la clave ni el
+    cuerpo de la respuesta del proveedor: quien lo captura puede mostrarlo o
+    registrarlo tal cual.
+    """
+
+
 class LLMProvider(ABC):
     """Contrato mínimo que debe cumplir cualquier proveedor de LLM."""
 
