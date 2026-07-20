@@ -21,6 +21,7 @@ from app.api.v1 import health
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging, get_logger
+from app.infrastructure.ai_providers.http_connection_tester import HttpConnectionTester
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
 from app.infrastructure.git.git_publisher import LocalGitPublisher
@@ -36,8 +37,13 @@ from app.infrastructure.llm.openai_provider import OpenAIProvider
 from app.infrastructure.llm.stubs import OpenAIProviderStub
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
+from app.infrastructure.security.master_key import decode_master_key
+from app.infrastructure.state.disabled_credential_vault import DisabledCredentialVault
+from app.infrastructure.state.encrypted_file_credential_vault import EncryptedFileCredentialVault
 from app.infrastructure.state.file_command_lock import FileCommandLock
 from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
+from app.infrastructure.state.json_ai_provider_audit_log import JsonAIProviderAuditLog
+from app.infrastructure.state.json_ai_provider_registry import JsonAIProviderRegistry
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_pr_review_registry import JsonPullRequestReviewRegistry
@@ -146,6 +152,22 @@ def create_app() -> FastAPI:
         app.state.llm_provider = OpenAIProvider(api_key=settings.openai_api_key.get_secret_value())
     else:
         app.state.llm_provider = OpenAIProviderStub()
+
+    # Proveedores de IA (administración). El registro y la auditoría se
+    # construyen siempre —ninguno de los dos toca la red ni exige una clave—;
+    # el cofre de credenciales solo se activa con AFA_CREDENTIALS_MASTER_KEY
+    # declarada. Sin ella se monta el STUB: se puede consultar el estado (todos
+    # sin credencial) pero guardar/rotar/probar responde 409.
+    app.state.ai_provider_registry = JsonAIProviderRegistry(settings.ai_provider_state_path)
+    app.state.ai_provider_audit_log = JsonAIProviderAuditLog(settings.ai_provider_audit_log_path)
+    app.state.ai_provider_connection_tester = HttpConnectionTester()
+    if settings.credentials_master_key is not None:
+        app.state.credential_vault = EncryptedFileCredentialVault(
+            settings.ai_provider_credentials_path,
+            master_key=decode_master_key(settings.credentials_master_key),
+        )
+    else:
+        app.state.credential_vault = DisabledCredentialVault()
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #

@@ -54,6 +54,14 @@ class Permission(StrEnum):
     # genera sola, dentro de la Entrega. Mismo criterio que
     # READ_AGENT_RUNS/READ_COMMAND_RUNS: consultarla no ejecuta ni modifica nada.
     READ_PR_REVIEWS = "read:pr_reviews"
+    # Proveedores de IA (administración). Acceso exclusivo de administración:
+    # esta pantalla toca credenciales de terceros, aunque nunca las devuelva.
+    # Leer el estado (activado, configurado, resultado de la última prueba) es
+    # un acto distinto de escribir (guardar ajustes, rotar o borrar una
+    # credencial, probar la conexión): el primero no toca ni el cofre ni el
+    # proveedor externo, el segundo sí.
+    READ_AI_PROVIDERS = "read:ai_providers"
+    MANAGE_AI_PROVIDERS = "manage:ai_providers"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -106,6 +114,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # Solo administración entrega: commit, push y abrir el Pull Request.
             Permission.RUN_DELIVERY,
             Permission.READ_PR_REVIEWS,
+            # Proveedores de IA: exclusivo de administración, lectura y escritura.
+            Permission.READ_AI_PROVIDERS,
+            Permission.MANAGE_AI_PROVIDERS,
         }
     ),
 }
