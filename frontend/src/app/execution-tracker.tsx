@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { formatDuration } from "@/lib/format";
+import { elapsedMs, formatDuration } from "@/lib/format";
 import type { Delivery, TrackedRunStatus } from "@/types/api";
 
 const POLL_INTERVAL_MS = 2000;
@@ -54,18 +54,6 @@ function agentRunStatusBadgeClass(status: string | null): string {
     default:
       return "badge badge--neutral";
   }
-}
-
-function elapsedMs(status: TrackedRunStatus): number | null {
-  if (status.duration_ms !== null) {
-    return status.duration_ms;
-  }
-  if (!status.started_at) {
-    return null;
-  }
-  const start = new Date(status.started_at).getTime();
-  const end = status.finished_at ? new Date(status.finished_at).getTime() : Date.now();
-  return Math.max(0, end - start);
 }
 
 interface ExecutionTrackerProps {
