@@ -56,9 +56,7 @@ def compute(
         agent_run_id=(
             latest_agent_run.agent_run_id.value if latest_agent_run is not None else None
         ),
-        agent_run_status=(
-            latest_agent_run.status.value if latest_agent_run is not None else None
-        ),
+        agent_run_status=(latest_agent_run.status.value if latest_agent_run is not None else None),
         started_at=latest_agent_run.started_at if latest_agent_run is not None else None,
         finished_at=latest_agent_run.finished_at if latest_agent_run is not None else None,
         duration_ms=latest_agent_run.duration_ms if latest_agent_run is not None else None,

@@ -197,8 +197,14 @@ class RunClaudeAgent:
                 try:
                     with self._lock.hold(GLOBAL_LOCK_KEY):
                         record = self._build_running_record(
-                            ejecucion, workspace, proyecto, modelo, prompt,
-                            invocacion, agent_run_request_id, requested_by,
+                            ejecucion,
+                            workspace,
+                            proyecto,
+                            modelo,
+                            prompt,
+                            invocacion,
+                            agent_run_request_id,
+                            requested_by,
                         )
                         return self._execute_and_record(record, workspace, proyecto, invocacion)
                 except LockNotAvailableError as exc:
@@ -247,8 +253,14 @@ class RunClaudeAgent:
 
         try:
             record = self._build_running_record(
-                ejecucion, workspace, proyecto, modelo, prompt,
-                invocacion, agent_run_request_id, requested_by,
+                ejecucion,
+                workspace,
+                proyecto,
+                modelo,
+                prompt,
+                invocacion,
+                agent_run_request_id,
+                requested_by,
             )
         except BaseException:
             global_lock.__exit__(None, None, None)
