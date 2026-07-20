@@ -235,7 +235,9 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     }
   }
 
-  const canAutoExecute = plan !== null && plan.risk === "low" && !plan.requires_human_approval;
+  const canExecute =
+    plan !== null &&
+    (plan.risk === "low" || plan.risk === "medium" || plan.risk === "high");
 
   return (
     <section className="panel">
@@ -330,7 +332,7 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
           </ol>
 
           <div className="plan-result__execute">
-            {canAutoExecute ? (
+            {canExecute ? (
               <>
                 <div className="form-actions">
                   <button
@@ -339,7 +341,11 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
                     onClick={handleExecute}
                     disabled={executing}
                   >
-                    {executing ? "Ejecutando con Claude..." : "Aprobar y ejecutar con Claude"}
+                    {executing
+                      ? "Ejecutando con Claude..."
+                      : plan.requires_human_approval
+                        ? "Aprobar tarea de alto riesgo y ejecutar"
+                        : "Aprobar y ejecutar con Claude"}
                   </button>
                 </div>
                 {executing ? (
@@ -350,8 +356,8 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
               </>
             ) : (
               <div className="alert" role="note">
-                Este plan requiere revisión y aprobación humana. No se puede
-                ejecutar automáticamente desde aquí.
+                Este plan está bloqueado por la política de seguridad y no
+                puede ejecutarse desde la interfaz.
               </div>
             )}
           </div>
