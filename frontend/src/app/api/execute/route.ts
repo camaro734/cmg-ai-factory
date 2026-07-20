@@ -22,6 +22,8 @@ export async function POST(request: Request) {
     project_hint?: string;
     plan_fingerprint?: string;
     risk?: string;
+    confirmed?: boolean;
+    confirmation_phrase?: string;
   };
 
   try {
@@ -69,7 +71,13 @@ export async function POST(request: Request) {
       execution.status === "pending_approval" &&
       (execution.risk === "medium" || execution.risk === "high")
     ) {
-      approvedExecution = await api.approveExecution(execution.execution_id);
+      approvedExecution = await api.approveExecution(
+        execution.execution_id,
+        {
+          confirmed: body.confirmed === true,
+          confirmation_phrase: body.confirmation_phrase?.trim() ?? "",
+        },
+      );
     }
 
     if (approvedExecution.status !== "ready") {
