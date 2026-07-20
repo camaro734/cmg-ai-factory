@@ -515,6 +515,273 @@ p {
   overflow: auto;
 }
 
+/* Progreso de la ejecución (barra + porcentaje + tiempo) */
+
+.run-progress {
+  margin-bottom: 1.5rem;
+}
+
+.run-progress__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.run-progress__percent {
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+.run-progress__time {
+  color: var(--color-text-muted);
+}
+
+.run-progress__bar {
+  height: 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+}
+
+.run-progress__fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  transition: width 0.4s ease;
+}
+
+.run-progress__fill--active {
+  background: var(--color-primary);
+}
+
+.run-progress__fill--done {
+  background: var(--color-risk-low-text);
+}
+
+.run-progress__fill--failed {
+  background: var(--color-risk-high-text);
+}
+
+/* Línea temporal de fases */
+
+.run-timeline {
+  list-style: none;
+  margin: 0 0 1.5rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.run-timeline__step {
+  display: flex;
+  gap: 0.85rem;
+  padding: 0.6rem 0;
+  position: relative;
+}
+
+.run-timeline__step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 0.6rem;
+  top: 1.9rem;
+  bottom: -0.6rem;
+  width: 2px;
+  background: var(--color-border);
+}
+
+.run-timeline__marker {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  padding-top: 0.1rem;
+}
+
+.run-timeline__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 50%;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.run-timeline__icon--done {
+  background: var(--color-risk-low-bg);
+  color: var(--color-risk-low-text);
+}
+
+.run-timeline__icon--failed {
+  background: var(--color-risk-high-bg);
+  color: var(--color-risk-high-text);
+}
+
+.run-timeline__icon--pending {
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+.run-timeline__icon--active {
+  background: var(--color-primary);
+  animation: run-timeline-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes run-timeline-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 0.35rem color-mix(in srgb, var(--color-primary) 0%, transparent);
+  }
+}
+
+.run-timeline__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.run-timeline__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.run-timeline__label {
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.run-timeline__step--pending .run-timeline__label {
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.run-timeline__state {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.run-timeline__state--done {
+  color: var(--color-risk-low-text);
+}
+
+.run-timeline__state--failed {
+  color: var(--color-risk-high-text);
+}
+
+.run-timeline__state--active {
+  color: var(--color-primary);
+}
+
+.run-timeline__state--pending {
+  color: var(--color-text-muted);
+}
+
+.run-timeline__meta {
+  display: flex;
+  gap: 1rem;
+  margin-top: 0.15rem;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+/* Enlace al Pull Request */
+
+.run-pr {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.run-pr__info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.run-pr__label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--color-text-muted);
+}
+
+.run-pr__title {
+  font-size: 0.92rem;
+}
+
+/* Tabla compacta ("Ejecuciones recientes") */
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.compact-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.compact-table th {
+  text-align: left;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--color-text-muted);
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.compact-table td {
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.compact-table tbody tr:hover {
+  background: var(--color-bg);
+}
+
+.compact-table__primary {
+  font-weight: 600;
+}
+
+.compact-table__secondary {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.compact-table__actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.compact-table__actions .button {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.8rem;
+}
+
 /* Proveedores de IA (administración) */
 
 .ai-provider-grid {

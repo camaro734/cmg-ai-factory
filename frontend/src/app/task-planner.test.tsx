@@ -101,7 +101,7 @@ describe("TaskPlanner", () => {
     await waitFor(() =>
       expect(screen.getByText("Seguimiento de la ejecución")).toBeInTheDocument(),
     );
-    await waitFor(() => expect(screen.getByText("Ejecutando el agente")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Ejecutando agente")).toBeInTheDocument());
 
     // Conserva el identificador de la ejecución activa en la URL y en localStorage.
     expect(window.location.search).toContain("execution=exec-1");
@@ -139,5 +139,46 @@ describe("TaskPlanner", () => {
     await waitFor(() =>
       expect(global.fetch).toHaveBeenCalledWith("/api/execute/status?execution_id=exec-9"),
     );
+  });
+
+  it("desactiva 'Ejecutar' mientras la ejecución activa siga en curso", async () => {
+    mockRoutedFetch({
+      "/api/plan": () => jsonResponse(buildPlan()),
+      "/api/execute/status": () =>
+        jsonResponse({
+          execution_id: "exec-1",
+          phase: "running_agent",
+          agent_run_id: "run-1",
+          agent_run_status: "running",
+          started_at: "2026-07-20T10:00:00Z",
+          finished_at: null,
+          duration_ms: null,
+          exit_code: null,
+          changes: null,
+          pull_request: null,
+          error: null,
+          warnings: [],
+          model: "claude-sonnet-5",
+        }),
+      "/api/execute": () =>
+        jsonResponse({
+          execution: { execution_id: "exec-1", status: "prepared" },
+          agent_run: { agent_run_id: "run-1", status: "running", model: "claude-sonnet-5" },
+        }),
+      "/api/executions/recent": NO_RECENT_EXECUTIONS,
+    });
+
+    render(<TaskPlanner projects={PROJECTS} />);
+
+    fireEvent.change(screen.getByLabelText("Describe el cambio"), {
+      target: { value: "Añadir la pantalla de seguimiento de ejecuciones." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generar plan" }));
+
+    await waitFor(() => expect(screen.getByText("Plan generado")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Aprobar y ejecutar con Claude" }));
+
+    const button = await screen.findByRole("button", { name: "Ya hay una ejecución en curso..." });
+    expect(button).toBeDisabled();
   });
 });

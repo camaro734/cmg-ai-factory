@@ -166,6 +166,22 @@ export interface ExecutionListResponse {
 }
 
 /**
+ * Una ejecución reciente enriquecida con su fase agregada (`run-status`), para
+ * poder mostrar en una sola fila de tabla el estado del motor de ejecuciones
+ * y el de su agente/entrega, sin que la interfaz tenga que combinarlos.
+ */
+export interface RecentExecutionSummary extends Execution {
+  phase: string | null;
+  duration_ms: number | null;
+  model: string | null;
+  pull_request: PullRequestInfo | null;
+}
+
+export interface RecentExecutionListResponse {
+  executions: RecentExecutionSummary[];
+}
+
+/**
  * Estado agregado de una ejecución en segundo plano: combina la ejecución, su
  * agente más reciente y su entrega más reciente en una única fase, pensada
  * para sondearse periódicamente (`GET /executions/{id}/run-status`).

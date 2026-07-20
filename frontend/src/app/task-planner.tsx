@@ -4,7 +4,11 @@ import { FormEvent, useEffect, useState } from "react";
 
 import { ExecutionTracker } from "@/app/execution-tracker";
 import { RecentExecutions } from "@/app/recent-executions";
-import type { ExecuteResult, ExecutionPlan, Project } from "@/types/api";
+import type { ExecuteResult, ExecutionPlan, Project, TrackedRunStatus } from "@/types/api";
+
+/** Mismas fases terminales que usa `ExecutionTracker`: mientras la ejecución
+ * activa no llegue a una, no tiene sentido lanzar otra para la misma tarea. */
+const TERMINAL_PHASES = new Set(["completed", "failed"]);
 
 interface TaskPlannerProps {
   projects: Project[];
@@ -50,6 +54,17 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
   const [highRiskPhrase, setHighRiskPhrase] = useState("");
 
   const [activeExecutionId, setActiveExecutionId] = useState<string | null>(null);
+  // La fase de la ejecución activa, para desactivar "Ejecutar" mientras siga
+  // en curso: evita lanzar el agente dos veces para el mismo plan.
+  const [activeExecutionPhase, setActiveExecutionPhase] = useState<string | null>(null);
+  const activeExecutionRunning =
+    activeExecutionId !== null &&
+    activeExecutionPhase !== null &&
+    !TERMINAL_PHASES.has(activeExecutionPhase);
+
+  function handleActiveStatusChange(status: TrackedRunStatus | null) {
+    setActiveExecutionPhase(status?.phase ?? null);
+  }
 
   // Al montar: retoma el seguimiento de la ejecución activa, si la hay, desde
   // la URL (prioridad) o desde `localStorage` (recarga sin el parámetro).
@@ -81,6 +96,7 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     setExecuteError(null);
     setHighRiskConfirmed(false);
     setHighRiskPhrase("");
+    setActiveExecutionPhase(null);
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -152,6 +168,7 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
 
       // El agente ya está en marcha en segundo plano: se muestra de inmediato
       // la vista de seguimiento, sin esperar a que termine.
+      setActiveExecutionPhase("running_agent");
       setActiveExecutionId((result as ExecuteResult).execution.execution_id);
     } catch (caught) {
       setExecuteError(
@@ -303,6 +320,7 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
                       onClick={handleExecute}
                       disabled={
                         executing ||
+                        activeExecutionRunning ||
                         (plan.risk === "high" &&
                           (!highRiskConfirmed ||
                             highRiskPhrase !== "Apruebo la ejecución de esta tarea de alto riesgo"))
@@ -310,9 +328,11 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
                     >
                       {executing
                         ? "Lanzando el agente..."
-                        : plan.requires_human_approval
-                          ? "Aprobar tarea de alto riesgo y ejecutar"
-                          : "Aprobar y ejecutar con Claude"}
+                        : activeExecutionRunning
+                          ? "Ya hay una ejecución en curso..."
+                          : plan.requires_human_approval
+                            ? "Aprobar tarea de alto riesgo y ejecutar"
+                            : "Aprobar y ejecutar con Claude"}
                     </button>
                   </div>
                 </>
@@ -333,7 +353,12 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
         ) : null}
       </section>
 
-      {activeExecutionId ? <ExecutionTracker executionId={activeExecutionId} /> : null}
+      {activeExecutionId ? (
+        <ExecutionTracker
+          executionId={activeExecutionId}
+          onStatusChange={handleActiveStatusChange}
+        />
+      ) : null}
 
       <RecentExecutions onOpen={setActiveExecutionId} />
     </>

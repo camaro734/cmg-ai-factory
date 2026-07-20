@@ -1,25 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { formatDuration } from "@/lib/format";
+import { formatDuration, formatTime } from "@/lib/format";
 import type { Delivery, TrackedRunStatus } from "@/types/api";
 
-const POLL_INTERVAL_MS = 2000;
-
-/** Vocabulario cerrado de `RunPhase`: cada fase tiene un texto fijo en español. */
-const PHASE_LABELS: Record<string, string> = {
-  pending: "Pendiente",
-  waiting_approval: "Esperando aprobación",
-  preparing_workspace: "Preparando el espacio de trabajo",
-  running_agent: "Ejecutando el agente",
-  verifying: "Verificando los cambios",
-  committing: "Haciendo commit",
-  publishing_branch: "Subiendo la rama",
-  opening_pull_request: "Abriendo el Pull Request",
-  completed: "Completado",
-  failed: "Fallido",
-};
+const POLL_INTERVAL_MS = 5000;
+const TICK_INTERVAL_MS = 1000;
 
 const AGENT_RUN_STATUS_LABELS: Record<string, string> = {
   running: "En curso",
@@ -32,15 +19,51 @@ const AGENT_RUN_STATUS_LABELS: Record<string, string> = {
  * se deja de sondear. */
 const TERMINAL_PHASES = new Set(["completed", "failed"]);
 
-function phaseBadgeClass(phase: string): string {
-  if (phase === "completed") {
-    return "badge badge--risk-low";
+/**
+ * Los 7 pasos secuenciales de la línea temporal, en el mismo orden y con el
+ * mismo vocabulario cerrado que `RunPhase` en el backend. El desenlace
+ * (Completada / Fallida) es un octavo paso que se calcula aparte, porque solo
+ * uno de los dos aplica según cómo termine la ejecución.
+ */
+const TIMELINE_STEPS: { phase: string; label: string }[] = [
+  { phase: "waiting_approval", label: "Esperando aprobación" },
+  { phase: "preparing_workspace", label: "Preparando workspace" },
+  { phase: "running_agent", label: "Ejecutando agente" },
+  { phase: "verifying", label: "Verificando" },
+  { phase: "committing", label: "Creando commit" },
+  { phase: "publishing_branch", label: "Publicando rama" },
+  { phase: "opening_pull_request", label: "Abriendo Pull Request" },
+];
+
+const LAST_STEP_INDEX = TIMELINE_STEPS.length; // índice del desenlace (7)
+
+/** Traduce una fase del backend al índice de paso que le corresponde en la
+ * línea temporal. `pending` es una fase de tránsito muy breve (justo antes de
+ * preparar el workspace o de lanzar el agente): se trata como si ya estuviera
+ * en el paso siguiente, para no añadir una fila que solo aparecería un
+ * instante. */
+function stepIndexForPhase(phase: string): number {
+  const index = TIMELINE_STEPS.findIndex((step) => step.phase === phase);
+  if (index !== -1) {
+    return index;
   }
-  if (phase === "failed") {
-    return "badge badge--risk-high";
+  if (phase === "pending") {
+    return 1;
   }
-  return "badge badge--neutral";
+  if (phase === "completed" || phase === "failed") {
+    return LAST_STEP_INDEX;
+  }
+  return 0;
 }
+
+type StepState = "done" | "active" | "failed" | "pending";
+
+const STEP_STATE_TEXT: Record<StepState, string> = {
+  done: "Completado",
+  active: "En curso",
+  failed: "Fallida",
+  pending: "Pendiente",
+};
 
 function agentRunStatusBadgeClass(status: string | null): string {
   switch (status) {
@@ -56,6 +79,26 @@ function agentRunStatusBadgeClass(status: string | null): string {
   }
 }
 
+/**
+ * Cuando el primer estado que se observa ya está en `failed` (sin haber
+ * sondeado antes ninguna fase intermedia), no hay forma de saber en qué paso
+ * concreto falló. Se estima a partir del estado del agente, con el mismo
+ * razonamiento que usa el backend para decidir el mensaje de error
+ * (`run_status_rules.py`): si el agente falló o agotó el plazo, falló
+ * "Ejecutando agente"; si el agente terminó bien, falló durante la entrega
+ * (se señala el primer paso de entrega); si ni siquiera hubo agente, falló
+ * preparando el workspace.
+ */
+function fallbackFailureIndex(status: TrackedRunStatus): number {
+  if (status.agent_run_status === "failed" || status.agent_run_status === "timed_out") {
+    return 2; // running_agent
+  }
+  if (status.agent_run_status === "succeeded") {
+    return 3; // verifying: primer paso de la entrega
+  }
+  return 1; // preparing_workspace: no llegó a lanzarse ningún agente
+}
+
 function elapsedMs(status: TrackedRunStatus): number | null {
   if (status.duration_ms !== null) {
     return status.duration_ms;
@@ -68,24 +111,71 @@ function elapsedMs(status: TrackedRunStatus): number | null {
   return Math.max(0, end - start);
 }
 
+function StepIcon({ state }: { state: StepState }) {
+  if (state === "done") {
+    return (
+      <span className="run-timeline__icon run-timeline__icon--done" aria-hidden="true">
+        ✓
+      </span>
+    );
+  }
+  if (state === "failed") {
+    return (
+      <span className="run-timeline__icon run-timeline__icon--failed" aria-hidden="true">
+        ✕
+      </span>
+    );
+  }
+  if (state === "active") {
+    return (
+      <span className="run-timeline__icon run-timeline__icon--active" aria-hidden="true" />
+    );
+  }
+  return <span className="run-timeline__icon run-timeline__icon--pending" aria-hidden="true" />;
+}
+
+interface TimelineRow {
+  key: string;
+  label: string;
+  state: StepState;
+  startedAt: number | null;
+  durationLabel: string;
+}
+
 interface ExecutionTrackerProps {
   executionId: string;
+  /** Notifica cada estado consultado, para que quien lo use (el formulario de
+   * la tarea) sepa si la ejecución sigue activa. */
+  onStatusChange?: (status: TrackedRunStatus | null) => void;
 }
 
 /**
- * Vista de seguimiento de una ejecución en segundo plano: sondea
- * `GET /api/execute/status` cada dos segundos y se detiene sola al llegar a
- * una fase terminal (`completed` o `failed`).
+ * Vista de seguimiento de una ejecución en segundo plano, como línea
+ * temporal de fases: sondea `GET /api/execute/status` cada cinco segundos y
+ * se detiene sola al llegar a una fase terminal (`completed` o `failed`).
  *
  * La entrega es automática en la ruta asíncrona: aquí no hay un botón manual
  * de "Entregar" de partida. Solo aparece "Reintentar entrega" si el agente
  * terminó bien y la entrega automática falló.
  */
-export function ExecutionTracker({ executionId }: ExecutionTrackerProps) {
+export function ExecutionTracker({ executionId, onStatusChange }: ExecutionTrackerProps) {
   const [status, setStatus] = useState<TrackedRunStatus | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [, setTick] = useState(0);
+
+  const onStatusChangeRef = useRef(onStatusChange);
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
+
+  // Hora (del navegador) en la que se observó por primera vez cada paso de la
+  // línea temporal. No viene del backend, que solo expone la fase actual: se
+  // reconstruye sondeando, así que es una aproximación cuando el sondeo se
+  // salta un paso muy corto entre dos consultas.
+  const reachedAtRef = useRef<Record<number, number>>({});
+  const lastNonTerminalIndexRef = useRef<number | null>(null);
 
   const fetchStatus = useCallback(async (): Promise<TrackedRunStatus | null> => {
     try {
@@ -105,6 +195,35 @@ export function ExecutionTracker({ executionId }: ExecutionTrackerProps) {
       setFetchError(null);
       const tracked = result as TrackedRunStatus;
       setStatus(tracked);
+      onStatusChangeRef.current?.(tracked);
+
+      const now = Date.now();
+      const index = stepIndexForPhase(tracked.phase);
+      if (!TERMINAL_PHASES.has(tracked.phase)) {
+        lastNonTerminalIndexRef.current = index;
+      }
+      const reachedIndex =
+        tracked.phase === "failed"
+          ? lastNonTerminalIndexRef.current ?? fallbackFailureIndex(tracked)
+          : index;
+      for (let i = 0; i <= reachedIndex; i += 1) {
+        if (reachedAtRef.current[i] === undefined) {
+          reachedAtRef.current[i] = now;
+        }
+      }
+      // Un éxito implica que todos los pasos intermedios ocurrieron, aunque el
+      // sondeo no los haya visto uno a uno.
+      if (tracked.phase === "completed") {
+        for (let i = 0; i <= LAST_STEP_INDEX; i += 1) {
+          if (reachedAtRef.current[i] === undefined) {
+            reachedAtRef.current[i] = now;
+          }
+        }
+      }
+      if (TERMINAL_PHASES.has(tracked.phase) && reachedAtRef.current[LAST_STEP_INDEX] === undefined) {
+        reachedAtRef.current[LAST_STEP_INDEX] = now;
+      }
+
       return tracked;
     } catch (caught) {
       setFetchError(
@@ -118,6 +237,8 @@ export function ExecutionTracker({ executionId }: ExecutionTrackerProps) {
     setStatus(null);
     setFetchError(null);
     setRetryError(null);
+    reachedAtRef.current = {};
+    lastNonTerminalIndexRef.current = null;
 
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -143,6 +264,17 @@ export function ExecutionTracker({ executionId }: ExecutionTrackerProps) {
       }
     };
   }, [executionId, fetchStatus]);
+
+  // Mientras la ejecución siga activa, se refresca cada segundo el tiempo
+  // transcurrido y la duración del paso en curso, sin esperar al siguiente
+  // sondeo de red.
+  useEffect(() => {
+    if (!status || TERMINAL_PHASES.has(status.phase)) {
+      return;
+    }
+    const timer = setInterval(() => setTick((value) => value + 1), TICK_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [status]);
 
   async function handleRetryDelivery() {
     setRetrying(true);
@@ -191,32 +323,123 @@ export function ExecutionTracker({ executionId }: ExecutionTrackerProps) {
   }
 
   const changes = status.changes;
+  const isCompleted = status.phase === "completed";
+  const isFailed = status.phase === "failed";
+  const isTerminal = isCompleted || isFailed;
+  const currentIndex = stepIndexForPhase(status.phase);
+  const failedAtIndex = Math.min(
+    lastNonTerminalIndexRef.current ?? fallbackFailureIndex(status),
+    TIMELINE_STEPS.length - 1,
+  );
+  const progressIndex = isCompleted ? LAST_STEP_INDEX : isFailed ? failedAtIndex : currentIndex;
+  const progressPercent = Math.round((progressIndex / LAST_STEP_INDEX) * 100);
+  const totalElapsed = elapsedMs(status);
+
+  const rows: TimelineRow[] = TIMELINE_STEPS.map((step, index) => {
+    let state: StepState;
+    if (isFailed) {
+      state = index < failedAtIndex ? "done" : index === failedAtIndex ? "failed" : "pending";
+    } else if (isCompleted) {
+      state = "done";
+    } else {
+      state = index < currentIndex ? "done" : index === currentIndex ? "active" : "pending";
+    }
+
+    const startedAt = reachedAtRef.current[index] ?? null;
+    const nextAt = reachedAtRef.current[index + 1] ?? null;
+    let durationLabel = "—";
+    if (state === "active" && startedAt !== null) {
+      durationLabel = formatDuration(Date.now() - startedAt);
+    } else if ((state === "done" || state === "failed") && startedAt !== null && nextAt !== null) {
+      durationLabel = nextAt > startedAt ? formatDuration(nextAt - startedAt) : "—";
+    }
+
+    return { key: step.phase, label: step.label, state, startedAt, durationLabel };
+  });
+
+  const outcomeState: StepState = isCompleted ? "done" : isFailed ? "failed" : "pending";
+  rows.push({
+    key: "outcome",
+    label: isFailed ? "Fallida" : "Completada",
+    state: outcomeState,
+    startedAt: reachedAtRef.current[LAST_STEP_INDEX] ?? null,
+    durationLabel: outcomeState === "pending" ? "—" : formatDuration(totalElapsed),
+  });
+
   // El agente terminó bien pero la fase acabó en fallo: eso solo puede ser la
   // entrega automática, así que aquí sí tiene sentido reintentarla a mano.
-  const canRetryDelivery = status.phase === "failed" && status.agent_run_status === "succeeded";
+  const canRetryDelivery = isFailed && status.agent_run_status === "succeeded";
 
   return (
     <section className="panel" aria-labelledby="execution-tracker-heading">
       <div className="panel__header">
         <h2 id="execution-tracker-heading">Seguimiento de la ejecución</h2>
-        <span className={phaseBadgeClass(status.phase)}>
-          {PHASE_LABELS[status.phase] ?? status.phase}
+        <span
+          className={
+            isFailed
+              ? "badge badge--risk-high"
+              : isCompleted
+                ? "badge badge--risk-low"
+                : "badge badge--neutral"
+          }
+        >
+          {isFailed ? "Fallida" : isCompleted ? "Completada" : "En curso"}
         </span>
       </div>
 
+      <div className="run-progress">
+        <div className="run-progress__row">
+          <span className="run-progress__percent">{progressPercent}%</span>
+          <span className="run-progress__time">
+            {isTerminal ? "Tiempo total" : "Tiempo transcurrido"}: {formatDuration(totalElapsed)}
+          </span>
+        </div>
+        <div
+          className="run-progress__bar"
+          role="progressbar"
+          aria-valuenow={progressPercent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className={`run-progress__fill run-progress__fill--${
+              isFailed ? "failed" : isCompleted ? "done" : "active"
+            }`}
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
+      </div>
+
+      <ol className="run-timeline">
+        {rows.map((row) => (
+          <li key={row.key} className={`run-timeline__step run-timeline__step--${row.state}`}>
+            <div className="run-timeline__marker">
+              <StepIcon state={row.state} />
+            </div>
+            <div className="run-timeline__body">
+              <div className="run-timeline__top">
+                <span className="run-timeline__label">{row.label}</span>
+                <span className={`run-timeline__state run-timeline__state--${row.state}`}>
+                  {STEP_STATE_TEXT[row.state]}
+                </span>
+              </div>
+              <div className="run-timeline__meta">
+                <span>Inicio: {row.startedAt ? formatTime(row.startedAt) : "—"}</span>
+                <span>Duración: {row.durationLabel}</span>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ol>
+
       <div className="plan-result__meta">
         <div className="plan-result__meta-item">
-          <span className="plan-result__meta-label">Estado del agente</span>
+          <span className="plan-result__meta-label">Resultado del agente</span>
           <span className={agentRunStatusBadgeClass(status.agent_run_status)}>
             {status.agent_run_status
               ? AGENT_RUN_STATUS_LABELS[status.agent_run_status] ?? status.agent_run_status
               : "—"}
           </span>
-        </div>
-
-        <div className="plan-result__meta-item">
-          <span className="plan-result__meta-label">Tiempo transcurrido</span>
-          <span className="plan-result__meta-value">{formatDuration(elapsedMs(status))}</span>
         </div>
 
         <div className="plan-result__meta-item">
@@ -264,12 +487,20 @@ export function ExecutionTracker({ executionId }: ExecutionTrackerProps) {
       ) : null}
 
       {status.pull_request ? (
-        <p className="plan-result__hint">
-          Pull Request #{status.pull_request.number}:{" "}
-          <a href={status.pull_request.url} target="_blank" rel="noreferrer">
-            {status.pull_request.title}
+        <div className="run-pr">
+          <div className="run-pr__info">
+            <span className="run-pr__label">Pull Request #{status.pull_request.number}</span>
+            <span className="run-pr__title">{status.pull_request.title}</span>
+          </div>
+          <a
+            className="button button--secondary"
+            href={status.pull_request.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Ver PR
           </a>
-        </p>
+        </div>
       ) : null}
 
       {canRetryDelivery ? (
