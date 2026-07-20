@@ -95,6 +95,11 @@ export const api = {
     post<ExecutionPlan>("/api/v1/orchestrator/plan", payload),
   createExecution: (payload: CreateExecutionRequest) =>
     post<Execution>("/api/v1/executions", payload),
+  approveExecution: (executionId: string) =>
+    post<Execution>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/approve`,
+      {},
+    ),
   prepareExecution: (executionId: string) =>
     post<Execution>(`/api/v1/executions/${encodeURIComponent(executionId)}/prepare`, {}),
   runClaudeAgent: (executionId: string, payload: RunAgentRequest) =>

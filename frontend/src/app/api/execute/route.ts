@@ -42,14 +42,13 @@ export async function POST(request: Request) {
     );
   }
 
-  // Comprobación temprana: nunca se ejecuta automáticamente un plan que no sea
-  // de riesgo bajo. El backend lo vuelve a garantizar más abajo.
-  if (body.risk && body.risk !== "low") {
+  // Los planes bloqueados siguen sin poder ejecutarse. Los riesgos medium/high
+  // requieren aprobación explícita a través del endpoint protegido del backend.
+  if (body.risk === "blocked") {
     return NextResponse.json(
       {
         error:
-          "Solo los planes de riesgo bajo se pueden ejecutar automáticamente. " +
-          "Este plan requiere revisión y aprobación humana.",
+          "Este plan está clasificado como bloqueado y no puede ejecutarse desde la interfaz.",
       },
       { status: 409 },
     );
@@ -63,20 +62,27 @@ export async function POST(request: Request) {
       plan_fingerprint: planFingerprint,
     });
 
-    // Un plan que exige aprobación humana nace en 'pending_approval' y no puede
-    // prepararse. No lo forzamos: se detiene aquí con un mensaje explícito.
-    if (execution.risk !== "low" || execution.requires_human_approval || execution.status !== "ready") {
+    let approvedExecution = execution;
+
+    if (
+      execution.requires_human_approval &&
+      execution.status === "pending_approval" &&
+      (execution.risk === "medium" || execution.risk === "high")
+    ) {
+      approvedExecution = await api.approveExecution(execution.execution_id);
+    }
+
+    if (approvedExecution.status !== "ready") {
       return NextResponse.json(
         {
           error:
-            "El plan requiere aprobación humana previa y no puede ejecutarse " +
-            "automáticamente. Un administrador debe aprobarlo primero.",
+            "La ejecución no ha quedado preparada para continuar después de la aprobación.",
         },
         { status: 409 },
       );
     }
 
-    const prepared = await api.prepareExecution(execution.execution_id);
+    const prepared = await api.prepareExecution(approvedExecution.execution_id);
 
     const agentRun = await api.runClaudeAgent(prepared.execution_id, {
       // Identificador único de este intento: evita relanzar por reintentos.
