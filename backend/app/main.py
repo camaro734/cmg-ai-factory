@@ -37,14 +37,17 @@ from app.infrastructure.llm.openai_provider import OpenAIProvider
 from app.infrastructure.llm.stubs import OpenAIProviderStub
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
+from app.infrastructure.process.thread_background_runner import ThreadBackgroundRunner
 from app.infrastructure.security.master_key import decode_master_key
 from app.infrastructure.state.disabled_credential_vault import DisabledCredentialVault
 from app.infrastructure.state.encrypted_file_credential_vault import EncryptedFileCredentialVault
 from app.infrastructure.state.file_command_lock import FileCommandLock
+from app.infrastructure.state.in_memory_delivery_progress import InMemoryDeliveryProgress
 from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
 from app.infrastructure.state.json_ai_provider_audit_log import JsonAIProviderAuditLog
 from app.infrastructure.state.json_ai_provider_registry import JsonAIProviderRegistry
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
+from app.infrastructure.state.json_delivery_registry import JsonDeliveryRegistry
 from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_pr_review_registry import JsonPullRequestReviewRegistry
 from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
@@ -116,6 +119,16 @@ def create_app() -> FastAPI:
         home=settings.agent_home,
         config_dir=settings.claude_config_dir,
     )
+    # Fase 1 de ejecuciones en segundo plano. El runner de hilos se construye
+    # siempre —no toca el disco ni exige nada—; lo que decide si se llega a usar
+    # es `background_execution_enabled` (ver `get_run_claude_agent_in_background`).
+    # El registro de entregas y el progreso en curso también se montan siempre:
+    # sin entregas activadas, simplemente no se guarda nada en ellos.
+    app.state.background_runner = ThreadBackgroundRunner(
+        max_workers=settings.background_max_workers
+    )
+    app.state.delivery_registry = JsonDeliveryRegistry(settings.delivery_state_path)
+    app.state.delivery_progress = InMemoryDeliveryProgress()
     # Entrega / Pull Request (ADR 0011). Con `delivery_enabled` desactivado (el
     # valor por defecto) se montan los STUBS: no hay integración real, ninguna
     # credencial de GitHub hace falta y el endpoint responde 409 antes de

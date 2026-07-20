@@ -23,6 +23,8 @@ paralelo, otros proveedores y producción.
 from __future__ import annotations
 
 import hmac
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -41,6 +43,7 @@ from app.domain.ports.agent_run_registry import (
     AgentRunAlreadyExistsError,
     AgentRunRegistry,
 )
+from app.domain.ports.background_runner import BackgroundRunner
 from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
@@ -55,6 +58,12 @@ from app.domain.services import (
     execution_rules,
     output_safety,
 )
+
+#: Lo que hace falta para lanzar el proceso una vez ya se decidió que se puede:
+#: la ejecución, su workspace y su proyecto, el modelo resuelto y la invocación
+#: ya construida. Empaquetado para no repetir seis parámetros entre `execute` y
+#: `start`.
+_PreparedRun = tuple[ExecutionRecord, WorkspaceRecord, ProjectMetadata, str, str, AgentInvocation]
 
 logger = get_logger(__name__)
 
@@ -111,6 +120,11 @@ CHANGES_UNKNOWN_WARNING = (
     "mano antes de continuar."
 )
 
+BACKGROUND_NOT_CONFIGURED_MESSAGE = (
+    "El lanzamiento en segundo plano no está configurado en esta instancia. "
+    "Contacta con un administrador."
+)
+
 
 class RunClaudeAgent:
     def __init__(
@@ -129,6 +143,17 @@ class RunClaudeAgent:
         binary_path: str,
         timeout_seconds: int,
         max_budget_usd: float,
+        *,
+        # Fase 1 de ejecuciones en segundo plano: ambos opcionales, y por el
+        # mismo motivo que `diff_reader`/`reviewer` en `PublishExecution`. Sin
+        # ellos, `execute()` funciona exactamente igual que antes; `start()`
+        # exige `background` porque sin él no hay dónde lanzar nada.
+        background: BackgroundRunner | None = None,
+        # Se invoca tras un `start()` que terminó `succeeded`, con
+        # `(execution_id, requested_by)`. Vive fuera de este caso de uso porque
+        # entregar no es responsabilidad del adaptador de Claude: quien
+        # construye la dependencia decide si hay entrega automática o ninguna.
+        on_success: Callable[[str, str], None] | None = None,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -142,6 +167,8 @@ class RunClaudeAgent:
         self._binary_path = binary_path
         self._timeout_seconds = timeout_seconds
         self._max_budget_usd = max_budget_usd
+        self._background = background
+        self._on_success = on_success
 
     def execute(
         self,
@@ -152,6 +179,142 @@ class RunClaudeAgent:
         plan_fingerprint: str,
         requested_by: str,
     ) -> AgentRunRecord:
+        """Lanza el agente y espera a que termine. La petición se mantiene abierta.
+
+        Se conserva sin cambios para quien ya dependa de este camino síncrono
+        (ver ADR 0010). `start()` es la vía en segundo plano: misma validación,
+        pero la petición vuelve en cuanto el registro nace en `running`.
+        """
+        ejecucion, workspace, proyecto, modelo, prompt, invocacion = self._prepare(
+            execution_id, description, project_hint, plan_fingerprint, requested_by
+        )
+
+        # 13-14. Un agente por ejecución, y uno solo en toda la fábrica. Se toman
+        #        siempre en el mismo orden —ejecución, luego global— porque un
+        #        orden variable entre llamantes es como se produce un interbloqueo.
+        try:
+            with self._lock.hold(ejecucion.execution_id.value):
+                try:
+                    with self._lock.hold(GLOBAL_LOCK_KEY):
+                        record = self._build_running_record(
+                            ejecucion,
+                            workspace,
+                            proyecto,
+                            modelo,
+                            prompt,
+                            invocacion,
+                            agent_run_request_id,
+                            requested_by,
+                        )
+                        return self._execute_and_record(record, workspace, proyecto, invocacion)
+                except LockNotAvailableError as exc:
+                    raise ConflictError(GLOBAL_LOCKED_MESSAGE) from exc
+        except LockNotAvailableError as exc:
+            raise ConflictError(LOCKED_MESSAGE) from exc
+
+    def start(
+        self,
+        execution_id: str,
+        agent_run_request_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        requested_by: str,
+    ) -> AgentRunRecord:
+        """Lanza el agente en segundo plano y devuelve de inmediato el registro `running`.
+
+        Las mismas catorce comprobaciones que `execute()`, en el mismo orden,
+        incluidos los dos bloqueos: se adquieren aquí, de forma síncrona —así
+        que dos lanzamientos simultáneos siguen dando 409 sin llegar a
+        arrancar nada—, y se liberan al terminar el trabajo en segundo plano,
+        nunca antes. El registro se guarda en `running` **antes** de devolver
+        la respuesta: si el proceso del servidor cayera entre aquí y que el
+        trabajo en segundo plano corra, quedaría el rastro visible al consultar.
+
+        Si un agente termina `succeeded`, se invoca `on_success` — la entrega
+        automática — con el mismo `execution_id` y `requested_by`. Un fallo de
+        `on_success` no toca el registro del agente: ya quedó guardado como
+        `succeeded`, y la entrega se puede reintentar a mano sin volver a
+        ejecutar Claude (ver `PublishExecution`).
+        """
+        if self._background is None:
+            raise ConflictError(BACKGROUND_NOT_CONFIGURED_MESSAGE)
+
+        ejecucion, workspace, proyecto, modelo, prompt, invocacion = self._prepare(
+            execution_id, description, project_hint, plan_fingerprint, requested_by
+        )
+
+        exec_lock = self._acquire(ejecucion.execution_id.value, LOCKED_MESSAGE)
+        try:
+            global_lock = self._acquire(GLOBAL_LOCK_KEY, GLOBAL_LOCKED_MESSAGE)
+        except ConflictError:
+            exec_lock.__exit__(None, None, None)
+            raise
+
+        try:
+            record = self._build_running_record(
+                ejecucion,
+                workspace,
+                proyecto,
+                modelo,
+                prompt,
+                invocacion,
+                agent_run_request_id,
+                requested_by,
+            )
+        except BaseException:
+            global_lock.__exit__(None, None, None)
+            exec_lock.__exit__(None, None, None)
+            raise
+
+        def job() -> None:
+            try:
+                terminado = self._execute_and_record(record, workspace, proyecto, invocacion)
+            finally:
+                global_lock.__exit__(None, None, None)
+                exec_lock.__exit__(None, None, None)
+
+            if self._on_success is not None and terminado.status is AgentRunStatus.SUCCEEDED:
+                try:
+                    self._on_success(terminado.execution_id, requested_by)
+                except Exception:
+                    logger.exception(
+                        "entrega_automatica_fallo",
+                        execution_id=terminado.execution_id,
+                        agent_run_id=terminado.agent_run_id.value,
+                    )
+
+        self._background.submit(job)
+        return record
+
+    def _acquire(self, key: str, message: str) -> AbstractContextManager[None]:
+        """Adquiere un bloqueo por su nombre y lo deja abierto para liberarlo después.
+
+        `CommandLock.hold` es un gestor de contexto pensado para un `with` que
+        dura toda la operación; aquí la operación sigue después de que este
+        método vuelva, así que se entra a mano y se guarda para salir de él
+        cuando el trabajo en segundo plano termine.
+        """
+        gestor = self._lock.hold(key)
+        try:
+            gestor.__enter__()
+        except LockNotAvailableError as exc:
+            raise ConflictError(message) from exc
+        return gestor
+
+    def _prepare(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        requested_by: str,
+    ) -> _PreparedRun:
+        """Comprobaciones 1-12: todo lo que decide si se puede lanzar algo.
+
+        Compartidas entre `execute()` y `start()`: ninguna de las dos toca el
+        disco de forma duradera ni arranca un proceso todavía.
+        """
         # 1. La ejecución debe existir y estar preparada.
         ejecucion = self._load_execution(execution_id)
         if ejecucion.status is not ExecutionStatus.PREPARED:
@@ -199,27 +362,7 @@ class RunClaudeAgent:
         #        viven en el dominio; aquí solo se le da lo que necesita.
         invocacion = self._build_invocation(proyecto, workspace, ejecucion, modelo, prompt)
 
-        # 13-14. Un agente por ejecución, y uno solo en toda la fábrica. Se toman
-        #        siempre en el mismo orden —ejecución, luego global— porque un
-        #        orden variable entre llamantes es como se produce un interbloqueo.
-        try:
-            with self._lock.hold(ejecucion.execution_id.value):
-                try:
-                    with self._lock.hold(GLOBAL_LOCK_KEY):
-                        return self._run(
-                            ejecucion=ejecucion,
-                            workspace=workspace,
-                            proyecto=proyecto,
-                            modelo=modelo,
-                            prompt=prompt,
-                            invocacion=invocacion,
-                            agent_run_request_id=agent_run_request_id,
-                            requested_by=requested_by,
-                        )
-                except LockNotAvailableError as exc:
-                    raise ConflictError(GLOBAL_LOCKED_MESSAGE) from exc
-        except LockNotAvailableError as exc:
-            raise ConflictError(LOCKED_MESSAGE) from exc
+        return ejecucion, workspace, proyecto, modelo, prompt, invocacion
 
     # --- Interno ------------------------------------------------------------
 
@@ -334,9 +477,8 @@ class RunClaudeAgent:
         except command_target.CommandTargetError as exc:
             raise ConflictError(str(exc)) from exc
 
-    def _run(
+    def _build_running_record(
         self,
-        *,
         ejecucion: ExecutionRecord,
         workspace: WorkspaceRecord,
         proyecto: ProjectMetadata,
@@ -346,6 +488,13 @@ class RunClaudeAgent:
         agent_run_request_id: str,
         requested_by: str,
     ) -> AgentRunRecord:
+        """Crea y persiste el registro en `running`. No lanza ningún proceso.
+
+        El estado se persiste ANTES de lanzar nada: si el proceso del servidor
+        cae a mitad, queda el rastro en 'running' y se ve al consultar. Es lo
+        mismo tanto si lo que sigue corre en esta misma llamada (`execute`)
+        como en segundo plano (`start`).
+        """
         run_id = agent_run_rules.build_agent_run_id(agent_run_request_id)
 
         if self._runs.get(run_id) is not None:
@@ -371,8 +520,6 @@ class RunClaudeAgent:
             prompt_chars=len(prompt),
         )
 
-        # El estado se persiste ANTES de lanzar nada: si el proceso del servidor
-        # cae a mitad, queda el rastro en 'running' y se ve al consultar.
         try:
             self._runs.save_new(record)
         except AgentRunAlreadyExistsError as exc:
@@ -391,7 +538,21 @@ class RunClaudeAgent:
             prompt_digest=record.prompt_digest,
             prompt_chars=record.prompt_chars,
         )
+        return record
 
+    def _execute_and_record(
+        self,
+        record: AgentRunRecord,
+        workspace: WorkspaceRecord,
+        proyecto: ProjectMetadata,
+        invocacion: AgentInvocation,
+    ) -> AgentRunRecord:
+        """Lanza el proceso, mide qué cambió y persiste el desenlace.
+
+        `record` ya está guardado en `running` por `_build_running_record`.
+        Esta parte es la que puede tardar minutos: es exactamente la que
+        `start()` mueve a un hilo en segundo plano.
+        """
         resultado = self._executor.run(invocacion)
 
         # Los cambios se miden DESPUÉS de que el proceso termine, y también si
@@ -428,7 +589,7 @@ class RunClaudeAgent:
 
         logger.info(
             "agente_terminado",
-            agent_run_id=run_id.value,
+            agent_run_id=terminado.agent_run_id.value,
             status=terminado.status.value,
             exit_code=terminado.exit_code,
             duration_ms=terminado.duration_ms,

@@ -22,6 +22,7 @@ from app.api.deps import (
     get_cancel_execution,
     get_create_execution,
     get_execution,
+    get_execution_run_status,
     get_list_executions,
     get_prepare_execution,
 )
@@ -31,6 +32,7 @@ from app.api.v1.schemas import (
     CreateExecutionRequest,
     ExecutionListResponse,
     ExecutionResponse,
+    RunStatusResponse,
 )
 from app.application.use_cases.execution_commands import (
     ApproveExecution,
@@ -39,6 +41,7 @@ from app.application.use_cases.execution_commands import (
     PrepareExecution,
 )
 from app.application.use_cases.execution_queries import GetExecution, ListExecutions
+from app.application.use_cases.run_status_queries import GetExecutionRunStatus
 from app.domain.entities.authenticated_principal import AuthenticatedPrincipal
 from app.domain.entities.role import Permission
 
@@ -101,6 +104,27 @@ def get_execution_detail(
     use_case: Annotated[GetExecution, Depends(get_execution)],
 ) -> ExecutionResponse:
     return ExecutionResponse.from_entity(use_case.execute(execution_id))
+
+
+@router.get(
+    "/{execution_id}/run-status",
+    response_model=RunStatusResponse,
+    dependencies=[Depends(require_permission(Permission.READ_EXECUTIONS))],
+)
+def execution_run_status(
+    execution_id: str,
+    use_case: Annotated[GetExecutionRunStatus, Depends(get_execution_run_status)],
+) -> RunStatusResponse:
+    """Estado agregado para seguimiento: una única fase, sin combinar tres endpoints.
+
+    Combina esta ejecución, su ejecución de agente más reciente y su última
+    entrega (si las hay) en una fase de un vocabulario cerrado —`pending`,
+    `waiting_approval`, `preparing_workspace`, `running_agent`, `verifying`,
+    `committing`, `publishing_branch`, `opening_pull_request`, `completed` o
+    `failed`— pensada para sondearse periódicamente desde la interfaz. 404 si
+    la ejecución no existe.
+    """
+    return RunStatusResponse.from_entity(use_case.execute(execution_id))
 
 
 @router.post("/{execution_id}/approve", response_model=ExecutionResponse)

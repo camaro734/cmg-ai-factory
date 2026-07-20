@@ -29,7 +29,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
-from app.api.deps import get_agent_run, get_list_agent_runs, get_run_claude_agent
+from app.api.deps import (
+    get_agent_run,
+    get_list_agent_runs,
+    get_run_claude_agent,
+    get_run_claude_agent_in_background,
+)
 from app.api.security import require_permission
 from app.api.v1.schemas import (
     AgentRunListResponse,
@@ -42,6 +47,45 @@ from app.domain.entities.authenticated_principal import AuthenticatedPrincipal
 from app.domain.entities.role import Permission
 
 router = APIRouter(tags=["agent-runs"])
+
+
+@router.post(
+    "/executions/{execution_id}/agents/claude/start",
+    response_model=AgentRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def start_claude_agent(
+    execution_id: str,
+    payload: RunAgentRequest,
+    use_case: Annotated[RunClaudeAgent, Depends(get_run_claude_agent_in_background)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_permission(Permission.RUN_AGENT))],
+) -> AgentRunResponse:
+    """Lanza Claude Code en segundo plano: responde en cuanto el registro nace.
+
+    Mismas catorce comprobaciones y los mismos códigos de error que
+    `POST .../agents/claude` (incluido 409 si ya hay un agente en curso), pero
+    la petición no espera a que el agente termine: devuelve `202` con el
+    registro en `status: "running"`, y el trabajo sigue en un hilo del servidor.
+    El desenlace se consulta con `GET /agent-runs/{agent_run_id}` o con
+    `GET /executions/{execution_id}/run-status`.
+
+    - 409 adicional si el lanzamiento en segundo plano no está activado en esta
+      instancia.
+
+    Si el agente termina `succeeded` con cambios y la entrega está activada, se
+    dispara la entrega automáticamente (verificar, commit, push y Pull
+    Request). Un fallo de la entrega no repite el agente: se puede reintentar
+    con `POST /executions/{execution_id}/delivery`.
+    """
+    record = use_case.start(
+        execution_id=execution_id,
+        agent_run_request_id=payload.agent_run_request_id,
+        description=payload.description,
+        project_hint=payload.project_hint,
+        plan_fingerprint=payload.plan_fingerprint,
+        requested_by=principal.principal_id,
+    )
+    return AgentRunResponse.from_entity(record)
 
 
 @router.post(
