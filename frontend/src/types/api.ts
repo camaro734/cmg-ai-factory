@@ -160,6 +160,36 @@ export interface Delivery {
   warnings: string[];
 }
 
+/** Lista de ejecuciones registradas (usada para "Ejecuciones recientes"). */
+export interface ExecutionListResponse {
+  executions: Execution[];
+}
+
+/**
+ * Estado agregado de una ejecución en segundo plano: combina la ejecución, su
+ * agente más reciente y su entrega más reciente en una única fase, pensada
+ * para sondearse periódicamente (`GET /executions/{id}/run-status`).
+ */
+export interface RunStatus {
+  execution_id: string;
+  phase: string;
+  agent_run_id: string | null;
+  agent_run_status: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_ms: number | null;
+  exit_code: number | null;
+  changes: WorkspaceChanges | null;
+  pull_request: PullRequestInfo | null;
+  error: string | null;
+  warnings: string[];
+}
+
+/** `RunStatus` más el modelo del agente, que el estado agregado no incluye. */
+export interface TrackedRunStatus extends RunStatus {
+  model: string | null;
+}
+
 // --- Proveedores de IA (administración) -------------------------------
 //
 // Igual que en el backend: ningún campo de estos tipos lleva la credencial.

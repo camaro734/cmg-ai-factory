@@ -7,12 +7,14 @@ import type {
   CreateExecutionRequest,
   Delivery,
   Execution,
+  ExecutionListResponse,
   ExecutionPlan,
   HealthResponse,
   Me,
   PlanRequest,
   ProjectListResponse,
   RunAgentRequest,
+  RunStatus,
   UpdateAIProviderSettingsRequest,
 } from "@/types/api";
 
@@ -118,6 +120,9 @@ export const api = {
     post<ExecutionPlan>("/api/v1/orchestrator/plan", payload),
   createExecution: (payload: CreateExecutionRequest) =>
     post<Execution>("/api/v1/executions", payload),
+  listExecutions: () => get<ExecutionListResponse>("/api/v1/executions"),
+  getExecutionRunStatus: (executionId: string) =>
+    get<RunStatus>(`/api/v1/executions/${encodeURIComponent(executionId)}/run-status`),
   // Riesgo medio: confirmación simple, sin argumentos. Riesgo alto/crítico:
   // aprobación reforzada, exige `confirmed=true` y la frase de aprobación
   // exacta (la valida el backend; aquí solo se transporta).
@@ -136,6 +141,15 @@ export const api = {
       `/api/v1/executions/${encodeURIComponent(executionId)}/agents/claude`,
       payload,
     ),
+  // Ruta asíncrona: responde en cuanto el registro nace en `running`. El
+  // desenlace se sigue con `getExecutionRunStatus`.
+  startClaudeAgent: (executionId: string, payload: RunAgentRequest) =>
+    post<AgentRun>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/agents/claude/start`,
+      payload,
+    ),
+  getAgentRun: (agentRunId: string) =>
+    get<AgentRun>(`/api/v1/agent-runs/${encodeURIComponent(agentRunId)}`),
   // Entrega: commit, push y Pull Request. Todo en el servidor; la credencial de
   // GitHub nunca llega al navegador.
   deliverExecution: (executionId: string) =>
