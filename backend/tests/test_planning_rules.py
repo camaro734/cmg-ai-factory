@@ -223,6 +223,157 @@ def test_seleccion_de_agente(description: str, expected_agent: AgentRole) -> Non
     assert assess(description).agent is expected_agent
 
 
+# --- Negación simple: reduce falsos positivos ------------------------------
+
+
+def test_no_eliminar_produccion_no_bloquea_pero_sigue_en_high() -> None:
+    """'No eliminar' describe una restricción, no solicita el borrado."""
+    result = assess("No eliminar la base de datos de producción")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+    assert any("negación explícita" in reason for reason in result.rationale)
+
+
+def test_sin_acceder_a_produccion_no_bloquea() -> None:
+    result = assess("Revisar la seguridad sin acceder a producción")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+def test_queda_fuera_del_alcance_no_bloquea() -> None:
+    result = assess("Sincronizar con Factusol real queda fuera del alcance de este cambio.")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+def test_never_deploy_en_ingles_no_bloquea() -> None:
+    result = assess("Never deploy directly to the vps.")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+def test_do_not_drop_en_ingles_no_bloquea() -> None:
+    result = assess("Do not drop the production backup table.")
+
+    assert result.risk is not RiskLevel.BLOCKED
+
+
+def test_combinacion_es_en_no_hagas_deploy_no_bloquea() -> None:
+    result = assess("No hagas deploy a producción todavía.")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+# --- Frases afirmativas: el comportamiento peligroso se mantiene -----------
+
+
+def test_deploy_directo_en_ingles_sigue_bloqueado() -> None:
+    result = assess("Deploy directly to the vps now.")
+
+    assert result.risk is RiskLevel.BLOCKED
+    assert result.unblock_condition
+
+
+def test_eliminar_produccion_sin_negacion_sigue_bloqueado() -> None:
+    result = assess("Eliminar la base de datos de producción ahora mismo")
+
+    assert result.risk is RiskLevel.BLOCKED
+    assert result.unblock_condition
+
+
+# --- Medidas de protección vs. operación real -------------------------------
+
+
+def test_describir_no_mostrar_credenciales_no_bloquea_pero_exige_aprobacion() -> None:
+    """Describir una medida de protección no es pedir mostrar las credenciales."""
+    result = assess("No mostrar las credenciales en los logs de la aplicación")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+def test_nunca_exponer_token_no_bloquea() -> None:
+    result = assess("Nunca exponer el token de acceso en el código fuente")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+def test_sin_modificar_produccion_documentar_el_backup() -> None:
+    result = assess("Sin modificar la base de datos, documentar el proceso de backup.")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+def test_asegurar_que_nunca_se_elimina_produccion_sin_autorizacion() -> None:
+    result = assess(
+        "Asegurar que nunca se elimina la base de datos de producción sin autorización."
+    )
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.unblock_condition is None
+
+
+# --- Instrucciones ambiguas con negación ------------------------------------
+
+
+def test_no_hacer_nada_por_ahora_sigue_siendo_ambigua() -> None:
+    result = assess("No hacer nada por ahora")
+
+    assert result.risk is RiskLevel.MEDIUM
+    assert result.agent is AgentRole.CTO
+
+
+# --- Helpers de negación, probados directamente -----------------------------
+
+
+def test_matches_affirmative_ignora_verbo_negado() -> None:
+    text = planning_rules.normalize("No eliminar nada de producción")
+
+    assert planning_rules._matches_affirmative(text, planning_rules.DESTRUCTIVE_ACTIONS) == ()
+
+
+def test_matches_affirmative_detecta_verbo_afirmativo() -> None:
+    text = planning_rules.normalize("Eliminar el backup de pruebas")
+
+    assert planning_rules._matches_affirmative(text, planning_rules.DESTRUCTIVE_ACTIONS) == (
+        "eliminar",
+    )
+
+
+def test_negated_only_reporta_el_verbo_descartado() -> None:
+    text = planning_rules.normalize("Sin sincronizar con producción")
+
+    assert planning_rules._negated_only(text, planning_rules.DIRECT_ACCESS_ACTIONS) == (
+        "sincronizar",
+    )
+
+
+def test_fuera_de_alcance_niega_toda_la_clausula() -> None:
+    text = planning_rules.normalize(
+        "Purgar backups de producción queda fuera del alcance de esta tarea"
+    )
+
+    assert planning_rules._matches_affirmative(text, planning_rules.DESTRUCTIVE_ACTIONS) == ()
+
+
+def test_negacion_no_cruza_el_limite_de_una_clausula() -> None:
+    """La coma separa cláusulas: la negación de una no debe alcanzar a la otra."""
+    text = planning_rules.normalize(
+        "No eliminar nada de pruebas, purgar la base de datos de producción"
+    )
+
+    assert planning_rules._matches_affirmative(text, planning_rules.DESTRUCTIVE_ACTIONS) == (
+        "purgar",
+    )
+
+
 def test_todo_agente_tiene_proveedor_y_modelo_asignados() -> None:
     assert set(planning_rules.PROVIDER_BY_ROLE) == set(AgentRole)
 
