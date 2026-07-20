@@ -102,6 +102,21 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
     "app/infrastructure/state/json_pr_review_registry.py": (
         "Registro de revisiones de Pull Request: lee y escribe su estado en JSON."
     ),
+    "app/infrastructure/ai_providers/http_connection_tester.py": (
+        "Prueba de conexión de proveedores: lee exclusivamente la respuesta HTTP "
+        "remota y no accede a ficheros del proyecto ni a credenciales persistidas."
+    ),
+    "app/infrastructure/state/encrypted_file_credential_vault.py": (
+        "Bóveda cifrada de credenciales: lee y sustituye únicamente registros "
+        "cifrados de proveedores, fuera del repositorio."
+    ),
+    "app/infrastructure/state/json_ai_provider_audit_log.py": (
+        "Auditoría de proveedores: lee y escribe eventos administrativos sin "
+        "guardar credenciales ni otros valores sensibles."
+    ),
+    "app/infrastructure/state/json_ai_provider_registry.py": (
+        "Registro de proveedores: lee y escribe configuración no secreta en JSON."
+    ),
     ADAPTADOR: "Catálogo de proyectos: lee config/projects.yaml (ADR 0006).",
     "app/infrastructure/state/json_workspace_registry.py": (
         "Registro de workspaces: lee y escribe su estado en JSON (ADR 0007). "

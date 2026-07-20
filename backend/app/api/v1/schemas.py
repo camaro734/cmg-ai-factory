@@ -9,10 +9,20 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StringConstraints, field_validator
 
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
+from app.domain.entities.ai_provider import (
+    MAX_RETRIES,
+    MAX_TIMEOUT_SECONDS,
+    MIN_RETRIES,
+    MIN_TIMEOUT_SECONDS,
+    AIProviderId,
+    AIProviderSettings,
+    ProviderConnectionTestResult,
+    get_definition,
+)
 from app.domain.entities.command_run import CommandRunRecord, CommandRunStatus
 from app.domain.entities.delivery import (
     Delivery,
@@ -708,3 +718,129 @@ class PullRequestReviewResponse(BaseModel):
             recommended_tests=list(review.recommended_tests),
             created_at=review.created_at,
         )
+
+
+# --- Proveedores de IA (administración) ------------------------------------
+#
+# NUNCA hay un campo de credencial en un schema de RESPUESTA: `has_credential`
+# y `credential_updated_at` son lo único que la interfaz puede saber sobre
+# ella. `SetAIProviderCredentialRequest.secret` es el único schema de ENTRADA
+# que acepta un secreto, y ningún log ni excepción de la capa API lo toca.
+
+
+class ProviderConnectionTestResultResponse(BaseModel):
+    tested_at: datetime
+    tested_by: str
+    success: bool
+    detail: str
+
+    @classmethod
+    def from_entity(
+        cls, result: ProviderConnectionTestResult
+    ) -> ProviderConnectionTestResultResponse:
+        return cls(
+            tested_at=result.tested_at,
+            tested_by=result.tested_by,
+            success=result.success,
+            detail=result.detail,
+        )
+
+
+class AIProviderResponse(BaseModel):
+    provider_id: AIProviderId
+    enabled: bool
+    display_name: str
+    base_url: str | None
+    default_model: str | None
+    default_voice_id: str | None
+    default_voice_model: str | None
+    timeout_seconds: int
+    max_retries: int
+    has_credential: bool
+    credential_updated_at: datetime | None
+    is_configured: bool
+    # Metadatos del catálogo: lo que la interfaz necesita para decidir qué
+    # campos mostrar, sin tener que duplicar el catálogo en el frontend.
+    requires_base_url: bool
+    supports_voice_settings: bool
+    last_test: ProviderConnectionTestResultResponse | None
+    updated_at: datetime
+    updated_by: str
+
+    @classmethod
+    def from_entity(cls, settings: AIProviderSettings) -> AIProviderResponse:
+        definition = get_definition(settings.provider_id)
+        return cls(
+            provider_id=settings.provider_id,
+            enabled=settings.enabled,
+            display_name=settings.display_name,
+            base_url=settings.base_url,
+            default_model=settings.default_model,
+            default_voice_id=settings.default_voice_id,
+            default_voice_model=settings.default_voice_model,
+            timeout_seconds=settings.timeout_seconds,
+            max_retries=settings.max_retries,
+            has_credential=settings.has_credential,
+            credential_updated_at=settings.credential_updated_at,
+            is_configured=settings.is_configured,
+            requires_base_url=definition.requires_base_url,
+            supports_voice_settings=definition.supports_voice_settings,
+            last_test=(
+                None
+                if settings.last_test is None
+                else ProviderConnectionTestResultResponse.from_entity(settings.last_test)
+            ),
+            updated_at=settings.updated_at,
+            updated_by=settings.updated_by,
+        )
+
+
+class AIProviderListResponse(BaseModel):
+    providers: list[AIProviderResponse]
+
+
+class UpdateAIProviderSettingsRequest(BaseModel):
+    enabled: bool = False
+    display_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    base_url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    default_model: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None
+    ) = None
+    default_voice_id: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None
+    ) = None
+    default_voice_model: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None
+    ) = None
+    timeout_seconds: int = 30
+    max_retries: int = 2
+
+    @field_validator("timeout_seconds")
+    @classmethod
+    def _timeout_in_range(cls, value: int) -> int:
+        if not (MIN_TIMEOUT_SECONDS <= value <= MAX_TIMEOUT_SECONDS):
+            raise ValueError(
+                "El timeout debe estar entre "
+                f"{MIN_TIMEOUT_SECONDS} y {MAX_TIMEOUT_SECONDS} segundos."
+            )
+        return value
+
+    @field_validator("max_retries")
+    @classmethod
+    def _retries_in_range(cls, value: int) -> int:
+        if not (MIN_RETRIES <= value <= MAX_RETRIES):
+            raise ValueError(f"Los reintentos deben estar entre {MIN_RETRIES} y {MAX_RETRIES}.")
+        return value
+
+
+class SetAIProviderCredentialRequest(BaseModel):
+    """Guarda o rota la credencial. `secret` nunca se registra ni se devuelve:
+    en cuanto se cifra y se guarda, esta petición deja de existir para el
+    resto del sistema."""
+
+    secret: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+    def __repr__(self) -> str:  # pragma: no cover - defensa adicional
+        return "SetAIProviderCredentialRequest(secret='<redactado>')"

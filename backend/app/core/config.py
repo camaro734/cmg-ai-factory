@@ -5,6 +5,8 @@ Se valida al arrancar: si algo falta o es inválido, el proceso no debe levantar
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 from pathlib import Path
 from typing import Literal
@@ -213,6 +215,66 @@ class Settings(BaseSettings):
     # registros: lo crea el adaptador, con permisos 0700, la primera vez que
     # se guarda algo.
     pr_review_state_path: Path = Path("/opt/cmg-ai-factory/state/pr_reviews")
+
+    # --- Proveedores de IA (administración) ---------------------------------
+    #
+    # Configuración de credenciales de proveedores de IA (OpenAI, Anthropic,
+    # etc.), separada de todo lo anterior. Solo administración puede leer o
+    # escribir esto (ver `Permission.MANAGE_AI_PROVIDERS`).
+
+    # Registro de configuración (activado, URL base, modelo...). NUNCA
+    # contiene credenciales: mismo criterio que los demás registros JSON, lo
+    # crea el adaptador con permisos 0700 al primer guardado.
+    ai_provider_state_path: Path = Path("/opt/cmg-ai-factory/state/ai_providers")
+
+    # Cofre de credenciales, cifradas con `credentials_master_key`. Directorio
+    # propio y separado del registro de configuración: son dos activos de
+    # sensibilidad muy distinta, y separarlos permite, por ejemplo, hacer
+    # backup de uno sin el otro.
+    ai_provider_credentials_path: Path = Path("/opt/cmg-ai-factory/state/ai_provider_credentials")
+
+    # Auditoría de cambios (quién, qué acción, cuándo). Nunca valores.
+    ai_provider_audit_log_path: Path = Path("/opt/cmg-ai-factory/state/ai_provider_audit")
+
+    # Clave maestra que cifra las credenciales de proveedores. SecretStr: no
+    # aparece en logs, en el repr de Settings ni al serializar. Vive fuera del
+    # repositorio, en la variable de entorno del servidor
+    # (`AFA_CREDENTIALS_MASTER_KEY`), nunca en `config/` ni en `.env` versionado.
+    #
+    # Sin declarar, el cofre de credenciales queda **desactivado**: se puede
+    # listar y consultar el estado de los proveedores (todos sin credencial),
+    # pero guardar, rotar o probar una credencial responde 409, igual que el
+    # adaptador de Claude sin su binario. Es deliberado — no tiene sentido
+    # cifrar con una clave que no existe, y un cofre que funcionara sin clave
+    # maestra no protegería nada.
+    credentials_master_key: SecretStr | None = None
+
+    @field_validator("credentials_master_key")
+    @classmethod
+    def _master_key_is_usable(cls, value: SecretStr | None) -> SecretStr | None:
+        """La clave maestra se valida al arrancar, no al primer uso.
+
+        Debe decodificar como `urlsafe_b64` a al menos 32 bytes (256 bits): el
+        mismo umbral que usan las claves de Fernet/AES-256, generado con
+        `secrets.token_urlsafe(32)` o equivalente. Una cadena corta escrita a
+        mano no pasa esta comprobación.
+        """
+        if value is None:
+            return None
+
+        raw = value.get_secret_value()
+        try:
+            decoded = base64.urlsafe_b64decode(raw.encode("ascii") + b"=" * (-len(raw) % 4))
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError(
+                "AFA_CREDENTIALS_MASTER_KEY debe ser base64 URL-safe "
+                "(por ejemplo, generada con secrets.token_urlsafe(32))."
+            ) from exc
+
+        if len(decoded) < 32:
+            raise ValueError("AFA_CREDENTIALS_MASTER_KEY debe decodificar a al menos 32 bytes.")
+
+        return value
 
     @property
     def claude_config_dir(self) -> Path:

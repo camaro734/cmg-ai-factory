@@ -13,6 +13,13 @@ from fastapi import Depends, Request
 
 from app.application.use_cases.agent_run_commands import RunClaudeAgent
 from app.application.use_cases.agent_run_queries import GetAgentRun, ListAgentRuns
+from app.application.use_cases.ai_provider_commands import (
+    RemoveAIProviderCredential,
+    SetAIProviderCredential,
+    TestAIProviderConnection,
+    UpdateAIProviderSettings,
+)
+from app.application.use_cases.ai_provider_queries import GetAIProvider, ListAIProviders
 from app.application.use_cases.command_run_commands import RunCommand
 from app.application.use_cases.command_run_queries import GetCommandRun, ListCommandRuns
 from app.application.use_cases.delivery_commands import PublishExecution
@@ -38,9 +45,13 @@ from app.core.config import Settings
 from app.core.exceptions import ConflictError
 from app.domain.ports.agent_executor import AgentExecutor
 from app.domain.ports.agent_run_registry import AgentRunRegistry
+from app.domain.ports.ai_provider_audit_log import AIProviderAuditLog
+from app.domain.ports.ai_provider_connection_tester import ProviderConnectionTester
+from app.domain.ports.ai_provider_registry import AIProviderRegistry
 from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock
 from app.domain.ports.command_run_registry import CommandRunRegistry
+from app.domain.ports.credential_vault import CredentialVault
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher
@@ -389,3 +400,69 @@ def get_publish_execution(
         diff_reader=diff_reader,
         reviewer=reviewer,
     )
+
+
+# --- Proveedores de IA (administración) -------------------------------------
+
+
+def get_ai_provider_registry(request: Request) -> AIProviderRegistry:
+    return request.app.state.ai_provider_registry  # type: ignore[no-any-return]
+
+
+def get_credential_vault(request: Request) -> CredentialVault:
+    return request.app.state.credential_vault  # type: ignore[no-any-return]
+
+
+def get_ai_provider_connection_tester(request: Request) -> ProviderConnectionTester:
+    return request.app.state.ai_provider_connection_tester  # type: ignore[no-any-return]
+
+
+def get_ai_provider_audit_log(request: Request) -> AIProviderAuditLog:
+    return request.app.state.ai_provider_audit_log  # type: ignore[no-any-return]
+
+
+def get_list_ai_providers(
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+) -> ListAIProviders:
+    return ListAIProviders(registry, vault)
+
+
+def get_get_ai_provider(
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+) -> GetAIProvider:
+    return GetAIProvider(registry, vault)
+
+
+def get_update_ai_provider_settings(
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+    audit_log: Annotated[AIProviderAuditLog, Depends(get_ai_provider_audit_log)],
+) -> UpdateAIProviderSettings:
+    return UpdateAIProviderSettings(registry, vault, audit_log)
+
+
+def get_set_ai_provider_credential(
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+    audit_log: Annotated[AIProviderAuditLog, Depends(get_ai_provider_audit_log)],
+) -> SetAIProviderCredential:
+    return SetAIProviderCredential(registry, vault, audit_log)
+
+
+def get_remove_ai_provider_credential(
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+    audit_log: Annotated[AIProviderAuditLog, Depends(get_ai_provider_audit_log)],
+) -> RemoveAIProviderCredential:
+    return RemoveAIProviderCredential(registry, vault, audit_log)
+
+
+def get_test_ai_provider_connection(
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+    tester: Annotated[ProviderConnectionTester, Depends(get_ai_provider_connection_tester)],
+    audit_log: Annotated[AIProviderAuditLog, Depends(get_ai_provider_audit_log)],
+) -> TestAIProviderConnection:
+    return TestAIProviderConnection(registry, vault, tester, audit_log)
