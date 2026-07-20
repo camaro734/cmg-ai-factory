@@ -32,7 +32,14 @@ export interface ExecutionPlan {
   steps: PlanStep[];
   rationale: string[];
   unblock_condition: string | null;
+  affected_areas: string[];
+  required_security_measures: string[];
   plan_fingerprint: string;
+}
+
+export interface Me {
+  principal_id: string;
+  role: string;
 }
 
 export interface PlanRequest {

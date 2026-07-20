@@ -18,6 +18,9 @@ class RiskLevel(StrEnum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+    # Un plan bloqueado nunca llega a convertirse en ejecución: no propone
+    # pasos y no admite ninguna política que lo desbloquee (ver
+    # `planning_rules`). Es el techo de riesgo del Orchestrator v1.
     BLOCKED = "blocked"
 
 
@@ -75,6 +78,12 @@ class ExecutionPlan:
     requires_human_approval: bool
     rationale: tuple[str, ...]
     unblock_condition: str | None = None
+    # Áreas previsiblemente afectadas ("credenciales y secretos", "infraestructura
+    # y sistemas en producción"...) y medidas de seguridad exigidas antes de
+    # aprobar. Ambas son texto de un vocabulario cerrado, nunca la petición del
+    # usuario: seguras de mostrar y de auditar (ver `planning_rules`).
+    affected_areas: tuple[str, ...] = ()
+    required_security_measures: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.rationale:
@@ -96,3 +105,11 @@ class ExecutionPlan:
                 )
         elif not self.steps:
             raise DomainValidationError("Un plan no bloqueado debe proponer pasos.")
+
+        # Un plan ejecutable de riesgo alto debe decir, sin ambigüedad, qué
+        # medidas de seguridad exige antes de aprobarlo: es justo lo que se
+        # muestra en la ventana de confirmación reforzada.
+        if self.risk is RiskLevel.HIGH and not self.required_security_measures:
+            raise DomainValidationError(
+                "Un plan de riesgo 'high' debe declarar las medidas de seguridad requeridas."
+            )
