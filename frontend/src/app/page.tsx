@@ -47,6 +47,9 @@ export default async function Home() {
             <p className="app-header__subtitle">
               Plataforma de ingeniería asistida por IA de CMG Hidráulica.
             </p>
+            <small className="app-header__note">
+              Sistema de ejecución en segundo plano activo
+            </small>
           </div>
         </div>
       </header>
