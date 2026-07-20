@@ -19,6 +19,13 @@ una palabra suelta:
 
 Un riesgo `blocked` no propone pasos y no existe ninguna política que lo
 convierta en ejecutable: es el techo de riesgo, sin excepción (ver ADR 0004).
+
+Negación: "no eliminar producción", "sin acceder a producción" o "queda fuera
+del alcance sincronizar Factusol" mencionan un verbo peligroso sin solicitarlo.
+El clasificador ignora esos verbos al decidir bloqueo/acceso directo (reglas 1
+y 2), pero NO deja de considerar sensible el objeto o sistema mencionado: la
+mención de un tema sensible (regla 3, aprobación reforzada) no cambia por
+negación, solo la interpretación de la acción sobre él.
 """
 
 from __future__ import annotations
@@ -229,6 +236,33 @@ REVIEW_SIGNALS: tuple[str, ...] = (
 )
 PLANNING_SIGNALS: tuple[str, ...] = ("planificar", "estrategia", "roadmap", "priorizar", "decidir")
 
+# Negación simple, en español e inglés: marcan que el verbo que sigue no se
+# está solicitando, sino descartando o describiendo como una restricción.
+NEGATION_MARKERS: tuple[str, ...] = (
+    "no",
+    "nunca",
+    "jamas",
+    "tampoco",
+    "sin",
+    "not",
+    "never",
+    "without",
+    "don't",
+    "doesn't",
+    "dont",
+    "doesnt",
+)
+
+# Frases que declaran una acción fuera del alcance de la tarea, en cualquier
+# posición de la frase (a diferencia de NEGATION_MARKERS, que deben preceder
+# al verbo).
+OUT_OF_SCOPE_PHRASES: tuple[str, ...] = (
+    "fuera de alcance",
+    "fuera del alcance",
+    "no forma parte del alcance",
+    "out of scope",
+)
+
 PROJECT_SIGNALS: dict[ProjectKey, tuple[str, ...]] = {
     ProjectKey.ERP: ("erp", "finance-agent", "factusol", "delsol", "sdelsol", "contabilidad"),
     ProjectKey.TELEMETRY: ("telemetria", "telematics", "cmg-telematics", "telemetry", "vps"),
@@ -317,6 +351,70 @@ def _matches(text: str, vocabulary: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+_CLAUSE_BOUNDARY = re.compile(r"[.,;:\n]")
+
+#: Cuántas palabras antes del verbo se examinan en busca de un negador. Cubre
+#: "no vamos a exponer" o "nunca se debe sincronizar" sin cruzar a la cláusula
+#: anterior.
+_NEGATION_WINDOW = 4
+
+
+def _clause_bounds(text: str, index: int) -> tuple[int, int]:
+    """Límites de la cláusula (separada por puntuación) que contiene `index`."""
+    start = 0
+    for boundary in _CLAUSE_BOUNDARY.finditer(text, 0, index):
+        start = boundary.end()
+    end_match = _CLAUSE_BOUNDARY.search(text, index)
+    end = end_match.start() if end_match else len(text)
+    return start, end
+
+
+def _is_negated(text: str, match_start: int) -> bool:
+    """Si la aparición de un término en `match_start` está en contexto negado.
+
+    Dos formas de negación: un negador ("no", "sin", "never"...) entre las
+    pocas palabras previas al término, o una frase de fuera de alcance en
+    cualquier parte de la misma cláusula.
+    """
+    clause_start, clause_end = _clause_bounds(text, match_start)
+    clause = text[clause_start:clause_end]
+    if any(phrase in clause for phrase in OUT_OF_SCOPE_PHRASES):
+        return True
+
+    preceding_words = text[clause_start:match_start].split()
+    return any(word in NEGATION_MARKERS for word in preceding_words[-_NEGATION_WINDOW:])
+
+
+def _matches_affirmative(text: str, vocabulary: tuple[str, ...]) -> tuple[str, ...]:
+    """Como `_matches`, pero descarta menciones en contexto negado.
+
+    Evita que "no eliminar producción" o "queda fuera del alcance sincronizar"
+    se interpreten como una acción realmente solicitada. Solo se usa sobre
+    vocabulario de ACCIÓN (verbos); los sustantivos (sistemas, objetos, temas)
+    se siguen detectando con `_matches` sin importar la negación, porque
+    mencionar un tema sensible sigue exigiendo aprobación humana (regla 3).
+    """
+    found: list[str] = []
+    for term in vocabulary:
+        pattern = rf"(?<!\w){re.escape(term)}(?!\w)"
+        for occurrence in re.finditer(pattern, text):
+            if not _is_negated(text, occurrence.start()):
+                found.append(term)
+                break
+    return tuple(dict.fromkeys(found))
+
+
+def _negated_only(text: str, vocabulary: tuple[str, ...]) -> tuple[str, ...]:
+    """Términos del vocabulario presentes solo en contexto negado.
+
+    Se usa para explicar en el `rationale` por qué una mención de un verbo
+    peligroso no elevó el riesgo: la persona que revisa el plan debe ver que
+    se detectó y se descartó a propósito, no que pasó desapercibida.
+    """
+    affirmative = set(_matches_affirmative(text, vocabulary))
+    return tuple(term for term in _matches(text, vocabulary) if term not in affirmative)
+
+
 def _detect_project(text: str, hint: ProjectKey | None) -> tuple[ProjectKey, str | None]:
     if hint is not None:
         return hint, None
@@ -367,18 +465,38 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
     if ambiguity_note:
         rationale.append(ambiguity_note)
 
-    destructive = _matches(text, DESTRUCTIVE_ACTIONS)
+    # Vocabulario de ACCIÓN (verbos): solo cuenta si se solicita de verdad, no
+    # si aparece negado ("no eliminar", "sin sincronizar", "never deploy") o
+    # marcado como fuera de alcance.
+    destructive = _matches_affirmative(text, DESTRUCTIVE_ACTIONS)
+    direct_access = _matches_affirmative(text, DIRECT_ACCESS_ACTIONS)
+
+    # Vocabulario de OBJETO/TEMA (sustantivos): se detecta siempre, negado o
+    # no, porque mencionar un sistema de producción o un tema sensible sigue
+    # exigiendo aprobación humana (regla 3, aprobación reforzada) aunque la
+    # petición diga explícitamente que no se va a tocar.
     production = _matches(text, PRODUCTION_SYSTEMS)
     sensitive_objects = _matches(text, SENSITIVE_OBJECTS)
     documentary = _matches(text, NON_PRODUCTION_OBJECTS)
-    direct_access = _matches(text, DIRECT_ACCESS_ACTIONS)
     topics = _matches(text, SENSITIVE_TOPICS)
+
+    negated_actions = tuple(
+        dict.fromkeys(
+            _negated_only(text, DESTRUCTIVE_ACTIONS) + _negated_only(text, DIRECT_ACCESS_ACTIONS)
+        )
+    )
+    if negated_actions:
+        rationale.append(
+            f"Se detecta una negación explícita sobre ({', '.join(negated_actions)}); "
+            "no se interpreta como una acción solicitada, sino como una restricción, "
+            "medida de protección o exclusión de alcance."
+        )
 
     # Se distinguen dos ambigüedades: no saber QUÉ hacer eleva el riesgo; no
     # saber SOBRE QUÉ proyecto solo cambia el agente, porque una tarea trivial
     # sin proyecto explícito no es más peligrosa, solo necesita que alguien lo
     # asigne.
-    ambiguous_action = not _matches(text, ACTION_SIGNALS)
+    ambiguous_action = not _matches_affirmative(text, ACTION_SIGNALS)
     ambiguous_project = ambiguity_note is not None
 
     risk: RiskLevel
