@@ -134,6 +134,13 @@ p {
   margin-top: 0.15rem;
 }
 
+.app-header__note {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  margin-top: 0.35rem;
+}
+
 /* Page content */
 
 .page-content {
