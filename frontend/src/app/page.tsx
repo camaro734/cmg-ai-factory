@@ -1,6 +1,7 @@
+import { AIProvidersPanel } from "@/app/ai-providers-panel";
 import { TaskPlanner } from "@/app/task-planner";
 import { api } from "@/lib/api/client";
-import type { Project } from "@/types/api";
+import type { AIProvider, Project } from "@/types/api";
 
 export default async function Home() {
   let projects: Project[] = [];
@@ -10,6 +11,28 @@ export default async function Home() {
     projects = (await api.listProjects()).projects;
   } catch {
     error = "No se ha podido contactar con el backend.";
+  }
+
+  // "Proveedores de IA" es exclusivo de administración: se decide en el
+  // servidor, con el rol que lleva la identidad autenticada de la API, nunca
+  // en el navegador.
+  let isAdmin = false;
+  let aiProviders: AIProvider[] = [];
+  let aiProvidersError: string | null = null;
+
+  try {
+    const me = await api.me();
+    isAdmin = me.role === "admin";
+  } catch {
+    isAdmin = false;
+  }
+
+  if (isAdmin) {
+    try {
+      aiProviders = (await api.listAIProviders()).providers;
+    } catch {
+      aiProvidersError = "No se han podido cargar los proveedores de IA.";
+    }
   }
 
   return (
@@ -71,6 +94,16 @@ export default async function Home() {
             </section>
 
             <TaskPlanner projects={projects} />
+
+            {isAdmin ? (
+              aiProvidersError ? (
+                <div className="alert alert--error" role="alert">
+                  {aiProvidersError}
+                </div>
+              ) : (
+                <AIProvidersPanel providers={aiProviders} />
+              )
+            ) : null}
           </>
         )}
       </main>

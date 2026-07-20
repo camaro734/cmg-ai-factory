@@ -2,6 +2,8 @@ import "server-only";
 
 import type {
   AgentRun,
+  AIProvider,
+  AIProviderListResponse,
   CreateExecutionRequest,
   Delivery,
   Execution,
@@ -11,6 +13,7 @@ import type {
   PlanRequest,
   ProjectListResponse,
   RunAgentRequest,
+  UpdateAIProviderSettingsRequest,
 } from "@/types/api";
 
 const BASE_URL = process.env.API_URL ?? "http://127.0.0.1:8000";
@@ -89,6 +92,24 @@ async function post<T>(path: string, payload: unknown): Promise<T> {
   return (await response.json()) as T;
 }
 
+async function put<T>(path: string, payload: unknown): Promise<T> {
+  const response = await fetch(`${BASE_URL}${path}`, {
+    method: "PUT",
+    headers: {
+      ...headers(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw await errorFrom(response);
+  }
+
+  return (await response.json()) as T;
+}
+
 export const api = {
   health: () => get<HealthResponse>("/health"),
   me: () => get<Me>("/api/v1/me"),
@@ -119,4 +140,17 @@ export const api = {
   // GitHub nunca llega al navegador.
   deliverExecution: (executionId: string) =>
     post<Delivery>(`/api/v1/executions/${encodeURIComponent(executionId)}/delivery`, {}),
+  // Proveedores de IA (administración). Ningún método de aquí abajo acepta ni
+  // devuelve una credencial: eso queda fuera de esta fase (ver `AIProvider`).
+  listAIProviders: () => get<AIProviderListResponse>("/api/v1/admin/ai-providers"),
+  updateAIProviderSettings: (providerId: string, payload: UpdateAIProviderSettingsRequest) =>
+    put<AIProvider>(
+      `/api/v1/admin/ai-providers/${encodeURIComponent(providerId)}`,
+      payload,
+    ),
+  testAIProviderConnection: (providerId: string) =>
+    post<AIProvider>(
+      `/api/v1/admin/ai-providers/${encodeURIComponent(providerId)}/test`,
+      {},
+    ),
 };

@@ -328,6 +328,34 @@ p {
   cursor: not-allowed;
 }
 
+.button--secondary {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+}
+
+.button--secondary:hover:not(:disabled) {
+  background: var(--color-bg);
+}
+
+.form-field input[type="text"],
+.form-field input[type="number"] {
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.75rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.form-field input[type="text"]:focus,
+.form-field input[type="number"]:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 20%, transparent);
+}
+
 /* Alerts */
 
 .alert {
@@ -480,6 +508,93 @@ p {
   overflow: auto;
 }
 
+/* Proveedores de IA (administración) */
+
+.ai-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  gap: 1rem;
+}
+
+.ai-provider-card {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 1.1rem 1.2rem 1.25rem;
+  background: var(--color-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.ai-provider-card__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.ai-provider-card__header h3 {
+  font-size: 1rem;
+}
+
+.ai-provider-card__status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.ai-provider-card__status dt {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--color-text-muted);
+  margin-bottom: 0.25rem;
+}
+
+.ai-provider-card__status dd {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.ai-provider-card__hint {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+.ai-provider-card__form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.ai-provider-card__checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin-bottom: 0.9rem;
+}
+
+.ai-provider-card__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 1rem;
+}
+
+.ai-provider-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 0.4rem;
+}
+
 @media (max-width: 40rem) {
   .app-header__inner {
     padding: 1.25rem 1.25rem;
@@ -504,6 +619,14 @@ p {
   }
 
   .form-actions .button {
+    width: 100%;
+  }
+
+  .ai-provider-card__actions {
+    flex-direction: column-reverse;
+  }
+
+  .ai-provider-card__actions .button {
     width: 100%;
   }
 }
