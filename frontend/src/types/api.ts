@@ -159,3 +159,52 @@ export interface Delivery {
   pull_request: PullRequestInfo | null;
   warnings: string[];
 }
+
+// --- Proveedores de IA (administración) -------------------------------
+//
+// Igual que en el backend: ningún campo de estos tipos lleva la credencial.
+// `has_credential` y `credential_updated_at` son lo único que la interfaz
+// puede saber sobre ella.
+
+export interface ProviderConnectionTestResult {
+  tested_at: string;
+  tested_by: string;
+  success: boolean;
+  detail: string;
+}
+
+export interface AIProvider {
+  provider_id: string;
+  enabled: boolean;
+  display_name: string;
+  base_url: string | null;
+  default_model: string | null;
+  default_voice_id: string | null;
+  default_voice_model: string | null;
+  timeout_seconds: number;
+  max_retries: number;
+  has_credential: boolean;
+  credential_updated_at: string | null;
+  is_configured: boolean;
+  requires_base_url: boolean;
+  supports_voice_settings: boolean;
+  last_test: ProviderConnectionTestResult | null;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface AIProviderListResponse {
+  providers: AIProvider[];
+}
+
+/** Cuerpo de `PUT /api/v1/admin/ai-providers/{id}`. Nunca lleva credencial. */
+export interface UpdateAIProviderSettingsRequest {
+  enabled: boolean;
+  display_name: string;
+  base_url: string | null;
+  default_model: string | null;
+  default_voice_id: string | null;
+  default_voice_model: string | null;
+  timeout_seconds: number;
+  max_retries: number;
+}
