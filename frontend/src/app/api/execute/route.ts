@@ -8,7 +8,13 @@ import type { ExecuteResult } from "@/types/api";
  *
  * Todo ocurre en el servidor: el navegador nunca ve la API key ni habla con el
  * backend directamente. Se encadena crear ejecución → preparar workspace →
- * lanzar Claude, y solo si el plan es realmente de riesgo bajo.
+ * lanzar Claude en segundo plano, y solo si el plan es realmente de riesgo
+ * bajo.
+ *
+ * El agente se lanza por la ruta asíncrona (`.../agents/claude/start`): esta
+ * petición responde en cuanto el registro nace en `running`, sin esperar a que
+ * el agente termine. El seguimiento del desenlace lo hace la interfaz
+ * sondeando `GET /api/execute/status`.
  *
  * La barrera de seguridad de verdad la pone el backend (recalcula el plan,
  * compara la huella y deja los planes que exigen aprobación humana en
@@ -92,7 +98,7 @@ export async function POST(request: Request) {
 
     const prepared = await api.prepareExecution(approvedExecution.execution_id);
 
-    const agentRun = await api.runClaudeAgent(prepared.execution_id, {
+    const agentRun = await api.startClaudeAgent(prepared.execution_id, {
       // Identificador único de este intento: evita relanzar por reintentos.
       agent_run_request_id: crypto.randomUUID(),
       description,
@@ -101,7 +107,7 @@ export async function POST(request: Request) {
     });
 
     const result: ExecuteResult = { execution: prepared, agent_run: agentRun };
-    return NextResponse.json(result);
+    return NextResponse.json(result, { status: 202 });
   } catch (caught) {
     if (caught instanceof ApiError) {
       // El backend redacta sus mensajes de error: es seguro reenviarlos.
