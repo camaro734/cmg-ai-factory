@@ -37,6 +37,7 @@ from app.domain.entities.project_command import ProjectCommandSet
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.repository_status import RepositoryStatus
+from app.domain.entities.run_status import RunStatus
 from app.domain.entities.workspace import Workspace
 from app.domain.ports.git_provider import PullRequest
 from app.domain.services import execution_rules
@@ -622,6 +623,61 @@ class AgentRunResponse(BaseModel):
 
 class AgentRunListResponse(BaseModel):
     agent_runs: list[AgentRunResponse]
+
+
+# --- Estado agregado de una ejecución en segundo plano ----------------------
+#
+# Combina ExecutionRecord + AgentRunRecord + Delivery en una única fase, para
+# que la interfaz no tenga que repetir esa lógica. Mismas garantías que el
+# resto: sin rutas, sin secretos, sin el diff.
+
+
+class RunStatusResponse(BaseModel):
+    execution_id: str
+    phase: str
+    agent_run_id: str | None
+    agent_run_status: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    duration_ms: int | None
+    exit_code: int | None
+    changes: WorkspaceChangesResponse | None
+    pull_request: PullRequestResponse | None
+    error: str | None
+    warnings: list[str]
+
+    @classmethod
+    def from_entity(cls, status: RunStatus) -> RunStatusResponse:
+        return cls(
+            execution_id=status.execution_id,
+            phase=status.phase.value,
+            agent_run_id=status.agent_run_id,
+            agent_run_status=status.agent_run_status,
+            started_at=status.started_at,
+            finished_at=status.finished_at,
+            duration_ms=status.duration_ms,
+            exit_code=status.exit_code,
+            changes=(
+                None
+                if status.changes is None
+                else WorkspaceChangesResponse(
+                    files_modified=status.changes.files_modified,
+                    files_created=status.changes.files_created,
+                    files_deleted=status.changes.files_deleted,
+                    lines_added=status.changes.lines_added,
+                    lines_removed=status.changes.lines_removed,
+                    paths=list(status.changes.paths),
+                    paths_truncated=status.changes.paths_truncated,
+                )
+            ),
+            pull_request=(
+                None
+                if status.pull_request is None
+                else PullRequestResponse.from_entity(status.pull_request)
+            ),
+            error=status.error,
+            warnings=list(status.warnings),
+        )
 
 
 # --- Entrega / Pull Request ------------------------------------------------

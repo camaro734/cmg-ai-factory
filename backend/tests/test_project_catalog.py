@@ -143,6 +143,11 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Registro de ejecuciones de agente: lee y escribe su estado en JSON "
         "(ADR 0010). No lee el catálogo ni ningún otro registro, y no importa yaml."
     ),
+    "app/infrastructure/state/json_delivery_registry.py": (
+        "Registro de entregas: lee y escribe su estado en JSON para permitir "
+        "seguimiento, recuperación y reintento sin volver a ejecutar el agente. "
+        "No lee el catálogo ni ningún otro registro, y no importa yaml."
+    ),
     "app/infrastructure/process/claude_code_executor.py": (
         "Ejecutor de Claude Code (ADR 0010): abre ficheros temporales para "
         "acotar stdout y stderr sin cargarlos en memoria. NO lee ningún fichero "

@@ -156,6 +156,24 @@ class Settings(BaseSettings):
     # la versión instalada de Claude Code (ver ADR 0010).
     agent_max_budget_usd: float = 5.0
 
+    # --- Ejecuciones en segundo plano (fase 1) ------------------------------
+
+    # Interruptor del lanzamiento en segundo plano del agente. Por defecto
+    # **desactivado**: sin él, `POST .../agents/claude/start` responde 409 y el
+    # único camino sigue siendo el síncrono de siempre (ADR 0010). Activarlo no
+    # exige ninguna credencial nueva: solo pone en marcha el `ThreadBackgroundRunner`.
+    background_execution_enabled: bool = False
+
+    # Cuántos trabajos en segundo plano pueden correr a la vez en el proceso.
+    # El bloqueo global del agente ya impide más de uno a la vez en toda la
+    # fábrica; esto solo evita agotar hilos si además hay una entrega en curso.
+    background_max_workers: int = 4
+
+    # Registro de entregas (fase 1 de ejecuciones en segundo plano). Mismo
+    # criterio que los demás: lo crea el adaptador, con permisos 0700, la
+    # primera vez que se guarda algo.
+    delivery_state_path: Path = Path("/opt/cmg-ai-factory/state/deliveries")
+
     # --- Entrega / Pull Request (ADR 0011) ---------------------------------
 
     # Interruptor de la fase de entrega (commit, push, Pull Request). Por defecto
@@ -468,6 +486,13 @@ class Settings(BaseSettings):
     def _agent_budget_is_sane(cls, value: float) -> float:
         if value <= 0:
             raise ValueError("AFA_AGENT_MAX_BUDGET_USD debe ser positivo.")
+        return value
+
+    @field_validator("background_max_workers")
+    @classmethod
+    def _background_workers_is_sane(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("AFA_BACKGROUND_MAX_WORKERS debe ser positivo.")
         return value
 
 

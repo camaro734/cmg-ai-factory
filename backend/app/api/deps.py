@@ -7,9 +7,11 @@ adaptadores.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import Depends, Request
+from fastapi import Depends, FastAPI, Request
 
 from app.application.use_cases.agent_run_commands import RunClaudeAgent
 from app.application.use_cases.agent_run_queries import GetAgentRun, ListAgentRuns
@@ -39,19 +41,24 @@ from app.application.use_cases.project_queries import (
     GetRepositoryStatus,
     ListProjects,
 )
+from app.application.use_cases.run_status_queries import GetExecutionRunStatus
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
 from app.core.config import Settings
 from app.core.exceptions import ConflictError
+from app.core.logging import get_logger
 from app.domain.ports.agent_executor import AgentExecutor
 from app.domain.ports.agent_run_registry import AgentRunRegistry
 from app.domain.ports.ai_provider_audit_log import AIProviderAuditLog
 from app.domain.ports.ai_provider_connection_tester import ProviderConnectionTester
 from app.domain.ports.ai_provider_registry import AIProviderRegistry
+from app.domain.ports.background_runner import BackgroundRunner
 from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock
 from app.domain.ports.command_run_registry import CommandRunRegistry
 from app.domain.ports.credential_vault import CredentialVault
+from app.domain.ports.delivery_progress import DeliveryProgress
+from app.domain.ports.delivery_registry import DeliveryRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher
@@ -64,6 +71,8 @@ from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
 
+logger = get_logger(__name__)
+
 AGENT_NOT_CONFIGURED = (
     "El adaptador de Claude Code no está configurado en esta instancia. "
     "Contacta con un administrador."
@@ -71,6 +80,11 @@ AGENT_NOT_CONFIGURED = (
 
 DELIVERY_NOT_CONFIGURED = (
     "La entrega (commit, push y Pull Request) no está activada en esta instancia. "
+    "Contacta con un administrador."
+)
+
+BACKGROUND_NOT_CONFIGURED = (
+    "El lanzamiento en segundo plano no está activado en esta instancia. "
     "Contacta con un administrador."
 )
 
@@ -309,6 +323,124 @@ def get_agent_run(
     return GetAgentRun(registry)
 
 
+# --- Ejecuciones en segundo plano (fase 1) ----------------------------------
+
+
+def get_background_runner(request: Request) -> BackgroundRunner:
+    return request.app.state.background_runner  # type: ignore[no-any-return]
+
+
+def get_delivery_registry(request: Request) -> DeliveryRegistry:
+    return request.app.state.delivery_registry  # type: ignore[no-any-return]
+
+
+def get_delivery_progress(request: Request) -> DeliveryProgress:
+    return request.app.state.delivery_progress  # type: ignore[no-any-return]
+
+
+def _build_auto_delivery(app: FastAPI) -> Callable[[str, str], None]:
+    """Construye la entrega automática que se dispara al terminar el agente.
+
+    Captura `app`, no la petición que lanzó el agente: para cuando esto se
+    invoca, esa petición ya respondió hace rato. `app.state` sigue siendo
+    válido porque vive con la aplicación, no con la petición.
+
+    Si la entrega no está activada, no hace nada: el agente sigue quedando
+    `succeeded` con sus cambios en el workspace, exactamente igual que si la
+    entrega automática no existiera. Un fallo de la entrega en sí (verificación,
+    commit, push o Pull Request) se registra en `DeliveryRegistry` — no aquí —
+    y se puede reintentar a mano con `POST /executions/{id}/delivery`.
+    """
+
+    def deliver(execution_id: str, requested_by: str) -> None:
+        settings: Settings = app.state.settings
+        if not settings.delivery_enabled:
+            return
+
+        publish = PublishExecution(
+            app.state.project_catalog,
+            app.state.execution_registry,
+            app.state.workspace_registry,
+            app.state.workspace_git,
+            app.state.agent_run_registry,
+            app.state.git_publisher,
+            app.state.git_provider,
+            app.state.command_lock,
+            app.state.command_executor,
+            diff_reader=app.state.pr_diff_reader,
+            reviewer=GeneratePullRequestReview(
+                app.state.llm_provider,
+                app.state.pr_review_registry,
+                model=settings.openai_review_model,
+            ),
+            deliveries=app.state.delivery_registry,
+            progress=app.state.delivery_progress,
+        )
+        try:
+            asyncio.run(publish.execute(execution_id, requested_by=requested_by))
+        except Exception:
+            # ConflictError (nada que entregar, gating de aprobación...) o
+            # cualquier otro fallo: no hay nadie escuchando esta llamada, así
+            # que el rastro es el log. El estado de la ejecución y del agente
+            # ya quedaron guardados; la entrega se puede reintentar a mano.
+            logger.exception("entrega_automatica_no_se_pudo_iniciar", execution_id=execution_id)
+
+    return deliver
+
+
+def get_run_claude_agent_in_background(
+    request: Request,
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    workspaces: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    runs: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
+    executor: Annotated[AgentExecutor, Depends(get_agent_executor)],
+    lock: Annotated[CommandLock, Depends(get_command_lock)],
+    planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
+    changes: Annotated[WorkspaceChangeInspector, Depends(get_workspace_change_inspector)],
+    background: Annotated[BackgroundRunner, Depends(get_background_runner)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RunClaudeAgent:
+    """Construye el caso de uso configurado para `start()`.
+
+    Rechaza igual que `get_run_claude_agent` si no hay binario de Claude, y
+    además si el lanzamiento en segundo plano no está activado
+    (`AFA_BACKGROUND_EXECUTION_ENABLED`): son dos interruptores independientes,
+    y los dos deben estar en marcha para poder lanzar algo por esta vía.
+    """
+    if settings.claude_binary_path is None:
+        raise ConflictError(AGENT_NOT_CONFIGURED)
+    if not settings.background_execution_enabled:
+        raise ConflictError(BACKGROUND_NOT_CONFIGURED)
+
+    return RunClaudeAgent(
+        catalog,
+        executions,
+        workspaces,
+        git,
+        runs,
+        executor,
+        lock,
+        planner,
+        changes,
+        binary_path=str(settings.claude_binary_path),
+        timeout_seconds=settings.agent_timeout_seconds,
+        max_budget_usd=settings.agent_max_budget_usd,
+        background=background,
+        on_success=_build_auto_delivery(request.app),
+    )
+
+
+def get_execution_run_status(
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    agent_runs: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
+    deliveries: Annotated[DeliveryRegistry, Depends(get_delivery_registry)],
+    progress: Annotated[DeliveryProgress, Depends(get_delivery_progress)],
+) -> GetExecutionRunStatus:
+    return GetExecutionRunStatus(executions, agent_runs, deliveries, progress)
+
+
 # --- Entrega / Pull Request -------------------------------------------------
 
 
@@ -367,6 +499,8 @@ def get_publish_execution(
     executor: Annotated[CommandExecutor, Depends(get_command_executor)],
     diff_reader: Annotated[PullRequestDiffReader, Depends(get_pr_diff_reader)],
     reviewer: Annotated[GeneratePullRequestReview, Depends(get_generate_pull_request_review)],
+    deliveries: Annotated[DeliveryRegistry, Depends(get_delivery_registry)],
+    progress: Annotated[DeliveryProgress, Depends(get_delivery_progress)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> PublishExecution:
     """Construye el caso de uso, o rechaza si la entrega no está activada.
@@ -399,6 +533,8 @@ def get_publish_execution(
         # (ver `PublishExecution._maybe_generate_review`).
         diff_reader=diff_reader,
         reviewer=reviewer,
+        deliveries=deliveries,
+        progress=progress,
     )
 
 

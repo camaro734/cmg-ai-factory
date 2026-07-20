@@ -48,6 +48,8 @@ from app.domain.exceptions import DomainValidationError
 from app.domain.ports.agent_run_registry import AgentRunRegistry
 from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
+from app.domain.ports.delivery_progress import DeliveryProgress
+from app.domain.ports.delivery_registry import DeliveryRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider, PullRequest
 from app.domain.ports.git_publisher import GitPublisher, GitPublishError, is_publishable_branch
@@ -114,6 +116,8 @@ class PublishExecution:
         *,
         diff_reader: PullRequestDiffReader | None = None,
         reviewer: GeneratePullRequestReview | None = None,
+        deliveries: DeliveryRegistry | None = None,
+        progress: DeliveryProgress | None = None,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -130,6 +134,12 @@ class PublishExecution:
         # — sin ninguna revisión, y sin ningún aviso por su ausencia.
         self._diff_reader = diff_reader
         self._reviewer = reviewer
+        # Registro de la entrega y progreso en curso: igual de opcionales, y por
+        # el mismo motivo — sin ellos la entrega funciona exactamente igual que
+        # antes de la fase 1 de ejecuciones en segundo plano, solo que nadie
+        # puede consultar su desenlace ni su avance fuera de esta respuesta.
+        self._deliveries = deliveries
+        self._progress = progress
 
     async def execute(self, execution_id: str, *, requested_by: str) -> Delivery:
         # 1. La ejecución debe existir y estar preparada (tiene workspace).
@@ -175,19 +185,30 @@ class PublishExecution:
         #    Command Runner y el agente, para no pisar el workspace.
         try:
             with self._lock.hold(ejecucion.execution_id.value):
-                return await self._deliver(
-                    ejecucion=ejecucion,
-                    proyecto=proyecto,
-                    workspace=workspace,
-                    entrada=entrada,
-                    run=run,
-                    rama=rama,
-                    base=base,
-                    mensaje=mensaje,
-                    requested_by=requested_by,
-                )
+                try:
+                    entrega = await self._deliver(
+                        ejecucion=ejecucion,
+                        proyecto=proyecto,
+                        workspace=workspace,
+                        entrada=entrada,
+                        run=run,
+                        rama=rama,
+                        base=base,
+                        mensaje=mensaje,
+                        requested_by=requested_by,
+                    )
+                finally:
+                    # El progreso EN CURSO deja de existir en cuanto la entrega
+                    # termina, con éxito o sin él: lo que queda para consultarla
+                    # después es el registro, no este estado efímero.
+                    if self._progress is not None:
+                        self._progress.clear(ejecucion.execution_id.value)
         except LockNotAvailableError as exc:
             raise ConflictError(LOCKED_MESSAGE) from exc
+
+        if self._deliveries is not None:
+            self._deliveries.save(entrega)
+        return entrega
 
     # --- Interno ------------------------------------------------------------
 
@@ -263,18 +284,21 @@ class PublishExecution:
             requested_by=requested_by,
         )
 
+        self._announce(ejecucion, DeliveryPhaseName.VERIFY)
         verify, command_results = self._run_verifications(proyecto, workspace, ejecucion, entrada)
         if not verify.succeeded:
             return self._result(
                 ejecucion, rama, base, mensaje, inicio, [verify], None, command_results
             )
 
+        self._announce(ejecucion, DeliveryPhaseName.COMMIT)
         commit = self._run_commit(workspace, rama, mensaje)
         if not commit.succeeded:
             return self._result(
                 ejecucion, rama, base, mensaje, inicio, [verify, commit], None, command_results
             )
 
+        self._announce(ejecucion, DeliveryPhaseName.PUSH)
         push = self._run_push(proyecto, rama)
         if not push.succeeded:
             return self._result(
@@ -288,6 +312,7 @@ class PublishExecution:
                 command_results,
             )
 
+        self._announce(ejecucion, DeliveryPhaseName.PULL_REQUEST)
         pr_result, pull_request = await self._run_pull_request(ejecucion, proyecto, run, rama, base)
 
         avisos: tuple[str, ...] = ()
@@ -312,6 +337,11 @@ class PublishExecution:
             command_results,
             avisos,
         )
+
+    def _announce(self, ejecucion: ExecutionRecord, phase: DeliveryPhaseName) -> None:
+        """Avisa que la entrega ha empezado `phase`, si hay alguien escuchando."""
+        if self._progress is not None:
+            self._progress.set_phase(ejecucion.execution_id.value, phase)
 
     def _run_verifications(
         self,
