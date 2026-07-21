@@ -38,7 +38,16 @@ projects:
         argv: [uv, run, pytest, -q]
       lint:
         workdir: backend
-        argv: [uv, run, ruff, check, .]
+        # ruff se invoca como herramienta del PATH de la fábrica (instalada con
+        # `uv tool install ruff==<versión>`), NO con `uv run`. Motivo: el
+        # preflight del pipeline (ADR 0014) corre `lint` como PRIMER comando
+        # sobre un worktree recién creado, antes del developer y SIN red
+        # (UV_OFFLINE/UV_NO_SYNC). En ese punto el .venv del worktree aún no está
+        # sincronizado, así que `uv run ruff` fabrica un venv vacío y no encuentra
+        # ruff ("la cadena de herramientas no responde"). Como binario del PATH,
+        # ruff no depende del venv. MANTENER la versión instalada alineada con la
+        # de backend/uv.lock (hoy 0.15.22).
+        argv: [ruff, check, .]
       typecheck:
         workdir: backend
         argv: [uv, run, mypy, app, scripts]
