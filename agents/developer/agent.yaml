@@ -1,0 +1,35 @@
+# Definición declarativa del agente developer.
+#
+# ATENCIÓN: este agente NO es un agente de rol sobre LLM. Su ejecución real es el
+# Claude Code Adapter (app/infrastructure/process/claude_code_executor.py, ADR
+# 0010), no un LLMProvider. Por eso:
+#
+#   - execution: claude_code_adapter
+#   - NO tiene agents/developer/prompt.md: su prompt lo COMPONE el servidor con
+#     datos ya verificados (app/domain/services/agent_prompt.py), con las vallas
+#     de seguridad y la descripción delimitada. Un prompt.md suelto rompería esa
+#     garantía, así que a propósito no existe.
+#
+# provider/model son informativos: declaran qué modelo usa Claude Code, no un
+# proveedor que este catálogo vaya a resolver.
+
+name: developer
+role: developer
+description: >
+  Implementa el cambio solicitado dentro de un workspace Git aislado. Es el único
+  agente que escribe código, y lo hace a través del Claude Code Adapter.
+
+execution: claude_code_adapter
+provider: anthropic   # informativo: modelo que usa Claude Code
+model: claude-sonnet-5
+
+capabilities:
+  - write_code
+  - read_workspace
+
+restrictions:
+  - no_commit
+  - no_push
+  - no_pull_requests
+  - no_production_access
+  - stay_in_workspace

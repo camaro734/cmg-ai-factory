@@ -1,13 +1,18 @@
-# Definición declarativa del agente de seguridad. NO IMPLEMENTADO.
-# El motor de ejecución de agentes todavía no existe; ver docs/AGENTS_DESIGN.md.
+# Definición declarativa del agente de seguridad.
+# Ejecuta sobre LLM: lo construye el ProviderResolver y lo implementa
+# SecurityReviewerAgent (application/role_agents/security_agent.py). Ver ADR 0013.
 
 name: security
 role: security
 description: >
-  Ejecuta scripts/preflight.sh y revisa el diff en busca de secretos, accesos a
-  producción y comandos destructivos. Puede vetar una tarea. No escribe código.
+  Revisa el diff en busca de secretos expuestos, accesos a producción, comandos
+  destructivos y fugas por el canal de error. Puede vetar una tarea; un veto es
+  vinculante. No escribe código.
 
-provider: anthropic   # stub: sin integración real
+# El agente habla con un LLMProvider. Su prompt de sistema vive en
+# agents/security/prompt.md.
+execution: llm_provider
+provider: anthropic
 model: claude-opus-4-8
 
 capabilities:
