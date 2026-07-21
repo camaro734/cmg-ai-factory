@@ -159,7 +159,6 @@ DEVELOPER_TIMED_OUT = "El developer superó el plazo máximo y se interrumpió."
 DIFF_UNAVAILABLE = (
     "No se ha podido calcular el diff del workspace: seguridad no puede revisar a ciegas."
 )
-SECURITY_ERROR = "El veredicto de seguridad no es legible; el pipeline se detiene por prudencia."
 SECURITY_VETO = (
     "Seguridad ha vetado el cambio. El pipeline se detiene con los hallazgos registrados."
 )
@@ -596,14 +595,18 @@ class RunPipeline:
         )
         try:
             verdict = await self._security.run(contexto)
-        except RoleAgentError:
+        except RoleAgentError as exc:
+            # El motivo fino (JSON inválido, schema incorrecto...) viaja en el
+            # propio mensaje de `exc` — se persiste tal cual para que la fase
+            # sea diagnosticable desde la BD, en vez de una constante genérica.
+            detalle = str(exc)
             record = self._end_phase(
                 record,
                 PipelinePhaseName.SECURITY,
                 PipelinePhaseStatus.FAILED,
-                detail=SECURITY_ERROR,
+                detail=detalle,
             )
-            raise self._halt(record, PipelinePhaseName.SECURITY, SECURITY_ERROR) from None
+            raise self._halt(record, PipelinePhaseName.SECURITY, detalle) from exc
 
         outcome = _to_security_outcome(verdict)
         record = replace(record, security=outcome)

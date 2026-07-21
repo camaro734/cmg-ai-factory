@@ -154,7 +154,9 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
         invariante de `RequestRefinement`, y aquí cuentan como salida inválida.
         """
         try:
-            modelo = _RefinementModel.model_validate_json(content)
+            modelo = _RefinementModel.model_validate_json(
+                role_agent_rules.extract_json_object(content)
+            )
         except ValidationError:
             return None
 
@@ -188,7 +190,9 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
         una que viole las invariantes del dominio (p. ej. riesgo 'blocked').
         """
         try:
-            modelo = _BreakdownModel.model_validate_json(content)
+            modelo = _BreakdownModel.model_validate_json(
+                role_agent_rules.extract_json_object(content)
+            )
         except ValidationError:
             return None
 
