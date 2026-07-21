@@ -114,12 +114,17 @@ class EjecutorComandoFalso(CommandExecutor):
 class AgenteSeguridadFalso(RoleAgent[SecurityVerdict]):
     role = AgentRole.SECURITY
 
-    def __init__(self, verdict: SecurityVerdict | None = None) -> None:
+    def __init__(
+        self, verdict: SecurityVerdict | None = None, falla_con: str | None = None
+    ) -> None:
         self.llamado = False
         self._verdict = verdict or SecurityVerdict(decision=SecurityDecision.APPROVE)
+        self._falla_con = falla_con
 
     async def run(self, context: RoleAgentContext) -> SecurityVerdict:
         self.llamado = True
+        if self._falla_con is not None:
+            raise RoleAgentError(self._falla_con)
         return self._verdict
 
 
@@ -486,6 +491,38 @@ def test_un_veto_de_seguridad_detiene_el_pipeline(entorno: dict[str, object]) ->
     assert registro.phase(PipelinePhaseName.VERIFICATIONS).status is PipelinePhaseStatus.SKIPPED
     assert registro.phase(PipelinePhaseName.DELIVERY).status is PipelinePhaseStatus.SKIPPED
     assert publicador.commits == []
+
+
+def test_veredicto_de_seguridad_ilegible_persiste_el_motivo_fino(
+    entorno: dict[str, object],
+) -> None:
+    """El detail de la fase debe traer el motivo concreto, no una constante genérica.
+
+    Antes de este fix, `_phase_security` capturaba `RoleAgentError` sin
+    encuadernar la excepción y persistía siempre el mismo texto fijo: la fase
+    fallaba, pero la BD no decía por qué. Aquí se comprueba que el motivo fino
+    que trae la excepción (JSON inválido, schema incorrecto...) llega intacto
+    tanto al `detail` de la fase como al `failure_reason` de la ejecución.
+    """
+    fabricar = entorno["fabricar"]
+    motivo_fino = (
+        "El veredicto de seguridad no es legible: La respuesta del modelo no es JSON válido."
+    )
+    pipeline = fabricar(seguridad=AgenteSeguridadFalso(falla_con=motivo_fino))  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    fase = registro.phase(PipelinePhaseName.SECURITY)
+    assert fase.status is PipelinePhaseStatus.FAILED
+    assert fase.detail == motivo_fino
+    assert registro.failure_reason == motivo_fino
 
 
 # --- Fallo de verificación --------------------------------------------------
