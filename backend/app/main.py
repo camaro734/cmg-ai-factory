@@ -39,18 +39,14 @@ from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.process.thread_background_runner import ThreadBackgroundRunner
 from app.infrastructure.security.master_key import decode_master_key
+from app.infrastructure.state.backends import build_state_backends
 from app.infrastructure.state.disabled_credential_vault import DisabledCredentialVault
 from app.infrastructure.state.encrypted_file_credential_vault import EncryptedFileCredentialVault
 from app.infrastructure.state.file_command_lock import FileCommandLock
 from app.infrastructure.state.in_memory_delivery_progress import InMemoryDeliveryProgress
-from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
-from app.infrastructure.state.json_ai_provider_audit_log import JsonAIProviderAuditLog
-from app.infrastructure.state.json_ai_provider_registry import JsonAIProviderRegistry
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_delivery_registry import JsonDeliveryRegistry
-from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_pr_review_registry import JsonPullRequestReviewRegistry
-from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 
 logger = get_logger(__name__)
 
@@ -70,8 +66,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config_path=str(settings.projects_config_path),
         # Solo el número de identidades configuradas: nada de las claves.
         principals=len(settings.api_keys),
+        persistence="postgres" if app.state.db_engine is not None else "json",
     )
     yield
+    # Cierra el pool de conexiones si se usó base de datos (ADR 0012). Con los
+    # adaptadores JSON, `db_engine` es None y no hay nada que cerrar.
+    engine = app.state.db_engine
+    if engine is not None:
+        engine.dispose()
     logger.info("aplicacion_detenida")
 
 
@@ -96,9 +98,20 @@ def create_app() -> FastAPI:
     app.state.repository_inspector = LocalRepositoryInspector()
     app.state.authenticator = ApiKeyAuthenticator(settings.api_keys)
     app.state.workspace_git = LocalWorkspaceGit()
-    # Construir el registro no toca el disco: el directorio se crea al primer uso.
-    app.state.workspace_registry = JsonWorkspaceRegistry(settings.workspace_state_path)
-    app.state.execution_registry = JsonExecutionRegistry(settings.execution_state_path)
+
+    # Selección del backend de persistencia (ADR 0012). Sin `AFA_DATABASE_URL`,
+    # los cinco registros que pueden vivir en base de datos usan los adaptadores
+    # JSON de siempre (ADR 0003); declarada, pasan a PostgreSQL. Construirlos no
+    # toca disco ni red: los JSON crean su directorio al primer guardado y el
+    # motor de SQLAlchemy abre conexión al primer uso.
+    state_backends = build_state_backends(settings)
+    app.state.db_engine = state_backends.engine
+    app.state.workspace_registry = state_backends.workspace_registry
+    app.state.execution_registry = state_backends.execution_registry
+    app.state.agent_run_registry = state_backends.agent_run_registry
+    app.state.ai_provider_registry = state_backends.ai_provider_registry
+    app.state.ai_provider_audit_log = state_backends.ai_provider_audit_log
+
     app.state.command_run_registry = JsonCommandRunRegistry(settings.command_run_state_path)
     app.state.command_lock = FileCommandLock(settings.command_lock_path)
     # El entorno del ejecutor sale de la configuración validada, nunca del
@@ -112,7 +125,9 @@ def create_app() -> FastAPI:
     # comprueba nada. Lo que decide si el adaptador está operativo es
     # `claude_binary_path`: sin él, la dependencia responde 409 y no se llega a
     # lanzar nada. Ninguna credencial pasa por aquí.
-    app.state.agent_run_registry = JsonAgentRunRegistry(settings.agent_run_state_path)
+    # `agent_run_registry` ya se seleccionó arriba (JSON o Postgres) según
+    # `AFA_DATABASE_URL`; aquí solo se monta el inspector de cambios, que es de
+    # solo lectura sobre el workspace y no depende del backend de persistencia.
     app.state.workspace_change_inspector = LocalWorkspaceChangeInspector()
     app.state.agent_executor = ClaudeCodeExecutor(
         path=settings.agent_runner_path,
@@ -171,8 +186,10 @@ def create_app() -> FastAPI:
     # el cofre de credenciales solo se activa con AFA_CREDENTIALS_MASTER_KEY
     # declarada. Sin ella se monta el STUB: se puede consultar el estado (todos
     # sin credencial) pero guardar/rotar/probar responde 409.
-    app.state.ai_provider_registry = JsonAIProviderRegistry(settings.ai_provider_state_path)
-    app.state.ai_provider_audit_log = JsonAIProviderAuditLog(settings.ai_provider_audit_log_path)
+    # `ai_provider_registry` y `ai_provider_audit_log` ya se seleccionaron arriba
+    # (JSON o Postgres) según `AFA_DATABASE_URL`. El probador de conexión y el
+    # cofre de credenciales son independientes del backend de persistencia: el
+    # cofre siempre cifra en ficheros, nunca en base de datos (ver ADR 0012).
     app.state.ai_provider_connection_tester = HttpConnectionTester()
     if settings.credentials_master_key is not None:
         app.state.credential_vault = EncryptedFileCredentialVault(
