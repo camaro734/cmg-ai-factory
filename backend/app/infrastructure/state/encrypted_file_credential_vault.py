@@ -9,10 +9,11 @@ de tocar disco, con la clave maestra de `Settings.credentials_master_key`
 (nunca la clave maestra del entorno de este proceso; la aporta quien
 construye este adaptador en `app/main.py`).
 
-Lo único que se guarda sin cifrar es la fecha de actualización: es un
-metadato no sensible que la interfaz necesita para mostrar "actualizada por
-última vez el...", y guardarla en claro evita descifrar solo para leer una
-fecha.
+Lo único que se guarda sin cifrar son dos metadatos no sensibles: la fecha de
+actualización (para mostrar "actualizada por última vez el...") y una PISTA con
+los últimos caracteres de la credencial (para que un administrador distinga qué
+clave hay guardada sin poder reconstruirla). Guardarlos en claro evita descifrar
+solo para leer una fecha o una pista; el valor completo sigue viviendo cifrado.
 """
 
 from __future__ import annotations
@@ -36,7 +37,13 @@ from app.infrastructure.security import symmetric_crypto
 logger = get_logger(__name__)
 
 MANAGED_BY = "cmg-ai-factory"
-RECORD_VERSION = 1
+# Versión 2: añade la pista en claro (`credential_hint`). Los registros v1 se
+# leen igual — la pista sale `None`— porque `metadata` la lee con `.get`.
+RECORD_VERSION = 2
+
+# Cuántos caracteres finales de la credencial se guardan como pista. Cuatro es
+# suficiente para reconocer una clave y demasiado poco para reconstruirla.
+HINT_LENGTH = 4
 
 DIRECTORY_MODE = 0o700
 FILE_MODE = 0o600
@@ -67,6 +74,10 @@ class EncryptedFileCredentialVault(CredentialVault):
                 "version": RECORD_VERSION,
                 "provider_id": provider_id.value,
                 "updated_at": now.isoformat(),
+                # Pista NO sensible: los últimos caracteres de la credencial. La
+                # credencial ya viene sin espacios de borde (la valida el schema),
+                # pero se recorta aquí también por si esta capa se usa directa.
+                "credential_hint": secret.strip()[-HINT_LENGTH:],
                 "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
             },
             indent=2,
@@ -112,11 +123,13 @@ class EncryptedFileCredentialVault(CredentialVault):
     def metadata(self, provider_id: AIProviderId) -> CredentialMetadata:
         registro = self._load(provider_id)
         if registro is None:
-            return CredentialMetadata(has_credential=False, updated_at=None)
+            return CredentialMetadata(has_credential=False, updated_at=None, hint=None)
 
+        hint = registro.get("credential_hint")
         return CredentialMetadata(
             has_credential=True,
             updated_at=datetime.fromisoformat(str(registro["updated_at"])),
+            hint=str(hint) if isinstance(hint, str) else None,
         )
 
     def delete(self, provider_id: AIProviderId) -> None:
