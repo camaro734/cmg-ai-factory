@@ -272,6 +272,14 @@ class Settings(BaseSettings):
     # código.
     openai_review_model: str = "gpt-4o-mini"
 
+    # Clave de la API de Anthropic (Claude). SecretStr: no aparece en logs, en
+    # el repr de Settings ni al serializar. Solo se lee al construir el
+    # `AnthropicProvider` real desde el `ProviderResolver` (`app/main.py`), y de
+    # ahí solo pasa al cliente del SDK. Sin declarar (`None`), el resolver monta
+    # el stub de Anthropic: pedir ese proveedor arranca igual, pero completar con
+    # él falla ruidosamente en lugar de fingir una respuesta.
+    anthropic_api_key: SecretStr | None = None
+
     # Registro de revisiones de Pull Request. Mismo criterio que los demás
     # registros: lo crea el adaptador, con permisos 0700, la primera vez que
     # se guarda algo.
