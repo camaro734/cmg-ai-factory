@@ -44,16 +44,44 @@ class ExecutionStatus(StrEnum):
     READY = "ready"
     PREPARING_WORKSPACE = "preparing_workspace"
     PREPARED = "prepared"
+    # Estados del ciclo de vida completo (ADR 0014). El pipeline arranca sobre una
+    # ejecución `prepared` y la lleva por estas fases; `prepared` deja de ser
+    # terminal como consecuencia, pero solo hacia `running_pipeline` (y sigue
+    # pudiendo cancelarse, ver `execution_rules.ALLOWED_TRANSITIONS`).
+    RUNNING_PIPELINE = "running_pipeline"
+    # Un veto de seguridad detiene el pipeline: es terminal para la máquina y los
+    # hallazgos quedan persistidos en el registro del pipeline (ADR 0014).
+    SECURITY_VETOED = "security_vetoed"
+    # Fin feliz del pipeline: el Pull Request está abierto (o la entrega está
+    # desactivada) y **solo una persona** puede sacar la ejecución de aquí,
+    # fusionando el Pull Request. Terminal para la máquina.
+    AWAITING_APPROVAL = "awaiting_approval"
     CANCELLED = "cancelled"
     FAILED = "failed"
 
 
-#: Estados de los que ya no se sale. `prepared` es terminal en v1 porque lo
-#: siguiente sería ejecutar, y ejecutar está fuera de alcance (ADR 0008).
+#: Estados de los que ya no se sale **por la máquina**. `prepared` ya no está
+#: aquí: el pipeline puede arrancar desde él (ADR 0014). `awaiting_approval` sí:
+#: sacar de ahí una ejecución es fusionar el Pull Request, y eso solo lo hace una
+#: persona, fuera de la máquina de estados.
 TERMINAL_STATUSES: frozenset[ExecutionStatus] = frozenset(
     {
+        ExecutionStatus.SECURITY_VETOED,
+        ExecutionStatus.AWAITING_APPROVAL,
         ExecutionStatus.CANCELLED,
         ExecutionStatus.FAILED,
+    }
+)
+
+#: Estados en los que la ejecución ya tiene un workspace preparado por
+#: construcción: todos vienen de `prepared` o son él. La invariante de
+#: `ExecutionRecord` exige `workspace_id` en ellos.
+_WORKSPACE_BACKED_STATUSES: frozenset[ExecutionStatus] = frozenset(
+    {
+        ExecutionStatus.PREPARED,
+        ExecutionStatus.RUNNING_PIPELINE,
+        ExecutionStatus.SECURITY_VETOED,
+        ExecutionStatus.AWAITING_APPROVAL,
     }
 )
 
@@ -154,7 +182,7 @@ class ExecutionRecord:
                 "La aprobación necesita autor y fecha, o ninguno de los dos."
             )
 
-        if self.status is ExecutionStatus.PREPARED and self.workspace_id is None:
+        if self.status in _WORKSPACE_BACKED_STATUSES and self.workspace_id is None:
             raise DomainValidationError("Una ejecución preparada debe registrar su workspace.")
 
 

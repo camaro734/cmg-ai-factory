@@ -39,8 +39,26 @@ ALLOWED_TRANSITIONS: dict[ExecutionStatus, frozenset[ExecutionStatus]] = {
         {ExecutionStatus.PREPARED, ExecutionStatus.FAILED}
     ),
     # Cancelar una ejecución preparada NO elimina el workspace ni la rama: eso
-    # es una decisión de admin, con sus propias validaciones (ADR 0007).
-    ExecutionStatus.PREPARED: frozenset({ExecutionStatus.CANCELLED}),
+    # es una decisión de admin, con sus propias validaciones (ADR 0007). Y ahora
+    # también puede arrancar el pipeline del ciclo de vida completo (ADR 0014).
+    ExecutionStatus.PREPARED: frozenset(
+        {ExecutionStatus.CANCELLED, ExecutionStatus.RUNNING_PIPELINE}
+    ),
+    # El pipeline solo puede acabar de tres maneras (ADR 0014): entrega lista y a
+    # la espera de que una persona fusione el Pull Request (`awaiting_approval`),
+    # detenido por un veto de seguridad (`security_vetoed`), o fallado. No hay
+    # arista de vuelta: reintentar exige un `work_request_id` nuevo.
+    ExecutionStatus.RUNNING_PIPELINE: frozenset(
+        {
+            ExecutionStatus.AWAITING_APPROVAL,
+            ExecutionStatus.SECURITY_VETOED,
+            ExecutionStatus.FAILED,
+        }
+    ),
+    # Terminal para la máquina: solo una persona saca de aquí la ejecución, y lo
+    # hace fusionando el Pull Request, fuera de esta tabla.
+    ExecutionStatus.AWAITING_APPROVAL: frozenset(),
+    ExecutionStatus.SECURITY_VETOED: frozenset(),
     ExecutionStatus.CANCELLED: frozenset(),
     ExecutionStatus.FAILED: frozenset(),
 }
