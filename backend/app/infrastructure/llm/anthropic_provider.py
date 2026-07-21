@@ -117,9 +117,7 @@ def _split_messages(messages: list[Message]) -> tuple[str | None, list[MessagePa
     """
     system_parts = [m.content for m in messages if m.role == _SYSTEM_ROLE]
     conversation: list[MessageParam] = [
-        {"role": _as_role(m.role), "content": m.content}
-        for m in messages
-        if m.role != _SYSTEM_ROLE
+        {"role": _as_role(m.role), "content": m.content} for m in messages if m.role != _SYSTEM_ROLE
     ]
     system = "\n\n".join(system_parts) if system_parts else None
     return system, conversation
