@@ -88,6 +88,13 @@ def test_ningun_proyecto_real_declara_acceso_a_produccion() -> None:
 
 ADAPTADOR = "app/infrastructure/config_files/yaml_project_catalog.py"
 
+# El catálogo de agentes es el segundo —y único otro— lector de YAML autorizado:
+# es la fuente de verdad de agents/<rol>/agent.yaml, igual que el de proyectos lo
+# es de config/projects.yaml (ADR 0013). Nadie más importa yaml.
+ADAPTADOR_AGENTES = "app/infrastructure/config_files/yaml_agent_catalog.py"
+
+IMPORTADORES_YAML_AUTORIZADOS = sorted((ADAPTADOR, ADAPTADOR_AGENTES))
+
 # Lista explícita de adaptadores AUTORIZADOS a leer ficheros del disco, con el
 # motivo de cada uno. Cualquier otro módulo que empiece a hacer E/S rompe la
 # suite, aunque sea infraestructura y aunque parezca inocuo.
@@ -118,6 +125,10 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Registro de proveedores: lee y escribe configuración no secreta en JSON."
     ),
     ADAPTADOR: "Catálogo de proyectos: lee config/projects.yaml (ADR 0006).",
+    ADAPTADOR_AGENTES: (
+        "Catálogo de agentes: lee agents/<rol>/agent.yaml y agents/<rol>/prompt.md "
+        "(ADR 0013). Es la única puerta a la definición declarativa de los agentes."
+    ),
     "app/infrastructure/state/json_workspace_registry.py": (
         "Registro de workspaces: lee y escribe su estado en JSON (ADR 0007). "
         "No lee el catálogo, y por eso NO puede importar yaml."
@@ -162,17 +173,22 @@ def _modulos_de_la_aplicacion() -> list[Path]:
     return sorted((REPO_ROOT / "backend" / "app").rglob("*.py"))
 
 
-def test_solo_el_adaptador_importa_yaml() -> None:
-    """Ningún otro módulo debe leer YAML: el catálogo es la fuente de verdad."""
+def test_solo_los_adaptadores_de_catalogo_importan_yaml() -> None:
+    """Solo los dos catálogos leen YAML: cada uno es la fuente de verdad del suyo.
+
+    El de proyectos (config/projects.yaml) y el de agentes (agents/<rol>/agent.yaml).
+    Cualquier otro módulo que importe yaml rompe la suite: el acceso debe pasar
+    por su puerto (ProjectCatalog / YamlAgentCatalog).
+    """
     culpables = [
         modulo.relative_to(REPO_ROOT / "backend").as_posix()
         for modulo in _modulos_de_la_aplicacion()
         if "import yaml" in modulo.read_text(encoding="utf-8")
     ]
 
-    assert culpables == [ADAPTADOR], (
+    assert culpables == IMPORTADORES_YAML_AUTORIZADOS, (
         f"Estos módulos importan YAML directamente: {culpables}. "
-        "El acceso al catálogo debe pasar por el puerto ProjectCatalog."
+        "Solo los catálogos de proyectos y de agentes pueden leer YAML."
     )
 
 
