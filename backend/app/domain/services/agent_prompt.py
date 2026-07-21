@@ -142,3 +142,49 @@ def build_prompt(
             _CIERRE,
         )
     )
+
+
+#: Delimitadores del bloque de fallos de la ronda de corrección. Igual que la
+#: descripción, los fallos van encerrados como DATOS: nada de lo que contengan
+#: puede reescribir las reglas.
+FAILURES_FENCE = "<<<FALLOS>>>"
+FAILURES_FENCE_END = "<<<FIN_FALLOS>>>"
+
+_CORRECCION = """\
+Tu trabajo ANTERIOR sobre esta misma tarea, en este mismo workspace, dejó las
+verificaciones en rojo. NO empieces de cero: el grueso del cambio ya está hecho.
+Diagnostica por qué fallaron las comprobaciones de abajo y corrige LO MÍNIMO
+necesario para que pasen, sin rehacer lo que ya funciona ni cambiar el alcance de
+la tarea. Termina con un resumen breve de qué has ajustado y por qué."""
+
+
+def build_repair_prompt(
+    *,
+    project_key: ProjectKey,
+    branch: str,
+    steps: tuple[ExecutionStep, ...],
+    description: str,
+    failures: str,
+) -> str:
+    """Prompt de una ronda de corrección (ADR 0015): tarea original + fallos.
+
+    Reúne la tarea original —`description` debe venir ya de
+    `normalize_description`— con los fallos concretos de la ronda anterior
+    (`failures`, ya redactado por `output_safety`) y la instrucción de diagnosticar
+    y corregir sin rehacer el trabajo. Como `build_prompt`, no recibe ninguna
+    ruta: el agente ya se ejecuta *dentro* del workspace.
+    """
+    fases = "\n".join(f"  {paso.order}. {paso.kind.value}" for paso in steps)
+    bloque_fases = fases if fases else "  (el plan no declara fases)"
+
+    return "\n\n".join(
+        (
+            _PREAMBULO,
+            _CORRECCION,
+            f"PROYECTO: {project_key.value}\nRAMA DE TRABAJO: {branch}",
+            f"FASES DEL PLAN APROBADO:\n{bloque_fases}",
+            f"TAREA ORIGINAL:\n{DESCRIPTION_FENCE}\n{description}\n{DESCRIPTION_FENCE_END}",
+            f"FALLOS A CORREGIR:\n{FAILURES_FENCE}\n{failures}\n{FAILURES_FENCE_END}",
+            _CIERRE,
+        )
+    )

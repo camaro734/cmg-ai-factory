@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from app.domain.entities.command_run import CommandOutput
 from app.domain.entities.pipeline import (
     PIPELINE_PHASE_ORDER,
+    REPAIR_PHASE_ORDER,
     PipelinePhaseName,
     PipelinePhaseResult,
     PipelinePhaseStatus,
@@ -76,6 +78,46 @@ def initial_phases() -> tuple[PipelinePhaseResult, ...]:
         PipelinePhaseResult(name=nombre, status=PipelinePhaseStatus.PENDING)
         for nombre in PIPELINE_PHASE_ORDER
     )
+
+
+def initial_repair_phases() -> tuple[PipelinePhaseResult, ...]:
+    """Las cuatro fases de una ronda de corrección en `pending` (ADR 0015)."""
+    return tuple(
+        PipelinePhaseResult(name=nombre, status=PipelinePhaseStatus.PENDING)
+        for nombre in REPAIR_PHASE_ORDER
+    )
+
+
+#: Tope de caracteres del extracto de salida de cada verificación fallida que
+#: viaja al prompt de corrección. Acota lo que entra en el prompt sin recortar el
+#: mensaje útil del error; la salida ya viene redactada y limitada por
+#: `output_safety`, esto solo evita inflar el prompt con un log entero.
+MAX_FAILURE_EXCERPT_CHARS = 2_000
+
+
+def build_failure_digest(failures: tuple[tuple[str, CommandOutput], ...]) -> str:
+    """Texto seguro con los fallos de las verificaciones, para el prompt de corrección.
+
+    Recibe, por cada verificación que no pasó, su nombre y su salida **ya
+    redactada** (`output_safety`). Compone un bloque legible que el prompt de
+    corrección incrusta como datos: qué comando falló y qué escupió. No se
+    persiste —viaja solo en el prompt, que tampoco se guarda (ADR 0014)—.
+    """
+    bloques: list[str] = []
+    for nombre, salida in failures:
+        partes = [f"### Verificación '{nombre}' — FALLÓ"]
+        cuerpo = "\n".join(
+            fragmento for fragmento in (salida.stdout.strip(), salida.stderr.strip()) if fragmento
+        )
+        if cuerpo:
+            recortado = cuerpo[:MAX_FAILURE_EXCERPT_CHARS]
+            if len(cuerpo) > MAX_FAILURE_EXCERPT_CHARS:
+                recortado += "\n… (salida recortada)"
+            partes.append(recortado)
+        else:
+            partes.append("(sin salida legible; revisa la verificación en el workspace)")
+        bloques.append("\n".join(partes))
+    return "\n\n".join(bloques)
 
 
 def with_phase(
