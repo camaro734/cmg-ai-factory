@@ -292,6 +292,16 @@ export interface ReportArtifact {
   markdown: string;
 }
 
+/** Una ronda de corrección automática y su salida tipada (ADR 0015). */
+export interface RepairRound {
+  attempt: number;
+  phases: PipelinePhase[];
+  developer_agent_run_id: string | null;
+  security: SecurityOutcome | null;
+  verifications: Verification[];
+  changes: WorkspaceChanges | null;
+}
+
 export interface Pipeline {
   execution_id: string;
   project_key: string;
@@ -310,6 +320,12 @@ export interface Pipeline {
   report: ReportArtifact | null;
   pull_request: PullRequestInfo | null;
   warnings: string[];
+  /** Rondas de corrección automática (ADR 0015). Vacío si la ronda inicial pasó. */
+  repairs: RepairRound[];
+  /** En qué ronda se logró el verde: 0 = inicial, N = corrección N; null si no. */
+  resolved_attempt: number | null;
+  /** Coste acumulado (presupuesto asignado al developer, inicial + correcciones). */
+  budget_usd: number;
 }
 
 /** Cuerpo de `POST /api/v1/executions/{id}/pipeline`. La descripción se reenvía

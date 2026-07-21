@@ -1,9 +1,15 @@
 import { act } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PipelineView } from "./pipeline-view";
-import type { Pipeline, PipelinePhase, PipelinePhaseName, PipelinePhaseStatus } from "@/types/api";
+import type {
+  Pipeline,
+  PipelinePhase,
+  PipelinePhaseName,
+  PipelinePhaseStatus,
+  RepairRound,
+} from "@/types/api";
 
 const PHASE_ORDER: PipelinePhaseName[] = [
   "prepare_workspace",
@@ -15,6 +21,23 @@ const PHASE_ORDER: PipelinePhaseName[] = [
   "reviewer",
   "delivery",
 ];
+
+const REPAIR_PHASE_ORDER: PipelinePhaseName[] = ["developer", "security", "verifications", "qa"];
+
+function repairRound(attempt: number, qaStatus: PipelinePhaseStatus): RepairRound {
+  return {
+    attempt,
+    phases: REPAIR_PHASE_ORDER.map((name) =>
+      phase(name, name === "qa" ? qaStatus : "succeeded"),
+    ),
+    developer_agent_run_id: `run-repair-${attempt}`,
+    security: { decision: "approve", findings: [] },
+    verifications: [
+      { name: "typecheck", status: qaStatus === "succeeded" ? "succeeded" : "failed", exit_code: null },
+    ],
+    changes: null,
+  };
+}
 
 function phase(
   name: PipelinePhaseName,
@@ -55,6 +78,9 @@ function buildPipeline(overrides: Partial<Pipeline> = {}): Pipeline {
       branch: "ai/task/exec-1",
     },
     warnings: [],
+    repairs: [],
+    resolved_attempt: 0,
+    budget_usd: 5,
     ...overrides,
   };
 }
@@ -172,5 +198,63 @@ describe("PipelineView", () => {
     await waitFor(() =>
       expect(screen.getByText("El developer superó el tiempo máximo.")).toBeInTheDocument(),
     );
+  });
+
+  it("dibuja las rondas de corrección e indica en qué ronda se resolvió", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(
+      jsonResponse(
+        buildPipeline({
+          status: "awaiting_approval",
+          resolved_attempt: 2,
+          budget_usd: 15,
+          repairs: [repairRound(1, "failed"), repairRound(2, "succeeded")],
+        }),
+      ),
+    );
+
+    render(<PipelineView executionId="exec-1" />);
+
+    await waitFor(() =>
+      expect(screen.getByText("Rondas de corrección (2)")).toBeInTheDocument(),
+    );
+    expect(screen.getByText("Corrección 1/2")).toBeInTheDocument();
+    expect(screen.getByText("Corrección 2/2")).toBeInTheDocument();
+    expect(screen.getByText("Resuelto en la corrección 2/2.")).toBeInTheDocument();
+    // El coste acumulado se muestra.
+    expect(screen.getByText("$15.00")).toBeInTheDocument();
+  });
+
+  it("ofrece reintentar como ejecución nueva cuando el pipeline falla", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(
+      jsonResponse(
+        buildPipeline({
+          status: "failed",
+          resolved_attempt: null,
+          failure_reason: "Agotadas las 2 rondas de corrección.",
+          repairs: [repairRound(1, "failed"), repairRound(2, "failed")],
+          pull_request: null,
+        }),
+      ),
+    );
+
+    const onRetryAsNew = vi.fn();
+    render(<PipelineView executionId="exec-1" onRetryAsNew={onRetryAsNew} />);
+
+    const button = await screen.findByRole("button", {
+      name: "Reintentar como ejecución nueva",
+    });
+    fireEvent.click(button);
+    expect(onRetryAsNew).toHaveBeenCalledTimes(1);
+  });
+
+  it("no ofrece reintentar cuando el pipeline terminó bien", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(buildPipeline()));
+
+    render(<PipelineView executionId="exec-1" onRetryAsNew={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText("Developer")).toBeInTheDocument());
+    expect(
+      screen.queryByRole("button", { name: "Reintentar como ejecución nueva" }),
+    ).not.toBeInTheDocument();
   });
 });

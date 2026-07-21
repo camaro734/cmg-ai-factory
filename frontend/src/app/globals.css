@@ -1434,6 +1434,42 @@ a:hover {
   position: relative;
 }
 
+/* Rondas de corrección automática (ADR 0015). */
+.pipeline-repair {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  margin-bottom: var(--space-3);
+  overflow: hidden;
+}
+
+.pipeline-repair:last-child {
+  margin-bottom: 0;
+}
+
+.pipeline-repair__summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font-weight: 600;
+}
+
+.pipeline-repair__summary::-webkit-details-marker {
+  display: none;
+}
+
+.pipeline-repair[open] > .pipeline-repair__summary {
+  border-bottom: 1px solid var(--color-border);
+}
+
+.pipeline-repair .pipeline__timeline {
+  padding: var(--space-3) var(--space-4);
+}
+
 .pipeline-phase {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);

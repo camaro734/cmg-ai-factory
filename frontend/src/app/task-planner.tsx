@@ -100,6 +100,11 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
   const [launchingPipeline, setLaunchingPipeline] = useState(false);
   const [pipelineError, setPipelineError] = useState<string | null>(null);
 
+  // Reintentar como ejecución nueva (ADR 0015): replanifica la misma descripción
+  // como una petición nueva y relanza el pipeline, sin retocar nada a mano.
+  const [retryingPipeline, setRetryingPipeline] = useState(false);
+  const [retryPipelineError, setRetryPipelineError] = useState<string | null>(null);
+
   // Al montar: retoma el seguimiento de la ejecución activa, si la hay, desde
   // la URL (prioridad) o desde `localStorage` (recarga sin el parámetro).
   useEffect(() => {
@@ -133,6 +138,8 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     setLaunchingPipeline(false);
     setPipelineError(null);
     setPipelineExecutionId(null);
+    setRetryingPipeline(false);
+    setRetryPipelineError(null);
   }
 
   /** Genera el plan con la descripción final (consolidada tras el refinamiento,
@@ -351,6 +358,63 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
       );
     } finally {
       setLaunchingPipeline(false);
+    }
+  }
+
+  /** Reintenta un pipeline agotado o vetado como una ejecución NUEVA: replanifica
+   * la misma descripción (nuevo work_request_id) y relanza el pipeline. Un
+   * pipeline terminal no se reanuda (ADR 0014), así que reintentar es siempre una
+   * petición nueva; el usuario no reescribe nada. */
+  async function handleRetryAsNewExecution() {
+    setRetryingPipeline(true);
+    setRetryPipelineError(null);
+
+    try {
+      const planResponse = await fetch("/api/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description, project_hint: project }),
+      });
+      const planResult = (await planResponse.json()) as ExecutionPlan | { error: string };
+      if (!planResponse.ok) {
+        throw new Error(
+          "error" in planResult ? planResult.error : "No se ha podido replanificar la tarea.",
+        );
+      }
+      const fresh = planResult as ExecutionPlan;
+      if (fresh.risk === "blocked") {
+        throw new Error(
+          "La tarea quedó clasificada como bloqueada al replanificar y no puede ejecutarse.",
+        );
+      }
+      setPlan(fresh);
+
+      const response = await fetch("/api/execute/pipeline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          work_request_id: fresh.work_request_id,
+          description,
+          project_hint: fresh.project,
+          plan_fingerprint: fresh.plan_fingerprint,
+          risk: fresh.risk,
+          confirmed: fresh.risk === "high" ? highRiskConfirmed : undefined,
+          confirmation_phrase: fresh.risk === "high" ? highRiskPhrase : undefined,
+        }),
+      });
+      const result = (await response.json()) as ExecutePipelineResult | { error: string };
+      if (!response.ok) {
+        throw new Error(
+          "error" in result ? result.error : "No se ha podido relanzar el pipeline.",
+        );
+      }
+      setPipelineExecutionId((result as ExecutePipelineResult).execution_id);
+    } catch (caught) {
+      setRetryPipelineError(
+        caught instanceof Error ? caught.message : "Ha ocurrido un error al reintentar.",
+      );
+    } finally {
+      setRetryingPipeline(false);
     }
   }
 
@@ -603,7 +667,14 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
         ) : null}
       </section>
 
-      {pipelineExecutionId ? <PipelineView executionId={pipelineExecutionId} /> : null}
+      {pipelineExecutionId ? (
+        <PipelineView
+          executionId={pipelineExecutionId}
+          onRetryAsNew={handleRetryAsNewExecution}
+          retryingAsNew={retryingPipeline}
+          retryError={retryPipelineError}
+        />
+      ) : null}
 
       {activeExecutionId ? <ExecutionTracker executionId={activeExecutionId} /> : null}
     </>

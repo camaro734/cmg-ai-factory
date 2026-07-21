@@ -9,9 +9,17 @@ import type {
   PipelinePhase,
   PipelinePhaseName,
   PipelinePhaseStatus,
+  RepairRound,
+  SecurityOutcome,
+  Verification,
+  WorkspaceChanges,
 } from "@/types/api";
 
 const POLL_INTERVAL_MS = 2500;
+
+/** Estados globales de fallo desde los que se puede reintentar como ejecución
+ * nueva (ADR 0015): un agotamiento o un veto no se reanudan, se replanifican. */
+const FAILURE_STATUSES = new Set(["failed", "security_vetoed"]);
 
 /** Fases del pipeline en su orden canónico, con texto fijo en español. */
 const PHASE_LABELS: Record<PipelinePhaseName, string> = {
@@ -124,6 +132,11 @@ function phaseHasBody(pipeline: Pipeline, name: PipelinePhaseName): boolean {
 
 interface PipelineViewProps {
   executionId: string;
+  /** Replanifica la misma descripción como una ejecución nueva (ADR 0015). Si
+   * no se aporta, no aparece el botón "Reintentar como ejecución nueva". */
+  onRetryAsNew?: () => void;
+  retryingAsNew?: boolean;
+  retryError?: string | null;
 }
 
 /**
@@ -132,8 +145,18 @@ interface PipelineViewProps {
  * duración. Cada fase con contenido se expande para ver el detalle: hallazgos
  * de seguridad, resultados de verificaciones, el informe del revisor renderizado
  * y el enlace al Pull Request. Se detiene sola al llegar a un estado terminal.
+ *
+ * Cuando hay rondas de corrección automática (ADR 0015) las dibuja como una
+ * sección aparte ("Corrección N/M"), e indica en qué ronda se resolvió o se
+ * agotó. Si el pipeline termina en fallo o veto, ofrece reintentarlo como una
+ * ejecución nueva sin obligar a reescribir la tarea.
  */
-export function PipelineView({ executionId }: PipelineViewProps) {
+export function PipelineView({
+  executionId,
+  onRetryAsNew,
+  retryingAsNew = false,
+  retryError = null,
+}: PipelineViewProps) {
   const [pipeline, setPipeline] = useState<Pipeline | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -251,6 +274,14 @@ export function PipelineView({ executionId }: PipelineViewProps) {
           <span className="plan-result__meta-label">Lanzado por</span>
           <span className="plan-result__meta-value">{pipeline.requested_by}</span>
         </div>
+        {pipeline.budget_usd > 0 ? (
+          <div className="plan-result__meta-item">
+            <span className="plan-result__meta-label">Coste acumulado</span>
+            <span className="plan-result__meta-value">
+              ${pipeline.budget_usd.toFixed(2)}
+            </span>
+          </div>
+        ) : null}
       </div>
 
       {pipeline.failure_reason ? (
@@ -264,6 +295,39 @@ export function PipelineView({ executionId }: PipelineViewProps) {
           <PhaseRow key={phase.name} pipeline={pipeline} phase={phase} index={index} />
         ))}
       </div>
+
+      {pipeline.repairs.length > 0 ? (
+        <RepairRoundsSection pipeline={pipeline} />
+      ) : null}
+
+      <ResolutionBanner pipeline={pipeline} />
+
+      {onRetryAsNew && FAILURE_STATUSES.has(pipeline.status) ? (
+        <div className="agent-result__section">
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button"
+              onClick={onRetryAsNew}
+              disabled={retryingAsNew}
+            >
+              {retryingAsNew
+                ? "Replanificando…"
+                : "Reintentar como ejecución nueva"}
+            </button>
+          </div>
+          <p className="plan-result__hint">
+            Vuelve a planificar la misma descripción como una petición nueva y relanza el
+            pipeline. Una ejecución agotada o vetada no se reanuda: reintentar es siempre
+            una ejecución nueva.
+          </p>
+          {retryError ? (
+            <div className="alert alert--error alert--spaced" role="alert">
+              {retryError}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {pipeline.pull_request ? (
         <p className="plan-result__hint plan-result__execute">
@@ -286,6 +350,154 @@ export function PipelineView({ executionId }: PipelineViewProps) {
       ) : null}
     </section>
   );
+}
+
+/** Indica en qué ronda se resolvió el pipeline o si se agotaron las correcciones. */
+function ResolutionBanner({ pipeline }: { pipeline: Pipeline }) {
+  const total = pipeline.repairs.length;
+  if (total === 0) {
+    return null;
+  }
+  if (pipeline.resolved_attempt !== null && pipeline.resolved_attempt > 0) {
+    return (
+      <p className="plan-result__hint plan-result__execute">
+        Resuelto en la corrección {pipeline.resolved_attempt}/{total}.
+      </p>
+    );
+  }
+  if (FAILURE_STATUSES.has(pipeline.status)) {
+    return (
+      <p className="plan-result__hint">
+        {pipeline.status === "security_vetoed"
+          ? `Vetado por seguridad durante la corrección ${total}/${total}.`
+          : `Agotadas las ${total} rondas de corrección sin lograr el verde.`}
+      </p>
+    );
+  }
+  return null;
+}
+
+/** Sección con las rondas de corrección automática, cada una con sus fases y su
+ * salida tipada (ADR 0015). */
+function RepairRoundsSection({ pipeline }: { pipeline: Pipeline }) {
+  const total = pipeline.repairs.length;
+  return (
+    <div className="agent-result__section">
+      <h5 className="agent-result__subtitle">Rondas de corrección ({total})</h5>
+      {pipeline.repairs.map((round) => (
+        <RepairRoundBlock key={round.attempt} round={round} total={total} />
+      ))}
+    </div>
+  );
+}
+
+function RepairRoundBlock({ round, total }: { round: RepairRound; total: number }) {
+  const qa = round.phases.find((p) => p.name === "qa");
+  const passed = qa?.status === "succeeded";
+  const defaultOpen = !passed;
+  return (
+    <details className="pipeline-repair" open={defaultOpen}>
+      <summary className="pipeline-repair__summary">
+        <span className="pipeline-repair__title">
+          Corrección {round.attempt}/{total}
+        </span>
+        <span className={passed ? "badge badge--risk-low" : "badge badge--risk-high"}>
+          {passed ? "Verde" : "Sin pasar"}
+        </span>
+      </summary>
+      <div className="pipeline__timeline">
+        {round.phases.map((phase, index) => (
+          <RepairPhaseRow key={phase.name} round={round} phase={phase} index={index} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function RepairPhaseRow({
+  round,
+  phase,
+  index,
+}: {
+  round: RepairRound;
+  phase: PipelinePhase;
+  index: number;
+}) {
+  const duration = phaseDurationMs(phase);
+  const hasBody = repairPhaseHasBody(round, phase.name);
+
+  const summary = (
+    <>
+      <span
+        className={`pipeline-phase__marker pipeline-phase__marker--${phase.status}`}
+        aria-hidden="true"
+      >
+        {markerGlyph(phase.status, index)}
+      </span>
+      <span className="pipeline-phase__info">
+        <span className="pipeline-phase__name">{PHASE_LABELS[phase.name]}</span>
+        {phase.detail ? <span className="pipeline-phase__detail">{phase.detail}</span> : null}
+      </span>
+      <span className="pipeline-phase__meta">
+        {duration !== null ? (
+          <span className="pipeline-phase__duration">{formatDuration(duration)}</span>
+        ) : null}
+        <span className={phaseStatusBadgeClass(phase.status)}>
+          {PHASE_STATUS_LABELS[phase.status]}
+        </span>
+      </span>
+    </>
+  );
+
+  if (!hasBody) {
+    return (
+      <div className="pipeline-phase pipeline-phase--static">
+        <div className="pipeline-phase__summary">{summary}</div>
+      </div>
+    );
+  }
+
+  const defaultOpen =
+    phase.status === "running" || phase.status === "failed" || phase.status === "vetoed";
+
+  return (
+    <details className="pipeline-phase" open={defaultOpen}>
+      <summary className="pipeline-phase__summary">{summary}</summary>
+      <div className="pipeline-phase__body">
+        <RepairPhaseBody round={round} phase={phase} />
+      </div>
+    </details>
+  );
+}
+
+/** Cuánto contenido expandible tiene una fase de corrección. */
+function repairPhaseHasBody(round: RepairRound, name: PipelinePhaseName): boolean {
+  switch (name) {
+    case "developer":
+      return round.changes !== null || round.developer_agent_run_id !== null;
+    case "security":
+      return round.security !== null;
+    case "verifications":
+    case "qa":
+      return round.verifications.length > 0;
+    default:
+      return false;
+  }
+}
+
+function RepairPhaseBody({ round, phase }: { round: RepairRound; phase: PipelinePhase }) {
+  switch (phase.name) {
+    case "developer":
+      return <DeveloperBody changes={round.changes} />;
+    case "security":
+      return <SecurityBody security={round.security} />;
+    case "verifications":
+      return <VerificationsBody verifications={round.verifications} />;
+    case "qa":
+      return <QaBody verifications={round.verifications} />;
+    default:
+      return null;
+  }
 }
 
 function PhaseRow({
@@ -348,13 +560,13 @@ function PhaseRow({
 function PhaseBody({ pipeline, phase }: { pipeline: Pipeline; phase: PipelinePhase }) {
   switch (phase.name) {
     case "developer":
-      return <DeveloperBody pipeline={pipeline} />;
+      return <DeveloperBody changes={pipeline.changes} />;
     case "security":
-      return <SecurityBody pipeline={pipeline} />;
+      return <SecurityBody security={pipeline.security} />;
     case "verifications":
-      return <VerificationsBody pipeline={pipeline} />;
+      return <VerificationsBody verifications={pipeline.verifications} />;
     case "qa":
-      return <QaBody pipeline={pipeline} />;
+      return <QaBody verifications={pipeline.verifications} />;
     case "reviewer":
       return <ReviewerBody pipeline={pipeline} />;
     default:
@@ -362,8 +574,7 @@ function PhaseBody({ pipeline, phase }: { pipeline: Pipeline; phase: PipelinePha
   }
 }
 
-function DeveloperBody({ pipeline }: { pipeline: Pipeline }) {
-  const changes = pipeline.changes;
+function DeveloperBody({ changes }: { changes: WorkspaceChanges | null }) {
   return (
     <>
       {changes ? (
@@ -390,8 +601,7 @@ function DeveloperBody({ pipeline }: { pipeline: Pipeline }) {
   );
 }
 
-function SecurityBody({ pipeline }: { pipeline: Pipeline }) {
-  const security = pipeline.security;
+function SecurityBody({ security }: { security: SecurityOutcome | null }) {
   if (!security) {
     return <p className="project-card__empty">Sin veredicto de seguridad.</p>;
   }
@@ -425,13 +635,13 @@ function SecurityBody({ pipeline }: { pipeline: Pipeline }) {
   );
 }
 
-function VerificationsBody({ pipeline }: { pipeline: Pipeline }) {
-  if (pipeline.verifications.length === 0) {
+function VerificationsBody({ verifications }: { verifications: Verification[] }) {
+  if (verifications.length === 0) {
     return <p className="project-card__empty">No se declararon verificaciones.</p>;
   }
   return (
     <ul className="pipeline-verifications">
-      {pipeline.verifications.map((verification) => (
+      {verifications.map((verification) => (
         <li className="pipeline-verification" key={verification.name}>
           <span className={verificationBadgeClass(verification.status)}>
             {verification.status === "succeeded" ? "✓" : "✗"}
@@ -446,13 +656,13 @@ function VerificationsBody({ pipeline }: { pipeline: Pipeline }) {
   );
 }
 
-function QaBody({ pipeline }: { pipeline: Pipeline }) {
-  const failed = pipeline.verifications.filter((v) => v.status !== "succeeded");
+function QaBody({ verifications }: { verifications: Verification[] }) {
+  const failed = verifications.filter((v) => v.status !== "succeeded");
   return (
     <p className="agent-result__counts">
       {failed.length === 0
-        ? `QA evaluó ${pipeline.verifications.length} verificaciones: todas pasaron.`
-        : `QA detectó ${failed.length} de ${pipeline.verifications.length} verificaciones sin pasar: ${failed
+        ? `QA evaluó ${verifications.length} verificaciones: todas pasaron.`
+        : `QA detectó ${failed.length} de ${verifications.length} verificaciones sin pasar: ${failed
             .map((v) => v.name)
             .join(", ")}.`}
     </p>
