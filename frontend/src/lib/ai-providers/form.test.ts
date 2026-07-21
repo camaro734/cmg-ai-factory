@@ -16,6 +16,7 @@ function baseProvider(overrides: Partial<AIProvider> = {}): AIProvider {
     max_retries: 2,
     has_credential: true,
     credential_updated_at: "2026-07-01T10:00:00Z",
+    credential_hint: "ABCD",
     is_configured: true,
     requires_base_url: false,
     supports_voice_settings: false,

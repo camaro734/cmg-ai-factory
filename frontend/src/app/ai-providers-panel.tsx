@@ -20,8 +20,10 @@ interface AIProvidersPanelProps {
 }
 
 /** Panel de administración "Proveedores de IA". Exclusivo de administradores:
- * quien lo monta ya ha comprobado `role === "admin"` (ver `page.tsx`). Solo
- * gestiona configuración no secreta; la credencial nunca pasa por aquí. */
+ * quien lo monta ya ha comprobado `role === "admin"` (ver `page.tsx`). Gestiona
+ * la configuración y también la credencial: el secreto se envía a la ruta del
+ * servidor, que lo reenvía al backend para cifrarlo. NUNCA vuelve al navegador:
+ * lo único que se muestra es la pista (los últimos caracteres). */
 export function AIProvidersPanel({ providers }: AIProvidersPanelProps) {
   const [items, setItems] = useState(providers);
 
@@ -70,6 +72,10 @@ function AIProviderCard({
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testError, setTestError] = useState<string | null>(null);
+  const [credential, setCredential] = useState("");
+  const [credentialBusy, setCredentialBusy] = useState(false);
+  const [credentialError, setCredentialError] = useState<string | null>(null);
+  const [credentialSuccess, setCredentialSuccess] = useState<string | null>(null);
 
   function updateField<K extends keyof AIProviderFormState>(
     field: K,
@@ -142,6 +148,72 @@ function AIProviderCard({
     }
   }
 
+  async function handleSaveCredential(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setCredentialBusy(true);
+    setCredentialError(null);
+    setCredentialSuccess(null);
+
+    try {
+      const response = await fetch(
+        `/api/admin/ai-providers/${encodeURIComponent(provider.provider_id)}/credential`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ secret: credential }),
+        },
+      );
+
+      const result = (await response.json()) as AIProvider | { error: string };
+
+      if (!response.ok) {
+        throw new Error(
+          "error" in result ? result.error : "No se ha podido guardar la credencial.",
+        );
+      }
+
+      const updated = result as AIProvider;
+      setForm(formStateFromProvider(updated));
+      onUpdated(updated);
+      setCredential(""); // el secreto no se conserva en el estado del navegador
+      setCredentialSuccess("Credencial guardada.");
+    } catch (caught) {
+      setCredentialError(caught instanceof Error ? caught.message : "Ha ocurrido un error.");
+    } finally {
+      setCredentialBusy(false);
+    }
+  }
+
+  async function handleRemoveCredential() {
+    setCredentialBusy(true);
+    setCredentialError(null);
+    setCredentialSuccess(null);
+
+    try {
+      const response = await fetch(
+        `/api/admin/ai-providers/${encodeURIComponent(provider.provider_id)}/credential`,
+        { method: "DELETE" },
+      );
+
+      const result = (await response.json()) as AIProvider | { error: string };
+
+      if (!response.ok) {
+        throw new Error(
+          "error" in result ? result.error : "No se ha podido retirar la credencial.",
+        );
+      }
+
+      const updated = result as AIProvider;
+      setForm(formStateFromProvider(updated));
+      onUpdated(updated);
+      setCredentialSuccess("Credencial retirada.");
+    } catch (caught) {
+      setCredentialError(caught instanceof Error ? caught.message : "Ha ocurrido un error.");
+    } finally {
+      setCredentialBusy(false);
+    }
+  }
+
   return (
     <article className="ai-provider-card">
       <div className="ai-provider-card__header">
@@ -154,7 +226,18 @@ function AIProviderCard({
       <dl className="ai-provider-card__status">
         <div>
           <dt>Credencial guardada</dt>
-          <dd>{provider.has_credential ? "Sí" : "No"}</dd>
+          <dd>
+            {provider.has_credential ? (
+              <>
+                Sí{" "}
+                {provider.credential_hint ? (
+                  <span className="ai-provider-card__hint">····{provider.credential_hint}</span>
+                ) : null}
+              </>
+            ) : (
+              "No"
+            )}
+          </dd>
         </div>
         <div>
           <dt>Credencial actualizada</dt>
@@ -194,6 +277,62 @@ function AIProviderCard({
           </dd>
         </div>
       </dl>
+
+      <form onSubmit={handleSaveCredential} className="ai-provider-card__credential">
+        <div className="form-field">
+          <label htmlFor={`${provider.provider_id}-credential`}>
+            {provider.has_credential ? "Rotar credencial (API key)" : "Credencial (API key)"}
+          </label>
+          <input
+            id={`${provider.provider_id}-credential`}
+            type="password"
+            autoComplete="off"
+            value={credential}
+            onChange={(event) => {
+              setCredential(event.target.value);
+              setCredentialSuccess(null);
+            }}
+            placeholder={provider.has_credential ? "Introduce una clave nueva" : "sk-..."}
+          />
+          <p className="ai-provider-card__hint">
+            La clave se cifra en el servidor y nunca vuelve al navegador. Aquí solo se muestran
+            sus últimos caracteres como pista.
+          </p>
+        </div>
+
+        {credentialError ? (
+          <div className="alert alert--error alert--spaced" role="alert">
+            {credentialError}
+          </div>
+        ) : null}
+
+        {credentialSuccess ? (
+          <div className="alert alert--spaced" role="status">
+            {credentialSuccess}
+          </div>
+        ) : null}
+
+        <div className="ai-provider-card__actions">
+          {provider.has_credential ? (
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={handleRemoveCredential}
+              disabled={credentialBusy}
+            >
+              Quitar credencial
+            </button>
+          ) : null}
+
+          <button
+            type="submit"
+            className="button"
+            disabled={credentialBusy || credential.trim().length === 0}
+          >
+            {credentialBusy ? "Guardando..." : provider.has_credential ? "Rotar" : "Guardar credencial"}
+          </button>
+        </div>
+      </form>
 
       <form onSubmit={handleSubmit} className="ai-provider-card__form">
         <label className="ai-provider-card__checkbox">
