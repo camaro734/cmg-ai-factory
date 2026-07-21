@@ -4,6 +4,9 @@ import type {
   AgentRun,
   AIProvider,
   AIProviderListResponse,
+  AppliedResolution,
+  ApplyResolutionBody,
+  BlockResolution,
   CreateExecutionRequest,
   Delivery,
   Execution,
@@ -16,6 +19,7 @@ import type {
   ProjectListResponse,
   RefineRequestBody,
   RefineResult,
+  ResolveBlockBody,
   RunAgentRequest,
   RunStatus,
   SetAIProviderCredentialRequest,
@@ -141,6 +145,11 @@ export const api = {
   // está configurado, el backend responde outcome="unavailable" con 200.
   refineRequest: (payload: RefineRequestBody) =>
     post<RefineResult>("/api/v1/orchestrator/refine", payload),
+  // Resolución asistida de un plan bloqueado (ADR 0016). Solo administración.
+  resolveBlock: (payload: ResolveBlockBody) =>
+    post<BlockResolution>("/api/v1/orchestrator/resolve-block", payload),
+  applyResolution: (payload: ApplyResolutionBody) =>
+    post<AppliedResolution>("/api/v1/orchestrator/resolve-block/apply", payload),
   createExecution: (payload: CreateExecutionRequest) =>
     post<Execution>("/api/v1/executions", payload),
   listExecutions: () => get<ExecutionListResponse>("/api/v1/executions"),

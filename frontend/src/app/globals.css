@@ -1434,6 +1434,13 @@ a:hover {
   position: relative;
 }
 
+/* Resolución de bloqueos (ADR 0016). */
+.plan-result__blocked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 /* Rondas de corrección automática (ADR 0015). */
 .pipeline-repair {
   border: 1px solid var(--color-border);

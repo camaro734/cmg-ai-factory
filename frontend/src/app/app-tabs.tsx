@@ -92,7 +92,7 @@ export function AppTabs({
             ) : (
               <>
                 <ProjectsSection projects={projects} />
-                <TaskPlanner projects={projects} />
+                <TaskPlanner projects={projects} isAdmin={isAdmin} />
               </>
             )}
           </div>

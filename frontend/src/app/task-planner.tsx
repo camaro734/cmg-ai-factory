@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 
+import { BlockResolutionPanel } from "@/app/block-resolution";
 import { ExecutionTracker } from "@/app/execution-tracker";
 import { PipelineView } from "@/app/pipeline-view";
 import type {
@@ -22,6 +23,8 @@ interface ExecutePipelineResult {
 
 interface TaskPlannerProps {
   projects: Project[];
+  /** Solo un administrador puede resolver un plan bloqueado (ADR 0016). */
+  isAdmin: boolean;
 }
 
 const RISK_LABELS: Record<string, string> = {
@@ -78,10 +81,12 @@ function consolidateDescription(base: string, answers: RefinementAnswer[]): stri
   return `${base}\n\nAclaraciones:\n${clarifications}`;
 }
 
-export function TaskPlanner({ projects }: TaskPlannerProps) {
+export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
   const [project, setProject] = useState(projects[0]?.key ?? "");
   const [description, setDescription] = useState("");
   const [plan, setPlan] = useState<ExecutionPlan | null>(null);
+  // Nota de lo que quedó pendiente tras un troceo del bloqueo (ADR 0016).
+  const [resolutionPendingNote, setResolutionPendingNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -140,6 +145,7 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     setPipelineExecutionId(null);
     setRetryingPipeline(false);
     setRetryPipelineError(null);
+    setResolutionPendingNote(null);
   }
 
   /** Genera el plan con la descripción final (consolidada tras el refinamiento,
@@ -570,6 +576,18 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
               </div>
             </div>
 
+            {plan.classification_rule ? (
+              <p className="plan-result__hint">
+                <strong>Regla aplicada:</strong> {plan.classification_rule}
+              </p>
+            ) : null}
+
+            {resolutionPendingNote ? (
+              <div className="alert alert--spaced" role="note">
+                <strong>Queda pendiente:</strong> {resolutionPendingNote}
+              </div>
+            ) : null}
+
             <ol className="plan-result__steps">
               {plan.steps.map((step) => (
                 <li key={`${step.order}-${step.kind}`}>{step.description}</li>
@@ -645,9 +663,26 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
                   </p>
                 </>
               ) : (
-                <div className="alert" role="note">
-                  Este plan está bloqueado por la política de seguridad y no
-                  puede ejecutarse desde la interfaz.
+                <div className="plan-result__blocked">
+                  <div className="alert alert--warning" role="note">
+                    Este plan está bloqueado por la política de seguridad.
+                    {plan.unblock_condition ? ` ${plan.unblock_condition}` : ""}
+                  </div>
+                  <BlockResolutionPanel
+                    description={description}
+                    projectHint={plan.project}
+                    isAdmin={isAdmin}
+                    onUnblockLaunched={(executionId) => {
+                      setActiveExecutionId(null);
+                      setResolutionPendingNote(null);
+                      setPipelineExecutionId(executionId);
+                    }}
+                    onReformulated={(newPlan, newDescription, pendingNote) => {
+                      setDescription(newDescription);
+                      setPlan(newPlan);
+                      setResolutionPendingNote(pendingNote);
+                    }}
+                  />
                 </div>
               )}
             </div>

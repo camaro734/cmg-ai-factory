@@ -22,6 +22,8 @@ function buildPlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan {
     unblock_condition: null,
     affected_areas: [],
     required_security_measures: [],
+    classification_rule: "Tarea rutinaria sobre código o documentación.",
+    block_category: null,
     plan_fingerprint: "fp-1",
     ...overrides,
   };
@@ -97,7 +99,7 @@ describe("TaskPlanner", () => {
       "/api/executions/recent": NO_RECENT_EXECUTIONS,
     });
 
-    render(<TaskPlanner projects={PROJECTS} />);
+    render(<TaskPlanner projects={PROJECTS} isAdmin={false} />);
 
     fireEvent.change(screen.getByLabelText("Describe el cambio"), {
       target: { value: "Añadir la pantalla de seguimiento de ejecuciones." },
@@ -152,11 +154,14 @@ describe("TaskPlanner", () => {
           report: null,
           pull_request: null,
           warnings: [],
+          repairs: [],
+          resolved_attempt: 0,
+          budget_usd: 0,
         }),
       "/api/executions/recent": NO_RECENT_EXECUTIONS,
     });
 
-    render(<TaskPlanner projects={PROJECTS} />);
+    render(<TaskPlanner projects={PROJECTS} isAdmin={false} />);
 
     fireEvent.change(screen.getByLabelText("Describe el cambio"), {
       target: { value: "Añadir la pantalla de seguimiento de ejecuciones." },
@@ -205,7 +210,7 @@ describe("TaskPlanner", () => {
       "/api/executions/recent": NO_RECENT_EXECUTIONS,
     });
 
-    render(<TaskPlanner projects={PROJECTS} />);
+    render(<TaskPlanner projects={PROJECTS} isAdmin={false} />);
 
     await waitFor(() =>
       expect(screen.getByText("Seguimiento de la ejecución")).toBeInTheDocument(),
@@ -243,7 +248,7 @@ describe("TaskPlanner", () => {
       "/api/executions/recent": NO_RECENT_EXECUTIONS,
     });
 
-    render(<TaskPlanner projects={PROJECTS} />);
+    render(<TaskPlanner projects={PROJECTS} isAdmin={false} />);
 
     fireEvent.change(screen.getByLabelText("Describe el cambio"), {
       target: { value: "Quiero un endpoint de salud." },
@@ -293,7 +298,7 @@ describe("TaskPlanner", () => {
       "/api/executions/recent": NO_RECENT_EXECUTIONS,
     });
 
-    render(<TaskPlanner projects={PROJECTS} />);
+    render(<TaskPlanner projects={PROJECTS} isAdmin={false} />);
 
     fireEvent.change(screen.getByLabelText("Describe el cambio"), {
       target: { value: "Corregir una errata en el README." },
@@ -323,7 +328,7 @@ describe("TaskPlanner", () => {
       "/api/executions/recent": NO_RECENT_EXECUTIONS,
     });
 
-    render(<TaskPlanner projects={PROJECTS} />);
+    render(<TaskPlanner projects={PROJECTS} isAdmin={false} />);
 
     fireEvent.change(screen.getByLabelText("Describe el cambio"), {
       target: { value: "Borra la base de datos de producción." },
