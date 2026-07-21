@@ -45,6 +45,15 @@ function mockRoutedFetch(routes: Record<string, () => Promise<unknown>>) {
 
 const NO_RECENT_EXECUTIONS = () => jsonResponse({ executions: [] });
 
+/** Refinamiento no disponible: el CTO no está configurado, se planifica directo. */
+const REFINE_UNAVAILABLE = () =>
+  jsonResponse({
+    outcome: "unavailable",
+    refined_description: null,
+    questions: [],
+    reason: null,
+  });
+
 describe("TaskPlanner", () => {
   const originalFetch = global.fetch;
 
@@ -62,6 +71,7 @@ describe("TaskPlanner", () => {
 
   it("lanza el agente por la ruta asíncrona y muestra el seguimiento de inmediato", async () => {
     mockRoutedFetch({
+      "/api/refine": REFINE_UNAVAILABLE,
       "/api/plan": () => jsonResponse(buildPlan()),
       "/api/execute/status": () =>
         jsonResponse({
@@ -110,6 +120,7 @@ describe("TaskPlanner", () => {
 
   it("lanza el pipeline completo reenviando la descripción original y muestra su vista", async () => {
     mockRoutedFetch({
+      "/api/refine": REFINE_UNAVAILABLE,
       "/api/plan": () => jsonResponse(buildPlan()),
       // Debe ir antes que "/api/execute" para no ser interceptada por el prefijo.
       "/api/execute/pipeline": () =>
@@ -202,5 +213,129 @@ describe("TaskPlanner", () => {
     await waitFor(() =>
       expect(global.fetch).toHaveBeenCalledWith("/api/execute/status?execution_id=exec-9"),
     );
+  });
+
+  it("refina con preguntas y planifica con la reformulación consolidada", async () => {
+    // El refinamiento devuelve primero una pregunta y, tras responderla, una
+    // reformulación (outcome=clear).
+    let refineCalls = 0;
+    mockRoutedFetch({
+      "/api/refine": () => {
+        refineCalls += 1;
+        if (refineCalls === 1) {
+          return jsonResponse({
+            outcome: "questions",
+            refined_description: null,
+            reason: null,
+            questions: [
+              { question: "¿En qué proyecto?", options: ["factory", "erp"] },
+            ],
+          });
+        }
+        return jsonResponse({
+          outcome: "clear",
+          refined_description: "Añade GET /health en factory que devuelva 200.",
+          reason: null,
+          questions: [],
+        });
+      },
+      "/api/plan": () => jsonResponse(buildPlan()),
+      "/api/executions/recent": NO_RECENT_EXECUTIONS,
+    });
+
+    render(<TaskPlanner projects={PROJECTS} />);
+
+    fireEvent.change(screen.getByLabelText("Describe el cambio"), {
+      target: { value: "Quiero un endpoint de salud." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generar plan" }));
+
+    // Aparece la pregunta de clarificación con su opción clicable.
+    await waitFor(() => expect(screen.getByText("¿En qué proyecto?")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "factory" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enviar respuestas" }));
+
+    // Segunda ronda: la reformulación del CTO, elegida por defecto.
+    await waitFor(() => expect(screen.getByText("Descripción final")).toBeInTheDocument());
+    expect(
+      screen.getByText("Añade GET /health en factory que devuelva 200."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Generar plan con esta descripción" }),
+    );
+
+    await waitFor(() => expect(screen.getByText("Plan generado")).toBeInTheDocument());
+
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls as unknown as Array<
+      [string, { body: string } | undefined]
+    >;
+
+    // La respuesta a la pregunta viajó en la segunda llamada de refinamiento.
+    const refineBodies = calls
+      .filter(([url]) => url === "/api/refine")
+      .map(([, init]) => JSON.parse(init!.body));
+    expect(refineBodies[1].answers).toEqual([
+      { question: "¿En qué proyecto?", answer: "factory" },
+    ]);
+
+    // El plan se generó con la descripción consolidada (la reformulación), no la original.
+    const planCall = calls.find(([url]) => url === "/api/plan");
+    expect(JSON.parse(planCall![1]!.body).description).toBe(
+      "Añade GET /health en factory que devuelva 200.",
+    );
+  });
+
+  it("permite planificar sin refinar, saltándose el paso del CTO", async () => {
+    mockRoutedFetch({
+      "/api/refine": REFINE_UNAVAILABLE,
+      "/api/plan": () => jsonResponse(buildPlan()),
+      "/api/executions/recent": NO_RECENT_EXECUTIONS,
+    });
+
+    render(<TaskPlanner projects={PROJECTS} />);
+
+    fireEvent.change(screen.getByLabelText("Describe el cambio"), {
+      target: { value: "Corregir una errata en el README." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Planificar sin refinar" }));
+
+    await waitFor(() => expect(screen.getByText("Plan generado")).toBeInTheDocument());
+
+    // El refinamiento no se llamó: se fue directo al plan.
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls as unknown as Array<
+      [string]
+    >;
+    expect(calls.some(([url]) => url === "/api/refine")).toBe(false);
+    expect(calls.some(([url]) => url === "/api/plan")).toBe(true);
+  });
+
+  it("muestra que la petición es inviable y no genera plan", async () => {
+    mockRoutedFetch({
+      "/api/refine": () =>
+        jsonResponse({
+          outcome: "unfeasible",
+          refined_description: null,
+          reason: "Eso toca producción y está prohibido por la política de seguridad.",
+          questions: [],
+        }),
+      "/api/plan": () => jsonResponse(buildPlan()),
+      "/api/executions/recent": NO_RECENT_EXECUTIONS,
+    });
+
+    render(<TaskPlanner projects={PROJECTS} />);
+
+    fireEvent.change(screen.getByLabelText("Describe el cambio"), {
+      target: { value: "Borra la base de datos de producción." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generar plan" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Eso toca producción y está prohibido por la política de seguridad."),
+      ).toBeInTheDocument(),
+    );
+
+    expect(screen.queryByText("Plan generado")).not.toBeInTheDocument();
   });
 });

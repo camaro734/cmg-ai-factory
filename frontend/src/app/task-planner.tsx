@@ -5,7 +5,14 @@ import { FormEvent, useEffect, useState } from "react";
 import { ExecutionTracker } from "@/app/execution-tracker";
 import { PipelineView } from "@/app/pipeline-view";
 import { RecentExecutions } from "@/app/recent-executions";
-import type { ExecuteResult, ExecutionPlan, Project } from "@/types/api";
+import type {
+  ExecuteResult,
+  ExecutionPlan,
+  Project,
+  RefinementAnswer,
+  RefineQuestion,
+  RefineResult,
+} from "@/types/api";
 
 /** Respuesta de `/api/execute/pipeline`: la ejecución y su pipeline recién
  * lanzado en segundo plano. */
@@ -30,6 +37,23 @@ const RISK_LABELS: Record<string, string> = {
 const EXECUTION_QUERY_PARAM = "execution";
 const EXECUTION_STORAGE_KEY = "cmg-ai-factory:active-execution-id";
 
+/** Rondas máximas de preguntas de clarificación antes de consolidar y planificar. */
+const MAX_REFINE_ROUNDS = 2;
+
+/** Estado del paso de refinamiento previo al plan. El estado de la conversación
+ * vive aquí, en el cliente: el backend no persiste nada (ADR 0013). */
+type RefineState =
+  | { stage: "idle" }
+  | { stage: "loading" }
+  | {
+      stage: "questions";
+      questions: RefineQuestion[];
+      answeredRounds: number;
+      priorAnswers: RefinementAnswer[];
+    }
+  | { stage: "confirm"; suggested: string; original: string }
+  | { stage: "unfeasible"; reason: string };
+
 function riskBadgeClass(risk: string): string {
   switch (risk) {
     case "low":
@@ -45,12 +69,24 @@ function riskBadgeClass(risk: string): string {
   }
 }
 
+/** Consolida la descripción original con las aclaraciones que dio el usuario,
+ * para no perderlas cuando se planifica sin una reformulación del CTO. */
+function consolidateDescription(base: string, answers: RefinementAnswer[]): string {
+  if (answers.length === 0) {
+    return base;
+  }
+  const clarifications = answers.map((a) => `- ${a.question} → ${a.answer}`).join("\n");
+  return `${base}\n\nAclaraciones:\n${clarifications}`;
+}
+
 export function TaskPlanner({ projects }: TaskPlannerProps) {
   const [project, setProject] = useState(projects[0]?.key ?? "");
   const [description, setDescription] = useState("");
   const [plan, setPlan] = useState<ExecutionPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const [refine, setRefine] = useState<RefineState>({ stage: "idle" });
 
   const [executing, setExecuting] = useState(false);
   const [executeError, setExecuteError] = useState<string | null>(null);
@@ -100,8 +136,11 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     setPipelineExecutionId(null);
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  /** Genera el plan con la descripción final (consolidada tras el refinamiento,
+   * o la original si se planificó directo). Esa descripción es la que viaja
+   * después al plan y al pipeline. */
+  async function generatePlan(finalDescription: string) {
+    setDescription(finalDescription);
     setLoading(true);
     setError(null);
     setPlan(null);
@@ -114,7 +153,7 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          description,
+          description: finalDescription,
           project_hint: project,
         }),
       });
@@ -126,11 +165,100 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
       }
 
       setPlan(result as ExecutionPlan);
+      setRefine({ stage: "idle" });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Ha ocurrido un error.");
+      setRefine({ stage: "idle" });
     } finally {
       setLoading(false);
     }
+  }
+
+  /** Llama al CTO para refinar la petición. Nunca bloquea: ante cualquier fallo
+   * —o un CTO no configurado ("unavailable")— degrada a planificar directo. */
+  async function runRefine(priorAnswers: RefinementAnswer[], answeredRounds: number) {
+    setRefine({ stage: "loading" });
+    setError(null);
+    setPlan(null);
+    resetExecution();
+
+    let refinement: RefineResult;
+    try {
+      const response = await fetch("/api/refine", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          description,
+          project_hint: project,
+          answers: priorAnswers,
+        }),
+      });
+
+      if (!response.ok) {
+        // El refinamiento no debe bloquear: se planifica con la descripción tal cual.
+        await generatePlan(description);
+        return;
+      }
+
+      refinement = (await response.json()) as RefineResult;
+    } catch {
+      await generatePlan(description);
+      return;
+    }
+
+    switch (refinement.outcome) {
+      case "unavailable":
+        // El CTO no está configurado en esta instancia: se planifica directo.
+        await generatePlan(description);
+        return;
+      case "unfeasible":
+        setRefine({
+          stage: "unfeasible",
+          reason: refinement.reason ?? "La petición no puede convertirse en tarea.",
+        });
+        return;
+      case "clear":
+        setRefine({
+          stage: "confirm",
+          suggested: refinement.refined_description?.trim() || description,
+          original: description,
+        });
+        return;
+      case "questions":
+        // Agotadas las rondas (o sin preguntas), se consolida y se pasa a confirmar.
+        if (answeredRounds >= MAX_REFINE_ROUNDS || refinement.questions.length === 0) {
+          setRefine({
+            stage: "confirm",
+            suggested: consolidateDescription(description, priorAnswers),
+            original: description,
+          });
+          return;
+        }
+        setRefine({
+          stage: "questions",
+          questions: refinement.questions,
+          answeredRounds,
+          priorAnswers,
+        });
+        return;
+    }
+  }
+
+  function handleGeneratePlan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void runRefine([], 0);
+  }
+
+  /** Salta el refinamiento y planifica directo con la descripción actual. */
+  function handleSkipRefine() {
+    void generatePlan(description);
+  }
+
+  /** Envía las respuestas de la ronda actual y pide otra pasada de refinamiento. */
+  function handleAnswers(newAnswers: RefinementAnswer[], answeredRounds: number, prior: RefinementAnswer[]) {
+    void runRefine([...prior, ...newAnswers], answeredRounds + 1);
   }
 
   async function handleExecute() {
@@ -238,6 +366,8 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     (!highRiskConfirmed ||
       highRiskPhrase !== "Apruebo la ejecución de esta tarea de alto riesgo");
 
+  const busy = loading || refine.stage === "loading";
+
   return (
     <>
       <section className="panel">
@@ -245,12 +375,12 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
           <div className="panel__title-group">
             <h2>Planificador de tareas</h2>
             <p className="panel__subtitle">
-              Describe el cambio y la fábrica propondrá un plan antes de ejecutarlo.
+              Describe el cambio y la fábrica lo afinará contigo antes de proponer un plan.
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleGeneratePlan}>
           <div className="form-field">
             <label htmlFor="project">Proyecto</label>
             <select
@@ -280,8 +410,21 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
           </div>
 
           <div className="form-actions">
-            <button type="submit" className="button" disabled={loading}>
-              {loading ? "Generando plan..." : "Generar plan"}
+            <button type="submit" className="button" disabled={busy}>
+              {refine.stage === "loading"
+                ? "Analizando la petición..."
+                : loading
+                  ? "Generando plan..."
+                  : "Generar plan"}
+            </button>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={handleSkipRefine}
+              disabled={busy}
+              title="Omite el refinamiento del CTO y genera el plan directamente."
+            >
+              Planificar sin refinar
             </button>
           </div>
         </form>
@@ -290,6 +433,40 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
           <div className="alert alert--error alert--spaced" role="alert">
             {error}
           </div>
+        ) : null}
+
+        {refine.stage === "unfeasible" ? (
+          <article className="refine refine--unfeasible">
+            <h3 className="refine__title">Esta petición no puede convertirse en tarea</h3>
+            <div className="alert alert--warning" role="alert">
+              {refine.reason}
+            </div>
+            <p className="refine__hint">
+              Ajusta la descripción arriba y vuelve a intentarlo, o planifica sin refinar
+              si crees que es un error.
+            </p>
+          </article>
+        ) : null}
+
+        {refine.stage === "questions" ? (
+          <RefineQuestions
+            key={refine.answeredRounds}
+            questions={refine.questions}
+            round={refine.answeredRounds + 1}
+            maxRounds={MAX_REFINE_ROUNDS}
+            onSubmit={(answers) =>
+              handleAnswers(answers, refine.answeredRounds, refine.priorAnswers)
+            }
+            onSkip={handleSkipRefine}
+          />
+        ) : null}
+
+        {refine.stage === "confirm" ? (
+          <RefineConfirm
+            original={refine.original}
+            suggested={refine.suggested}
+            onConfirm={(chosen) => void generatePlan(chosen)}
+          />
         ) : null}
 
         {plan ? (
@@ -438,5 +615,154 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
         }}
       />
     </>
+  );
+}
+
+interface RefineQuestionsProps {
+  questions: RefineQuestion[];
+  round: number;
+  maxRounds: number;
+  onSubmit: (answers: RefinementAnswer[]) => void;
+  onSkip: () => void;
+}
+
+/** Formulario de preguntas de clarificación: opciones clicables + texto libre.
+ * Su estado se reinicia en cada ronda porque el padre lo monta con `key`. */
+function RefineQuestions({ questions, round, maxRounds, onSubmit, onSkip }: RefineQuestionsProps) {
+  const [answers, setAnswers] = useState<string[]>(() => questions.map(() => ""));
+
+  function setAnswer(index: number, value: string) {
+    setAnswers((current) => current.map((answer, i) => (i === index ? value : answer)));
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const built = questions
+      .map((question, index) => ({ question: question.question, answer: answers[index].trim() }))
+      .filter((answer) => answer.answer);
+    onSubmit(built);
+  }
+
+  return (
+    <article className="refine refine--questions">
+      <h3 className="refine__title">Antes de planificar, aclaremos algunos puntos</h3>
+      <p className="refine__hint">
+        Ronda {round} de {maxRounds}. Responde lo que puedas; puedes usar las opciones
+        sugeridas o escribir tu propia respuesta.
+      </p>
+
+      <form onSubmit={submit}>
+        {questions.map((question, index) => (
+          <div className="refine__question" key={`${index}-${question.question}`}>
+            <label htmlFor={`refine-q-${index}`} className="refine__question-text">
+              {question.question}
+            </label>
+
+            {question.options.length > 0 ? (
+              <div className="refine__options">
+                {question.options.map((option) => (
+                  <button
+                    type="button"
+                    key={option}
+                    className={
+                      answers[index] === option
+                        ? "chip chip--selected"
+                        : "chip"
+                    }
+                    onClick={() => setAnswer(index, option)}
+                  >
+                    {option}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            <input
+              id={`refine-q-${index}`}
+              type="text"
+              value={answers[index]}
+              onChange={(event) => setAnswer(index, event.target.value)}
+              placeholder="Tu respuesta"
+              autoComplete="off"
+            />
+          </div>
+        ))}
+
+        <div className="form-actions">
+          <button type="submit" className="button">
+            Enviar respuestas
+          </button>
+          <button type="button" className="button button--ghost" onClick={onSkip}>
+            Planificar sin refinar
+          </button>
+        </div>
+      </form>
+    </article>
+  );
+}
+
+interface RefineConfirmProps {
+  original: string;
+  suggested: string;
+  onConfirm: (chosen: string) => void;
+}
+
+/** Confirmación de la descripción final: la reformulación del CTO frente a la
+ * original. El usuario elige cuál viaja al plan (y después al pipeline). */
+function RefineConfirm({ original, suggested, onConfirm }: RefineConfirmProps) {
+  const identical = suggested.trim() === original.trim();
+  const [choice, setChoice] = useState<"suggested" | "original">(
+    identical ? "original" : "suggested",
+  );
+
+  const chosen = choice === "suggested" ? suggested : original;
+
+  return (
+    <article className="refine refine--confirm">
+      <h3 className="refine__title">Descripción final</h3>
+      {identical ? (
+        <p className="refine__hint">
+          La petición ya está lista para planificar. Esta es la descripción que se usará:
+        </p>
+      ) : (
+        <p className="refine__hint">
+          El CTO propone una reformulación más precisa. Elige cuál se usará para el plan
+          y el pipeline.
+        </p>
+      )}
+
+      {identical ? (
+        <p className="refine__final">{chosen}</p>
+      ) : (
+        <div className="refine__choices">
+          <label className={choice === "suggested" ? "refine__choice refine__choice--active" : "refine__choice"}>
+            <input
+              type="radio"
+              name="refine-choice"
+              checked={choice === "suggested"}
+              onChange={() => setChoice("suggested")}
+            />
+            <span className="refine__choice-tag">Reformulación del CTO</span>
+            <span className="refine__choice-text">{suggested}</span>
+          </label>
+          <label className={choice === "original" ? "refine__choice refine__choice--active" : "refine__choice"}>
+            <input
+              type="radio"
+              name="refine-choice"
+              checked={choice === "original"}
+              onChange={() => setChoice("original")}
+            />
+            <span className="refine__choice-tag">Tu descripción original</span>
+            <span className="refine__choice-text">{original}</span>
+          </label>
+        </div>
+      )}
+
+      <div className="form-actions">
+        <button type="button" className="button" onClick={() => onConfirm(chosen)}>
+          Generar plan con esta descripción
+        </button>
+      </div>
+    </article>
   );
 }
