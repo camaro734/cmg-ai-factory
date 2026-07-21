@@ -164,9 +164,7 @@ class ProviderResolver:
         try:
             secret = self._vault.read(wiring.provider_id)
         except CredentialVaultError:
-            logger.warning(
-                "credencial_de_panel_ilegible", provider_id=wiring.provider_id.value
-            )
+            logger.warning("credencial_de_panel_ilegible", provider_id=wiring.provider_id.value)
             return None
 
         return secret or None

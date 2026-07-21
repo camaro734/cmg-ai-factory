@@ -33,9 +33,7 @@ def admin_client_con_cofre(
     """Cliente admin contra una app con el cofre de credenciales activado."""
     monkeypatch.setenv(
         "AFA_API_KEYS",
-        json.dumps(
-            [{"principal_id": "test-admin", "role": "admin", "key": api_keys[Role.ADMIN]}]
-        ),
+        json.dumps([{"principal_id": "test-admin", "role": "admin", "key": api_keys[Role.ADMIN]}]),
     )
     # Clave maestra válida (decodifica a >= 32 bytes) generada al vuelo.
     monkeypatch.setenv("AFA_CREDENTIALS_MASTER_KEY", secrets.token_urlsafe(32))

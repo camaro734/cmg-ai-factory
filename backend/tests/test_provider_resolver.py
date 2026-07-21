@@ -101,9 +101,7 @@ class _RecordingProvider(LLMProvider):
     async def complete(
         self, messages: list[Message], *, model: str, max_tokens: int = 4096
     ) -> CompletionResult:
-        return CompletionResult(
-            content=self.api_key, model=model, input_tokens=0, output_tokens=0
-        )
+        return CompletionResult(content=self.api_key, model=model, input_tokens=0, output_tokens=0)
 
 
 def _resolver(
@@ -244,9 +242,7 @@ def _settings(**overrides: object) -> Settings:
 
 def test_build_provider_resolver_cablea_los_tres_proveedores() -> None:
     # Sin panel ni entorno: los tres caen a su stub correspondiente.
-    resolver = build_provider_resolver(
-        _settings(), registry=_FakeRegistry(), vault=_FakeVault()
-    )
+    resolver = build_provider_resolver(_settings(), registry=_FakeRegistry(), vault=_FakeVault())
     assert isinstance(resolver.active_provider("openai"), OpenAIProviderStub)
     assert isinstance(resolver.active_provider("anthropic"), AnthropicProviderStub)
     assert isinstance(resolver.active_provider("kimi"), KimiProviderStub)
@@ -263,9 +259,7 @@ def test_build_provider_resolver_usa_el_entorno_como_respaldo() -> None:
 
 
 async def test_el_stub_falla_ruidosamente_al_usarse() -> None:
-    resolver = build_provider_resolver(
-        _settings(), registry=_FakeRegistry(), vault=_FakeVault()
-    )
+    resolver = build_provider_resolver(_settings(), registry=_FakeRegistry(), vault=_FakeVault())
     with pytest.raises(NotImplementedAdapterError):
         await resolver.resolve("anthropic").complete(
             [Message(role="user", content="Hola.")], model="claude-x"

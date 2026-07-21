@@ -107,7 +107,11 @@ async def test_openai_usa_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_401_se_traduce_a_no_autorizada(monkeypatch: pytest.MonkeyPatch) -> None:
     error = urllib.error.HTTPError(
-        url="https://api.anthropic.com/v1/models", code=401, msg="Unauthorized", hdrs=None, fp=None  # type: ignore[arg-type]
+        url="https://api.anthropic.com/v1/models",
+        code=401,
+        msg="Unauthorized",
+        hdrs=None,
+        fp=None,  # type: ignore[arg-type]
     )
     _patch_urlopen(monkeypatch, error=error)
     tester = HttpConnectionTester()
@@ -128,7 +132,11 @@ async def test_401_se_traduce_a_no_autorizada(monkeypatch: pytest.MonkeyPatch) -
 
 async def test_estado_inesperado_se_traduce(monkeypatch: pytest.MonkeyPatch) -> None:
     error = urllib.error.HTTPError(
-        url="https://api.anthropic.com/v1/models", code=500, msg="boom", hdrs=None, fp=None  # type: ignore[arg-type]
+        url="https://api.anthropic.com/v1/models",
+        code=500,
+        msg="boom",
+        hdrs=None,
+        fp=None,  # type: ignore[arg-type]
     )
     _patch_urlopen(monkeypatch, error=error)
     tester = HttpConnectionTester()
