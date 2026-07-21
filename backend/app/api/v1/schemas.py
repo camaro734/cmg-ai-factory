@@ -31,7 +31,12 @@ from app.domain.entities.delivery import (
     DeliveryStatus,
 )
 from app.domain.entities.execution import Execution, ExecutionStatus
-from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
+from app.domain.entities.execution_plan import (
+    BlockCategory,
+    ExecutionPlan,
+    PlanStepKind,
+    RiskLevel,
+)
 from app.domain.entities.pipeline import (
     PipelinePhaseName,
     PipelinePhaseResult,
@@ -318,6 +323,10 @@ class ExecutionPlanResponse(BaseModel):
     # seguridad exige antes de aprobarlo.
     affected_areas: list[str]
     required_security_measures: list[str]
+    # Regla que clasificó el plan, en lenguaje claro; y, si está bloqueado, la
+    # categoría del bloqueo (gobierna qué resolución admite, ADR 0016).
+    classification_rule: str
+    block_category: BlockCategory | None
     # Huella del plan (sha256), la misma que exige `CreateExecutionRequest`. Es un
     # digest, no un secreto: se expone para que el cliente pueda ejecutar el plan
     # que vio sin tener que reimplementar la receta del hash. El servidor la
@@ -342,6 +351,8 @@ class ExecutionPlanResponse(BaseModel):
             unblock_condition=plan.unblock_condition,
             affected_areas=list(plan.affected_areas),
             required_security_measures=list(plan.required_security_measures),
+            classification_rule=plan.classification_rule,
+            block_category=plan.block_category,
             plan_fingerprint=execution_rules.plan_fingerprint(plan),
         )
 

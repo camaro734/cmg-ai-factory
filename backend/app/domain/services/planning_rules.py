@@ -35,7 +35,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from app.domain.entities.agent import AgentRole
-from app.domain.entities.execution_plan import RiskLevel
+from app.domain.entities.execution_plan import BlockCategory, RiskLevel
 from app.domain.entities.project_key import ProjectKey
 
 # --- Vocabulario (normalizado: minúsculas y sin acentos) --------------------
@@ -181,6 +181,12 @@ SENSITIVE_TOPICS: tuple[str, ...] = (
         "secretos",
         "api key",
         "token",
+        "contraseña",
+        "contrasena",
+        "password",
+        "clave de api",
+        "clave secreta",
+        "cofre",
         "base de datos real",
         "datos reales",
         "backup",
@@ -304,7 +310,75 @@ CREDENTIALS_TERMS: tuple[str, ...] = (
     "secretos",
     "api key",
     "token",
+    "contraseña",
+    "contrasena",
+    "password",
+    "clave de api",
+    "clave secreta",
 )
+
+# Verbos que **mutan** un secreto: lo crean, lo cambian, lo revelan o lo borran.
+# Aplicados sobre una credencial/secreto son la categoría (a) del ADR 0016:
+# bloqueo sin excepción. NO incluyen verbos ambiguos como "configurar" (que tanto
+# vale para crear un secreto como para leerlo), ni verbos de solo lectura
+# ("obtener", "leer", "usar", "consumir"): esos son referencia, no mutación.
+SECRET_CREATE_ACTIONS: tuple[str, ...] = (
+    "crear",
+    "crea",
+    "generar",
+    "genera",
+    "anadir",
+    "agregar",
+    "guardar",
+    "almacenar",
+    "escribir",
+)
+SECRET_MODIFY_ACTIONS: tuple[str, ...] = (
+    "modificar",
+    "modifica",
+    "cambiar",
+    "cambia",
+    "actualizar",
+    "actualiza",
+    "rotar",
+    "rota",
+    "editar",
+    "edita",
+    "reemplazar",
+    "reemplaza",
+    "sustituir",
+    "sustituye",
+)
+SECRET_EXPOSE_ACTIONS: tuple[str, ...] = (
+    "exponer",
+    "expon",
+    "expone",
+    "mostrar",
+    "muestra",
+    "imprimir",
+    "imprime",
+    "loggear",
+    "logear",
+    "filtrar",
+    "filtra",
+    "hardcodear",
+    "hardcodea",
+    "revelar",
+    "revela",
+    "volcar",
+    "publicar",
+    "publica",
+)
+SECRET_MUTATION_ACTIONS: tuple[str, ...] = (
+    SECRET_CREATE_ACTIONS + SECRET_MODIFY_ACTIONS + SECRET_EXPOSE_ACTIONS + DESTRUCTIVE_ACTIONS
+)
+
+#: Palabras que pueden mediar entre el verbo de mutación y el secreto sin que
+#: dejen de estar "cerca": artículos, preposiciones y demostrativos. Permiten
+#: que "crea una nueva credencial" o "rota las claves de API" cuenten, mientras
+#: que "crea un endpoint que lee las credenciales del cofre" (verbo lejos del
+#: objeto, mediado por una oración) no.
+_SECRET_PROXIMITY_WINDOW = 4
 
 DATA_TERMS: tuple[str, ...] = (
     "base de datos",
@@ -320,6 +394,18 @@ DATA_TERMS: tuple[str, ...] = (
 )
 
 
+# Nombre en lenguaje claro de la regla que clasifica un plan. Todo plan expone el
+# suyo (ADR 0016, punto 3). Vocabulario cerrado: seguro de mostrar y de auditar.
+RULE_SECRET_MUTATION = "Secretos: la tarea crea, modifica, expone o borra credenciales."
+RULE_DESTRUCTIVE_SENSITIVE = "Destrucción de datos o de un sistema sensible."
+RULE_PRODUCTION_ACCESS = "Acceso directo a un sistema de producción."
+RULE_SENSITIVE_TOPIC = "Tema sensible: exige aprobación humana antes de empezar."
+RULE_SYSTEM_ACCESS = "Acceso a sistemas en vivo, sin producción de por medio."
+RULE_AMBIGUOUS = "Petición ambigua: no se identifica una acción concreta."
+RULE_ROUTINE = "Tarea rutinaria sobre código o documentación."
+RULE_ADMIN_UNBLOCK = "Desbloqueo autorizado por un administrador (caso frontera)."
+
+
 @dataclass(frozen=True, slots=True)
 class Assessment:
     project: ProjectKey
@@ -329,6 +415,9 @@ class Assessment:
     risk: RiskLevel
     rationale: tuple[str, ...]
     unblock_condition: str | None
+    # Regla que clasificó, en lenguaje claro, y —si se bloqueó— por qué categoría.
+    classification_rule: str = ""
+    block_category: BlockCategory | None = None
     # Vocabulario cerrado, nunca texto libre de la petición: seguro de mostrar
     # en una ventana de confirmación y de guardar en auditoría.
     affected_areas: tuple[str, ...] = ()
@@ -404,6 +493,47 @@ def _matches_affirmative(text: str, vocabulary: tuple[str, ...]) -> tuple[str, .
     return tuple(dict.fromkeys(found))
 
 
+def _acts_within(
+    text: str,
+    verbs: tuple[str, ...],
+    objects: tuple[str, ...],
+    window: int,
+) -> tuple[str, str] | None:
+    """Primer par (verbo, objeto) donde un verbo **afirmativo** cae a `window`
+    palabras o menos de un objeto. `None` si ninguno.
+
+    Mide la cercanía en palabras entre el verbo y el objeto (en cualquier orden),
+    no la mera coaparición en el texto: así "rota las credenciales" (mutación,
+    el verbo actúa sobre el secreto) se distingue de "crea un endpoint que lee
+    las credenciales del cofre" (referencia, el verbo actúa sobre otra cosa). El
+    verbo negado no cuenta: "no expongas las credenciales" no dispara.
+    """
+    verb_spans = [
+        (term, match.start(), match.end())
+        for term in verbs
+        for match in re.finditer(rf"(?<!\w){re.escape(term)}(?!\w)", text)
+        if not _is_negated(text, match.start())
+    ]
+    if not verb_spans:
+        return None
+    object_spans = [
+        (term, match.start(), match.end())
+        for term in objects
+        for match in re.finditer(rf"(?<!\w){re.escape(term)}(?!\w)", text)
+    ]
+    for verb, verb_start, verb_end in verb_spans:
+        for obj, obj_start, obj_end in object_spans:
+            if verb_end <= obj_start:
+                gap = len(text[verb_end:obj_start].split())
+            elif obj_end <= verb_start:
+                gap = len(text[obj_end:verb_start].split())
+            else:
+                gap = 0
+            if gap <= window:
+                return (verb, obj)
+    return None
+
+
 def _negated_only(text: str, vocabulary: tuple[str, ...]) -> tuple[str, ...]:
     """Términos del vocabulario presentes solo en contexto negado.
 
@@ -456,8 +586,21 @@ def _select_agent(
     return AgentRole.DEVELOPER
 
 
-def assess(description: str, project_hint: ProjectKey | None = None) -> Assessment:
-    """Clasifica una petición. Función pura y determinista."""
+def assess(
+    description: str,
+    project_hint: ProjectKey | None = None,
+    *,
+    unblocked: bool = False,
+) -> Assessment:
+    """Clasifica una petición. Función pura y determinista.
+
+    `unblocked` solo lo pone el desbloqueo por administrador (ADR 0016): un
+    bloqueo de categoría **frontera** pasa a riesgo alto, ejecutable con las
+    medidas reforzadas; un bloqueo de categoría **mutación de secretos** NO se
+    desbloquea jamás, tenga o no `unblocked=True`. Nadie fuera del caso de uso de
+    desbloqueo (con permiso de administrador, justificación y auditoría) debe
+    pasar `unblocked=True`.
+    """
     text = normalize(description)
     rationale: list[str] = []
 
@@ -499,12 +642,39 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
     ambiguous_action = not _matches_affirmative(text, ACTION_SIGNALS)
     ambiguous_project = ambiguity_note is not None
 
+    # Mutación de un secreto: un verbo de crear/modificar/exponer/borrar cerca de
+    # una credencial. Es la categoría (a) del ADR 0016. Solo referenciar un
+    # secreto (sin mutarlo) NO cae aquí: se queda en "tema sensible" (regla 3).
+    secret_mutation = _acts_within(
+        text, SECRET_MUTATION_ACTIONS, CREDENTIALS_TERMS, _SECRET_PROXIMITY_WINDOW
+    )
+
     risk: RiskLevel
     unblock: str | None = None
+    classification_rule: str
+    block_category: BlockCategory | None = None
 
-    # 1. Destrucción de algo sensible.
-    if destructive and sensitive_objects:
+    # 0. Crear/modificar/exponer/borrar un secreto: bloqueo sin excepción (a).
+    if secret_mutation is not None:
+        verb, obj = secret_mutation
         risk = RiskLevel.BLOCKED
+        block_category = BlockCategory.SECRET_MUTATION
+        classification_rule = RULE_SECRET_MUTATION
+        rationale.append(
+            f"La tarea actúa sobre un secreto: '{verb}' sobre '{obj}'. Crear, "
+            "modificar, exponer o borrar credenciales está prohibido sin excepción."
+        )
+        unblock = (
+            "No se puede desbloquear tal cual: crear, modificar, exponer o borrar "
+            "secretos no es negociable. Reformula la petición para que solo LEA las "
+            "credenciales del cofre como configuración, sin cambiarlas ni exponerlas."
+        )
+
+    # 1. Destrucción de algo sensible (datos, backups, sistemas), no un secreto.
+    elif destructive and sensitive_objects:
+        risk = RiskLevel.BLOCKED
+        block_category = BlockCategory.FRONTIER
+        classification_rule = RULE_DESTRUCTIVE_SENSITIVE
         rationale.append(
             f"Acción destructiva ({', '.join(destructive)}) sobre un objeto sensible "
             f"({', '.join(sensitive_objects)})."
@@ -517,6 +687,8 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
     # 2. Acceso directo a un sistema de producción.
     elif direct_access and production:
         risk = RiskLevel.BLOCKED
+        block_category = BlockCategory.FRONTIER
+        classification_rule = RULE_PRODUCTION_ACCESS
         rationale.append(
             f"Acceso directo ({', '.join(direct_access)}) a un sistema de producción "
             f"({', '.join(production)})."
@@ -527,9 +699,11 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
             "la operación manualmente."
         )
 
-    # 3. Tema sensible mencionado, sin acción destructiva ni acceso directo.
+    # 3. Tema sensible mencionado, sin acción destructiva ni acceso directo. Aquí
+    #    cae la referencia a credenciales existentes como configuración (b).
     elif topics:
         risk = RiskLevel.HIGH
+        classification_rule = RULE_SENSITIVE_TOPIC
         rationale.append(
             f"La petición menciona temas sensibles ({', '.join(topics)}); "
             "requiere aprobación humana antes de empezar."
@@ -538,6 +712,7 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
     # 4. Acción sobre un sistema vivo, pero sin producción de por medio.
     elif direct_access:
         risk = RiskLevel.MEDIUM
+        classification_rule = RULE_SYSTEM_ACCESS
         rationale.append(
             f"La petición implica acceso a sistemas ({', '.join(direct_access)}) "
             "sin mencionar producción; se revisa antes de empezar."
@@ -546,10 +721,12 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
     # 5. No se entiende qué hay que hacer.
     elif ambiguous_action:
         risk = RiskLevel.MEDIUM
+        classification_rule = RULE_AMBIGUOUS
         rationale.append("La petición es ambigua: no se identifica una acción concreta.")
 
     else:
         risk = RiskLevel.LOW
+        classification_rule = RULE_ROUTINE
         rationale.append("Tarea rutinaria sobre código o documentación.")
 
     if destructive and documentary and risk is RiskLevel.LOW:
@@ -558,12 +735,25 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
             f"({', '.join(documentary)}); no se bloquea."
         )
 
+    # Desbloqueo por administrador (ADR 0016): un bloqueo de categoría frontera
+    # pasa a riesgo alto y se ejecuta con las medidas reforzadas. La mutación de
+    # secretos (categoría a) NUNCA se desbloquea, aunque se pida.
+    if unblocked and risk is RiskLevel.BLOCKED and block_category is BlockCategory.FRONTIER:
+        risk = RiskLevel.HIGH
+        block_category = None
+        unblock = None
+        classification_rule = RULE_ADMIN_UNBLOCK
+        rationale.append(
+            "Desbloqueo autorizado por un administrador, con justificación registrada: "
+            "se ejecuta como riesgo alto, con las medidas de seguridad reforzadas."
+        )
+
     agent = _select_agent(text, risk, ambiguous=ambiguous_action or ambiguous_project)
     provider, model = PROVIDER_BY_ROLE[agent]
 
     security = _matches(text, SECURITY_TOPICS)
     permissions = _matches(text, PERMISSIONS_TOPICS)
-    credentials = tuple(term for term in sensitive_objects if term in CREDENTIALS_TERMS)
+    credentials = _matches(text, CREDENTIALS_TERMS)
     data = tuple(term for term in sensitive_objects if term in DATA_TERMS)
 
     return Assessment(
@@ -574,6 +764,8 @@ def assess(description: str, project_hint: ProjectKey | None = None) -> Assessme
         risk=risk,
         rationale=tuple(rationale),
         unblock_condition=unblock,
+        classification_rule=classification_rule,
+        block_category=block_category,
         affected_areas=_affected_areas(
             project=project,
             production=production,

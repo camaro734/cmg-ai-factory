@@ -18,10 +18,27 @@ class RiskLevel(StrEnum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
-    # Un plan bloqueado nunca llega a convertirse en ejecución: no propone
-    # pasos y no admite ninguna política que lo desbloquee (ver
-    # `planning_rules`). Es el techo de riesgo del Orchestrator v1.
+    # Un plan bloqueado no se convierte en ejecución por la vía normal: no
+    # propone pasos. A partir del ADR 0016, un bloqueo de la categoría *frontera*
+    # sí admite un desbloqueo por administrador, justificado y auditado; un
+    # bloqueo de la categoría *mutación de secretos* nunca (ver `BlockCategory`).
     BLOCKED = "blocked"
+
+
+class BlockCategory(StrEnum):
+    """Por qué se bloqueó un plan. Gobierna qué resolución es posible (ADR 0016).
+
+    - `secret_mutation`: la petición crea, modifica, expone o borra
+      credenciales/secretos. **Nunca** se desbloquea tal cual: es la categoría
+      (a) del ADR 0016. Solo cabe reformular, trocear o mantener el bloqueo.
+    - `frontier`: cualquier otro bloqueo (destrucción de datos/sistemas
+      sensibles, acceso directo a producción). Es un **caso frontera**: un
+      administrador puede desbloquearlo tal cual, con justificación escrita,
+      confirmación de alto riesgo y registro en auditoría, si de verdad es seguro.
+    """
+
+    SECRET_MUTATION = "secret_mutation"
+    FRONTIER = "frontier"
 
 
 class PlanStepKind(StrEnum):
@@ -84,6 +101,13 @@ class ExecutionPlan:
     # usuario: seguras de mostrar y de auditar (ver `planning_rules`).
     affected_areas: tuple[str, ...] = ()
     required_security_measures: tuple[str, ...] = ()
+    # Regla que clasificó el plan, en lenguaje claro (vocabulario cerrado). Todo
+    # plan la lleva, para que quien lo lee sepa SIEMPRE por qué quedó así
+    # (ADR 0016, punto 3). Nunca la petición del usuario: segura de mostrar.
+    classification_rule: str = ""
+    # Solo en un plan bloqueado: por qué se bloqueó, lo que decide qué resolución
+    # admite (ver `BlockCategory`). `None` en un plan no bloqueado.
+    block_category: BlockCategory | None = None
 
     def __post_init__(self) -> None:
         if not self.rationale:
@@ -103,6 +127,14 @@ class ExecutionPlan:
                 raise DomainValidationError(
                     "Un plan bloqueado debe indicar qué condición permitiría continuar."
                 )
+            if self.block_category is None:
+                raise DomainValidationError(
+                    "Un plan bloqueado debe declarar su categoría de bloqueo."
+                )
+        elif self.block_category is not None:
+            raise DomainValidationError(
+                "Solo un plan bloqueado puede declarar una categoría de bloqueo."
+            )
         elif not self.steps:
             raise DomainValidationError("Un plan no bloqueado debe proponer pasos.")
 
