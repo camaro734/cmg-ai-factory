@@ -1,12 +1,24 @@
 # Diseño multi-agente
 
-> Documento de diseño. **Nada de esto está implementado todavía.**
+> Documento de diseño. La **planificación** determinista y los **agentes de rol
+> sobre LLM** (CTO, seguridad, revisor) ya están implementados; ver
+> [ADR 0013](adr/0013-agentes-de-rol-sobre-llm.md). El **motor** que orqueste el
+> ciclo completo todavía no existe.
 
 ## Modelo
 
 Un **agente** es la combinación de un rol, un proveedor de LLM y un conjunto de
 capacidades. Se declara en `agents/<rol>/agent.yaml` — de forma declarativa, para
-que añadir o auditar un agente no requiera tocar código.
+que añadir o auditar un agente no requiera tocar código. El catálogo
+(`infrastructure/config_files/yaml_agent_catalog.py`) lo carga y lo valida al
+arrancar.
+
+Cada agente declara además su **modo de ejecución**: `llm_provider` (CTO,
+seguridad, revisor: hablan con un `LLMProvider` y solo leen contexto y devuelven
+datos tipados, ver [ADR 0013](adr/0013-agentes-de-rol-sobre-llm.md)) o
+`claude_code_adapter` (developer, qa: escriben código a través del Claude Code
+Adapter, [ADR 0010](adr/0010-claude-code-adapter.md)). Un agente de rol sobre LLM
+**nunca** modifica ficheros ni ejecuta comandos.
 
 ## Roles previstos
 
