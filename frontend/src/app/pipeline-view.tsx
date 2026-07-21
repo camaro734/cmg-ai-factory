@@ -115,9 +115,9 @@ function phaseHasBody(pipeline: Pipeline, name: PipelinePhaseName): boolean {
       return pipeline.verifications.length > 0;
     case "reviewer":
       return pipeline.report !== null;
-    case "delivery":
-      return pipeline.pull_request !== null;
     default:
+      // La entrega no se expande: su Pull Request se muestra de forma
+      // prominente y siempre visible bajo la línea de fases.
       return false;
   }
 }
@@ -357,8 +357,6 @@ function PhaseBody({ pipeline, phase }: { pipeline: Pipeline; phase: PipelinePha
       return <QaBody pipeline={pipeline} />;
     case "reviewer":
       return <ReviewerBody pipeline={pipeline} />;
-    case "delivery":
-      return <DeliveryBody pipeline={pipeline} />;
     default:
       return null;
   }
@@ -470,21 +468,5 @@ function ReviewerBody({ pipeline }: { pipeline: Pipeline }) {
       <h5 className="agent-result__subtitle">Informe · {pipeline.report.path}</h5>
       <div className="pipeline-report">{renderMarkdown(pipeline.report.markdown)}</div>
     </div>
-  );
-}
-
-function DeliveryBody({ pipeline }: { pipeline: Pipeline }) {
-  if (!pipeline.pull_request) {
-    return <p className="project-card__empty">Entrega sin Pull Request.</p>;
-  }
-  const pr = pipeline.pull_request;
-  return (
-    <p className="agent-result__counts">
-      Pull Request #{pr.number}:{" "}
-      <a href={pr.url} target="_blank" rel="noreferrer">
-        {pr.title}
-      </a>{" "}
-      <span className="ai-provider-card__hint">({pr.branch})</span>
-    </p>
   );
 }
