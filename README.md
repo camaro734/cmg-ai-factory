@@ -35,8 +35,11 @@ Funciona hoy:
 - La ejecución de planes de riesgo bajo ya está disponible desde el panel web
 - Validación de configuración al arrancar y logging estructurado
 
-Definido pero sin implementar (stubs): proveedores OpenAI, Kimi y GitHub;
-persistencia de tareas.
+- **Proveedores de IA**: alta, prueba de conexión, rotación y baja de las claves
+  de OpenAI y Anthropic **desde el panel de administración** (ver más abajo)
+
+Definido pero sin implementar (stubs): proveedor Kimi y GitHub; persistencia de
+tareas.
 
 El adaptador de Claude **está desactivado mientras no se declare
 `AFA_CLAUDE_BINARY_PATH`** y no se prepare a mano su sesión OAuth en
@@ -130,6 +133,31 @@ Al añadir o cambiar un proyecto:
 - **nunca** se escriben secretos: el fichero está versionado
 
 Detalle en [ADR 0006](docs/adr/0006-project-manager.md).
+
+## Proveedores de IA (claves de LLM)
+
+Las claves de los proveedores de LLM (OpenAI, Anthropic) **se gestionan desde el
+panel de administración**, no desde `.env`. Un administrador da de alta la clave,
+prueba la conexión, la rota o la retira; el secreto se **cifra en el servidor**
+(`AFA_CREDENTIALS_MASTER_KEY`) y nunca vuelve al navegador —el panel solo muestra
+una pista con los últimos caracteres—. Cada cambio queda en el registro de
+auditoría.
+
+El `ProviderResolver` elige la credencial con esta **precedencia**, y lo hace de
+forma **perezosa** (en cada llamada), así que dar de alta, rotar, activar o
+desactivar una clave desde el panel **surte efecto sin reiniciar el backend**:
+
+1. **Panel** — la credencial cifrada, si el proveedor está dado de alta y
+   **activo**. Es la vía normal.
+2. **Entorno** — `AFA_OPENAI_API_KEY` / `AFA_ANTHROPIC_API_KEY` como
+   **respaldo/bootstrap** (por ejemplo, para arrancar antes de configurar el
+   cofre, o si aún no hay clave maestra). Ver `infra/.env.example`.
+3. **Stub ruidoso** — si no hay ninguna, cualquier uso falla con un error claro
+   en vez de en silencio.
+
+En una instalación normal, `.env` **no lleva ninguna clave de LLM**: basta
+declarar `AFA_CREDENTIALS_MASTER_KEY` (para poder cifrar) y gestionar el resto
+desde el panel. Las variables `AFA_*_API_KEY` quedan solo como respaldo.
 
 ## Documentación
 

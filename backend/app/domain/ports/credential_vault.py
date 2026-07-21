@@ -11,9 +11,10 @@ Contrato de exposición, deliberado:
   vuelve al navegador bajo ningún concepto (ver ADR correspondiente).
 - `read` existe solo para que la plataforma la use puertas adentro —probar la
   conexión con el proveedor—. Ningún schema de la API expone lo que devuelve.
-- `has` y `updated_at` son metadatos no sensibles: permiten a la interfaz
-  mostrar "configurada" / "no configurada" y cuándo se guardó por última vez,
-  sin revelar el valor.
+- `has`, `updated_at` y `hint` son metadatos no sensibles: permiten a la
+  interfaz mostrar "configurada" / "no configurada", cuándo se guardó por
+  última vez y una pista de qué credencial es (los últimos caracteres), sin
+  revelar el valor.
 """
 
 from __future__ import annotations
@@ -37,6 +38,11 @@ class CredentialVaultError(Exception):
 class CredentialMetadata:
     has_credential: bool
     updated_at: datetime | None
+    # Pista NO sensible: los últimos caracteres de la credencial guardada, para
+    # que la interfaz permita distinguir "¿es esta la clave que creo?" sin
+    # revelar el valor. `None` cuando no hay credencial (o el registro es
+    # anterior a que se guardara la pista).
+    hint: str | None = None
 
 
 class CredentialVault(ABC):

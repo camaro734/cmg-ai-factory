@@ -814,6 +814,9 @@ class AIProviderResponse(BaseModel):
     max_retries: int
     has_credential: bool
     credential_updated_at: datetime | None
+    # Pista NO sensible: los últimos caracteres de la credencial guardada. Nunca
+    # el valor completo (ver la nota de arriba). `None` si no hay credencial.
+    credential_hint: str | None
     is_configured: bool
     # Metadatos del catálogo: lo que la interfaz necesita para decidir qué
     # campos mostrar, sin tener que duplicar el catálogo en el frontend.
@@ -838,6 +841,7 @@ class AIProviderResponse(BaseModel):
             max_retries=settings.max_retries,
             has_credential=settings.has_credential,
             credential_updated_at=settings.credential_updated_at,
+            credential_hint=settings.credential_hint,
             is_configured=settings.is_configured,
             requires_base_url=definition.requires_base_url,
             supports_voice_settings=definition.supports_voice_settings,

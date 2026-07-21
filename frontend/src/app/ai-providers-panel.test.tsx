@@ -17,6 +17,7 @@ function buildProvider(overrides: Partial<AIProvider> = {}): AIProvider {
     max_retries: 2,
     has_credential: false,
     credential_updated_at: null,
+    credential_hint: null,
     is_configured: false,
     requires_base_url: false,
     supports_voice_settings: false,
@@ -162,5 +163,66 @@ describe("AIProvidersPanel", () => {
     render(<AIProvidersPanel providers={[]} />);
 
     expect(screen.getByText("No hay proveedores configurados.")).toBeInTheDocument();
+  });
+
+  it("muestra la pista de la credencial pero nunca la clave completa", () => {
+    render(
+      <AIProvidersPanel
+        providers={[buildProvider({ has_credential: true, credential_hint: "WXYZ" })]}
+      />,
+    );
+
+    expect(screen.getByText("····WXYZ")).toBeInTheDocument();
+    // El campo para rotar existe, y está vacío: el secreto no se precarga jamás.
+    const input = screen.getByLabelText("Rotar credencial (API key)") as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(input.type).toBe("password");
+  });
+
+  it("guarda una credencial nueva y refleja el estado devuelto", async () => {
+    const guardado = buildProvider({ has_credential: true, credential_hint: "ABCD" });
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      json: async () => guardado,
+    });
+
+    render(<AIProvidersPanel providers={[buildProvider({ has_credential: false })]} />);
+
+    fireEvent.change(screen.getByLabelText("Credencial (API key)"), {
+      target: { value: "sk-ant-una-clave-secreta-ABCD" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar credencial" }));
+
+    await waitFor(() => expect(screen.getByText("Credencial guardada.")).toBeInTheDocument());
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/admin/ai-providers/openai/credential",
+      expect.objectContaining({ method: "PUT" }),
+    );
+    // Tras guardar aparece la pista devuelta por el servidor.
+    expect(screen.getByText("····ABCD")).toBeInTheDocument();
+  });
+
+  it("retira la credencial con DELETE", async () => {
+    const retirado = buildProvider({ has_credential: false, credential_hint: null });
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      json: async () => retirado,
+    });
+
+    render(
+      <AIProvidersPanel
+        providers={[buildProvider({ has_credential: true, credential_hint: "ABCD" })]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Quitar credencial" }));
+
+    await waitFor(() => expect(screen.getByText("Credencial retirada.")).toBeInTheDocument());
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/admin/ai-providers/openai/credential",
+      expect.objectContaining({ method: "DELETE" }),
+    );
   });
 });

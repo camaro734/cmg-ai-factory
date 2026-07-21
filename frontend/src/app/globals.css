@@ -737,6 +737,14 @@ p {
   border-top: 1px solid var(--color-border);
 }
 
+.ai-provider-card__credential {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--color-border);
+}
+
 .ai-provider-card__checkbox {
   display: flex;
   align-items: center;

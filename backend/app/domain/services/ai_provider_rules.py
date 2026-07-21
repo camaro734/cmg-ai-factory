@@ -80,4 +80,5 @@ def apply_credential_metadata(
         enabled=enabled,
         has_credential=metadata.has_credential,
         credential_updated_at=metadata.updated_at,
+        credential_hint=metadata.hint,
     )

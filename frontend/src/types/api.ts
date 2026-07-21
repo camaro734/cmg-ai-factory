@@ -192,9 +192,10 @@ export interface TrackedRunStatus extends RunStatus {
 
 // --- Proveedores de IA (administración) -------------------------------
 //
-// Igual que en el backend: ningún campo de estos tipos lleva la credencial.
-// `has_credential` y `credential_updated_at` son lo único que la interfaz
-// puede saber sobre ella.
+// Igual que en el backend: ninguna RESPUESTA lleva la credencial. La interfaz
+// solo sabe si hay una guardada (`has_credential`), cuándo (`credential_updated_at`)
+// y una pista de qué clave es (`credential_hint`, los últimos caracteres). El
+// único punto por el que un secreto ENTRA es `SetAIProviderCredentialRequest`.
 
 export interface ProviderConnectionTestResult {
   tested_at: string;
@@ -215,6 +216,9 @@ export interface AIProvider {
   max_retries: number;
   has_credential: boolean;
   credential_updated_at: string | null;
+  /** Pista NO sensible: los últimos caracteres de la clave guardada. Nunca el
+   * valor completo. `null` si no hay credencial. */
+  credential_hint: string | null;
   is_configured: boolean;
   requires_base_url: boolean;
   supports_voice_settings: boolean;
@@ -237,4 +241,10 @@ export interface UpdateAIProviderSettingsRequest {
   default_voice_model: string | null;
   timeout_seconds: number;
   max_retries: number;
+}
+
+/** Cuerpo de `PUT /api/v1/admin/ai-providers/{id}/credential`. El único punto
+ * por el que un secreto entra; nunca vuelve en ninguna respuesta. */
+export interface SetAIProviderCredentialRequest {
+  secret: string;
 }
