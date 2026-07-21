@@ -18,9 +18,15 @@ dependencies = [
     "sqlalchemy>=2.0",
     "alembic>=1.13",
     "psycopg[binary]>=3.2",
+    # SDK oficial de Anthropic (Claude). Lo usa `AnthropicProvider`; su cliente
+    # síncrono se lanza en un hilo aparte para no bloquear el bucle de eventos,
+    # igual que `OpenAIProvider` con urllib. Sin `AFA_ANTHROPIC_API_KEY` el
+    # resolver monta el stub y el SDK no se llega a instanciar.
+    "anthropic>=0.117.0",
 ]
 
-# Sin clientes de OpenAI/Anthropic/Kimi/GitHub: solo hay stubs sin llamadas reales.
+# OpenAI y Kimi siguen sin cliente propio: OpenAI habla JSON por HTTPS con la
+# librería estándar (ver `openai_provider.py`) y Kimi es solo un stub.
 
 [dependency-groups]
 dev = [
