@@ -58,6 +58,20 @@ ALLOWED_CORS_METHODS = ["GET", "POST", "DELETE", "OPTIONS"]
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
+    engine = app.state.db_engine
+
+    # Con persistencia Postgres, comprobar PRONTO que la base de datos está lista
+    # (conecta y tiene esquema) antes de servir nada. Sin esto, un despliegue mal
+    # configurado —credenciales que no coinciden en AFA_DATABASE_URL, o esquema
+    # sin aplicar— arranca "bien" y cada lectura de un registro Postgres devuelve
+    # un 500 opaco; aquí se falla al arrancar con un mensaje accionable (ADR 0012).
+    # El import es perezoso: con adaptadores JSON, `engine` es None y SQLAlchemy ni
+    # se importa, igual que en `build_state_backends`.
+    if engine is not None:
+        from app.infrastructure.db.base import Base
+        from app.infrastructure.db.readiness import verify_database_ready
+
+        verify_database_ready(engine, frozenset(Base.metadata.tables))
 
     logger.info(
         "aplicacion_iniciada",
@@ -70,8 +84,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     yield
     # Cierra el pool de conexiones si se usó base de datos (ADR 0012). Con los
-    # adaptadores JSON, `db_engine` es None y no hay nada que cerrar.
-    engine = app.state.db_engine
+    # adaptadores JSON, `engine` es None y no hay nada que cerrar.
     if engine is not None:
         engine.dispose()
     logger.info("aplicacion_detenida")
