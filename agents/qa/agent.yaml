@@ -1,0 +1,26 @@
+# Definición declarativa del agente qa.
+#
+# Como developer, NO es un agente de rol sobre LLM: escribe y ajusta pruebas, así
+# que su ejecución real también es el Claude Code Adapter (ADR 0010), no un
+# LLMProvider. Por eso execution: claude_code_adapter y no tiene prompt.md (su
+# prompt lo compone el servidor). provider/model son informativos.
+
+name: qa
+role: qa
+description: >
+  Escribe y ajusta las pruebas del proyecto y vigila la cobertura. Solo toca
+  ficheros de pruebas, a través del Claude Code Adapter.
+
+execution: claude_code_adapter
+provider: anthropic   # informativo: modelo que usa Claude Code
+model: claude-sonnet-5
+
+capabilities:
+  - write_tests
+  - read_workspace
+
+restrictions:
+  - no_production_code_changes
+  - no_production_access
+  - no_deployments
+  - stay_in_workspace
