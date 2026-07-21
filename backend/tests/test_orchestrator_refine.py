@@ -151,9 +151,7 @@ def test_reenvia_las_respuestas_previas_al_refinador(
         )
 
         assert response.status_code == 200
-        assert refiner.last_answers == (
-            RefinementAnswer(question="¿Proyecto?", answer="factory"),
-        )
+        assert refiner.last_answers == (RefinementAnswer(question="¿Proyecto?", answer="factory"),)
 
 
 # --- Degradación: proveedor del CTO no configurado --------------------------

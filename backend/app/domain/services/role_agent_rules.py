@@ -83,8 +83,10 @@ def build_refine_messages(
     la tarea del modelo ni el formato de su respuesta.
     """
     proyecto = context.project.value if context.project is not None else "(sin identificar)"
-    briefing = project_briefing.strip() if project_briefing and project_briefing.strip() else (
-        "(sin información del proyecto)"
+    briefing = (
+        project_briefing.strip()
+        if project_briefing and project_briefing.strip()
+        else ("(sin información del proyecto)")
     )
 
     partes = [
