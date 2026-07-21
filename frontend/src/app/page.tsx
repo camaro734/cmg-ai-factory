@@ -25,6 +25,8 @@ export default async function Home() {
     isAdmin = false;
   }
 
+  // "Proveedores de IA" es exclusivo de administración: el rol se decide en el
+  // servidor (api.me) y los datos solo se cargan para admin, nunca viajan al cliente.
   if (isAdmin) {
     try {
       aiProviders = (await api.listAIProviders()).providers;
