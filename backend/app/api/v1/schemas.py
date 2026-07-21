@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, StringConstraints, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
@@ -46,6 +46,7 @@ from app.domain.entities.repository_status import RepositoryStatus
 from app.domain.entities.run_status import RunStatus
 from app.domain.entities.workspace import Workspace
 from app.domain.ports.git_provider import PullRequest
+from app.domain.ports.role_agent import RequestRefinement
 from app.domain.services import execution_rules
 
 
@@ -220,6 +221,78 @@ class PlanRequest(BaseModel):
     ]
     project_hint: ProjectKey | None = None
     request_id: str | None = None
+
+
+# --- Refinamiento de la petición (paso previo al plan, ADR 0013) -----------
+#
+# `outcome` amplía las tres salidas del dominio con `unavailable`: no es un
+# desenlace del análisis, sino la señal de que el CTO no pudo correr (su
+# proveedor no está configurado). El cliente la trata como "planifica directo,
+# sin refinar", de modo que el paso nunca bloquea.
+
+REFINE_OUTCOME_UNAVAILABLE = "unavailable"
+
+
+class RefinementAnswerSchema(BaseModel):
+    """Una respuesta previa del usuario, para iterar el refinamiento."""
+
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
+    answer: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+
+
+class RefineRequestSchema(BaseModel):
+    """Petición de refinamiento: la descripción, el proyecto y el hilo de Q&A.
+
+    Igual criterio que `PlanRequest`: la descripción se recorta antes de validar
+    para que una de solo espacios sea un 422 limpio, no un 500 más adentro. Las
+    respuestas previas van acotadas en número: el cliente limita las rondas, y
+    esto pone un techo duro por si acaso.
+    """
+
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+    project_hint: ProjectKey | None = None
+    request_id: str | None = None
+    answers: Annotated[list[RefinementAnswerSchema], Field(max_length=12)] = []
+
+
+class RefinementQuestionResponse(BaseModel):
+    question: str
+    options: list[str]
+
+
+class RefineResponse(BaseModel):
+    outcome: str
+    refined_description: str | None
+    questions: list[RefinementQuestionResponse]
+    reason: str | None
+
+    @classmethod
+    def from_refinement(cls, refinement: RequestRefinement) -> RefineResponse:
+        return cls(
+            outcome=refinement.kind.value,
+            refined_description=refinement.refined_description,
+            questions=[
+                RefinementQuestionResponse(question=q.question, options=list(q.options))
+                for q in refinement.questions
+            ],
+            reason=refinement.reason,
+        )
+
+    @classmethod
+    def unavailable(cls) -> RefineResponse:
+        """El refinamiento no está disponible: el cliente planifica directo."""
+        return cls(
+            outcome=REFINE_OUTCOME_UNAVAILABLE,
+            refined_description=None,
+            questions=[],
+            reason=None,
+        )
 
 
 class PlanStepResponse(BaseModel):

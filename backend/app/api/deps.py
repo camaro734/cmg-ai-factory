@@ -43,6 +43,7 @@ from app.application.use_cases.project_queries import (
     GetRepositoryStatus,
     ListProjects,
 )
+from app.application.use_cases.refine_request import RefineRequest
 from app.application.use_cases.run_status_queries import GetExecutionRunStatus
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
@@ -137,6 +138,20 @@ def get_plan_work_request(
     catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
 ) -> PlanWorkRequest:
     return PlanWorkRequest(catalog)
+
+
+def get_refine_request(
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    role_agents: Annotated[RoleAgents, Depends(get_role_agents)],
+) -> RefineRequest:
+    """Refinamiento con el CTO. Se construye siempre, configurado o no el proveedor.
+
+    Igual que el resto de agentes de rol, el CTO se cablea con el proxy perezoso
+    del resolver: sin credencial, resuelve al stub y `refine` falla ruidosamente.
+    El endpoint traduce ese fallo en la degradación a planificar directo, así que
+    aquí no hay ningún interruptor que comprobar.
+    """
+    return RefineRequest(catalog, role_agents.cto)
 
 
 # --- Workspaces ------------------------------------------------------------
