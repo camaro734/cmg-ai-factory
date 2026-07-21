@@ -170,7 +170,12 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     <>
       <section className="panel">
         <div className="panel__header">
-          <h2>Nueva tarea</h2>
+          <div className="panel__title-group">
+            <h2>Planificador de tareas</h2>
+            <p className="panel__subtitle">
+              Describe el cambio y la fábrica propondrá un plan antes de ejecutarlo.
+            </p>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit}>
