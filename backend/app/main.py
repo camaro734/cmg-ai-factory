@@ -23,6 +23,7 @@ from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging, get_logger
 from app.infrastructure.ai_providers.http_connection_tester import HttpConnectionTester
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
+from app.infrastructure.config_files.yaml_agent_catalog import YamlAgentCatalog
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
 from app.infrastructure.git.git_publisher import LocalGitPublisher
 from app.infrastructure.git.github_cli_provider import GitHubCliProvider
@@ -34,6 +35,7 @@ from app.infrastructure.git.local_workspace_change_inspector import (
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
 from app.infrastructure.git.stubs import GitHubProviderStub, GitPublisherStub
 from app.infrastructure.llm.resolver import build_provider_resolver
+from app.infrastructure.llm.role_agent_factory import build_role_agents
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.process.thread_background_runner import ThreadBackgroundRunner
@@ -220,6 +222,15 @@ def create_app() -> FastAPI:
     # la clave de OpenAI desde el panel surte efecto sin reiniciar. Sin credencial
     # (ni panel ni entorno), el proxy resuelve al stub, que falla ruidosamente.
     app.state.llm_provider = app.state.llm_resolver.resolve("openai")
+
+    # Catálogo de agentes de rol (ADR 0013). Se valida al arrancar: un agent.yaml
+    # o un prompt.md inválido impide construir la aplicación. Los tres agentes
+    # sobre LLM (CTO, seguridad, revisor) se cablean con el mismo resolver
+    # perezoso, así que activar o rotar la clave desde el panel les surte efecto
+    # sin reiniciar. developer y qa quedan en el catálogo como metadatos: su
+    # ejecución real es el Claude Code Adapter, no un LLMProvider.
+    app.state.agent_catalog = YamlAgentCatalog(settings.agents_config_dir)
+    app.state.role_agents = build_role_agents(app.state.agent_catalog, app.state.llm_resolver)
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #

@@ -1,0 +1,25 @@
+# Definición declarativa del agente revisor.
+# Ejecuta sobre LLM: lo construye el ProviderResolver y lo implementa
+# ReportWriterAgent (application/role_agents/reviewer_agent.py). Ver ADR 0013.
+
+name: reviewer
+role: reviewer
+description: >
+  Recibe el diff y el resultado de las verificaciones y redacta el informe
+  markdown destinado a reports/ y a la ejecución persistida. No escribe código.
+
+# El agente habla con un LLMProvider. Su prompt de sistema vive en
+# agents/reviewer/prompt.md.
+execution: llm_provider
+provider: anthropic
+model: claude-opus-4-8
+
+capabilities:
+  - read_diff
+  - read_verifications
+  - write_report
+
+restrictions:
+  - no_code_changes
+  - no_production_access
+  - no_deployments

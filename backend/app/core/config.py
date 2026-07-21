@@ -136,6 +136,11 @@ class Settings(BaseSettings):
 
     projects_config_path: Path = REPO_ROOT / "config" / "projects.yaml"
 
+    # Catálogo de agentes de rol (agents/<rol>/agent.yaml). Se carga entero al
+    # arrancar, igual que los proyectos: un yaml o un prompt.md inválido impide
+    # construir la aplicación en vez de fallar en la primera invocación.
+    agents_config_dir: Path = REPO_ROOT / "agents"
+
     # Registro de workspaces (ADR 0007). No se exige que exista al arrancar: lo
     # crea el adaptador, con permisos 0700, la primera vez que se guarda algo.
     workspace_state_path: Path = Path("/opt/cmg-ai-factory/state/workspaces")
