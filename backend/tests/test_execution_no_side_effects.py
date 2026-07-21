@@ -36,6 +36,9 @@ MODULOS_DEL_MOTOR = (
     "backend/app/application/use_cases/execution_commands.py",
     "backend/app/application/use_cases/execution_queries.py",
     "backend/app/infrastructure/state/json_execution_registry.py",
+    # Adaptador Postgres del registro (ADR 0012): mismo puerto que el JSON, sin
+    # red ni subprocesos ni LLM. Solo persiste; no amplía el alcance del motor.
+    "backend/app/infrastructure/state/postgres_execution_registry.py",
     "backend/app/api/v1/executions.py",
 )
 

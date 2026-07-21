@@ -32,6 +32,9 @@ MODULOS_DEL_ADAPTADOR = (
     "backend/app/application/use_cases/agent_run_commands.py",
     "backend/app/application/use_cases/agent_run_queries.py",
     "backend/app/infrastructure/state/json_agent_run_registry.py",
+    # Adaptador Postgres del registro (ADR 0012): mismo puerto que el JSON. Solo
+    # persiste; no sale a la red, no lanza procesos ni amplía el alcance del agente.
+    "backend/app/infrastructure/state/postgres_agent_run_registry.py",
     "backend/app/infrastructure/process/claude_code_executor.py",
     "backend/app/infrastructure/git/local_workspace_change_inspector.py",
     "backend/app/api/v1/agent_runs.py",
