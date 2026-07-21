@@ -1,6 +1,7 @@
 # ADR 0003 — Sin persistencia en el scaffold inicial
 
-- Estado: aceptada
+- Estado: aceptada; revisada en parte por
+  [ADR 0012](0012-persistencia-postgres.md)
 - Fecha: 2026-07-18
 
 ## Contexto
@@ -28,3 +29,9 @@ asíncronas reales.
   migraciones desde cero — pero el puerto ya fija su forma.
 - Un servicio `postgres` en marcha sin que nadie lo use puede confundir; queda
   documentado en el propio compose.
+
+> **Actualización (2026-07-21).** La persistencia ya llegó:
+> [ADR 0012](0012-persistencia-postgres.md) conecta ese Postgres para cinco de
+> los almacenes de `state/`, **opcional y por configuración**
+> (`AFA_DATABASE_URL`). Sin esa variable, todo sigue en JSON tal como describe
+> este ADR.
