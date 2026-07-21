@@ -190,6 +190,99 @@ export interface TrackedRunStatus extends RunStatus {
   model: string | null;
 }
 
+// --- Pipeline del ciclo de vida completo (ADR 0014) -------------------
+//
+// Espejo de `PipelineResponse` del backend. Ninguna respuesta lleva la
+// descripción, el prompt, el diff ni rutas absolutas: solo recuentos de cambios
+// (rutas relativas), hallazgos de seguridad ya redactados, el resultado de cada
+// verificación y el informe del revisor ya redactado.
+
+/** Fases del pipeline, en orden canónico (conjunto cerrado). */
+export type PipelinePhaseName =
+  | "prepare_workspace"
+  | "preflight"
+  | "developer"
+  | "security"
+  | "verifications"
+  | "qa"
+  | "reviewer"
+  | "delivery";
+
+export type PipelinePhaseStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "skipped"
+  | "vetoed";
+
+/** Estado global del pipeline; refleja el de la ejecución que lo lleva. */
+export type PipelineStatus =
+  | "running"
+  | "awaiting_approval"
+  | "security_vetoed"
+  | "failed";
+
+export interface PipelinePhase {
+  name: PipelinePhaseName;
+  status: PipelinePhaseStatus;
+  detail: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface SecurityFinding {
+  kind: string;
+  detail: string;
+}
+
+export interface SecurityOutcome {
+  /** "approve" | "veto". */
+  decision: string;
+  findings: SecurityFinding[];
+}
+
+export interface Verification {
+  name: string;
+  status: string;
+  exit_code: number | null;
+}
+
+/** Informe del revisor: markdown ya redactado y su ruta relativa en reports/. */
+export interface ReportArtifact {
+  path: string;
+  markdown: string;
+}
+
+export interface Pipeline {
+  execution_id: string;
+  project_key: string;
+  branch: string;
+  status: PipelineStatus;
+  phases: PipelinePhase[];
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+  requested_by: string;
+  failure_reason: string | null;
+  developer_agent_run_id: string | null;
+  security: SecurityOutcome | null;
+  verifications: Verification[];
+  changes: WorkspaceChanges | null;
+  report: ReportArtifact | null;
+  pull_request: PullRequestInfo | null;
+  warnings: string[];
+}
+
+/** Cuerpo de `POST /api/v1/executions/{id}/pipeline`. La descripción se reenvía
+ * pero el backend no confía en ella: recalcula el plan y exige que la huella
+ * coincida con la de la ejecución. */
+export interface StartPipelineRequest {
+  description: string;
+  plan_fingerprint: string;
+  project_hint?: string | null;
+}
+
 // --- Proveedores de IA (administración) -------------------------------
 //
 // Igual que en el backend: ninguna RESPUESTA lleva la credencial. La interfaz

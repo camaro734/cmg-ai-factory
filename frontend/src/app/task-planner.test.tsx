@@ -108,6 +108,69 @@ describe("TaskPlanner", () => {
     expect(window.localStorage.getItem("cmg-ai-factory:active-execution-id")).toBe("exec-1");
   });
 
+  it("lanza el pipeline completo reenviando la descripción original y muestra su vista", async () => {
+    mockRoutedFetch({
+      "/api/plan": () => jsonResponse(buildPlan()),
+      // Debe ir antes que "/api/execute" para no ser interceptada por el prefijo.
+      "/api/execute/pipeline": () =>
+        jsonResponse({ execution_id: "exec-2", pipeline: { execution_id: "exec-2" } }),
+      "/api/executions/exec-2/pipeline": () =>
+        jsonResponse({
+          execution_id: "exec-2",
+          project_key: "demo",
+          branch: "ai/task/exec-2",
+          status: "running",
+          phases: [
+            {
+              name: "developer",
+              status: "running",
+              detail: null,
+              started_at: "2026-07-20T10:00:00Z",
+              finished_at: null,
+            },
+          ],
+          started_at: "2026-07-20T10:00:00Z",
+          updated_at: "2026-07-20T10:00:00Z",
+          finished_at: null,
+          requested_by: "carlos@cmghidraulica.com",
+          failure_reason: null,
+          developer_agent_run_id: null,
+          security: null,
+          verifications: [],
+          changes: null,
+          report: null,
+          pull_request: null,
+          warnings: [],
+        }),
+      "/api/executions/recent": NO_RECENT_EXECUTIONS,
+    });
+
+    render(<TaskPlanner projects={PROJECTS} />);
+
+    fireEvent.change(screen.getByLabelText("Describe el cambio"), {
+      target: { value: "Añadir la pantalla de seguimiento de ejecuciones." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generar plan" }));
+
+    await waitFor(() => expect(screen.getByText("Plan generado")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Ejecutar con pipeline completo" }));
+
+    await waitFor(() =>
+      expect(screen.getByText("Pipeline del ciclo de vida")).toBeInTheDocument(),
+    );
+
+    // La descripción original viaja en el cuerpo, sin volver a pedirla.
+    const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls as unknown as Array<
+      [string, { body: string } | undefined]
+    >;
+    const launch = calls.find(([url]) => url === "/api/execute/pipeline");
+    expect(launch).toBeDefined();
+    const body = JSON.parse(launch![1]!.body);
+    expect(body.description).toBe("Añadir la pantalla de seguimiento de ejecuciones.");
+    expect(body.plan_fingerprint).toBe("fp-1");
+  });
+
   it("retoma el seguimiento de la ejecución activa al recargar la página", async () => {
     window.localStorage.setItem("cmg-ai-factory:active-execution-id", "exec-9");
 

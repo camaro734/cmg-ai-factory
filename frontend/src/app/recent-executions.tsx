@@ -188,8 +188,13 @@ export function RecentExecutions({ onOpen }: RecentExecutionsProps) {
   return (
     <section className="panel" aria-labelledby="recent-executions-heading">
       <div className="panel__header">
-        <h2 id="recent-executions-heading">Ejecuciones recientes</h2>
-        <span className="badge badge--neutral">
+        <div className="panel__title-group">
+          <h2 id="recent-executions-heading">Ejecuciones recientes</h2>
+          <p className="panel__subtitle">
+            Últimos lanzamientos registrados, con su estado en tiempo real.
+          </p>
+        </div>
+        <span className="badge badge--accent">
           {executions.length} {executions.length === 1 ? "ejecución" : "ejecuciones"}
         </span>
       </div>

@@ -1,5 +1,6 @@
 import { AIProvidersPanel } from "@/app/ai-providers-panel";
 import { TaskPlanner } from "@/app/task-planner";
+import { TeamPanel } from "@/app/team-panel";
 import { api } from "@/lib/api/client";
 import type { AIProvider, Project } from "@/types/api";
 
@@ -63,8 +64,13 @@ export default async function Home() {
           <>
             <section className="panel">
               <div className="panel__header">
-                <h2>Proyectos gestionados</h2>
-                <span className="badge badge--neutral">
+                <div className="panel__title-group">
+                  <h2>Proyectos gestionados</h2>
+                  <p className="panel__subtitle">
+                    Repositorios que la fábrica puede intervenir con agentes.
+                  </p>
+                </div>
+                <span className="badge badge--accent">
                   {projects.length} {projects.length === 1 ? "proyecto" : "proyectos"}
                 </span>
               </div>
@@ -97,6 +103,8 @@ export default async function Home() {
             </section>
 
             <TaskPlanner projects={projects} />
+
+            <TeamPanel />
 
             {isAdmin ? (
               aiProvidersError ? (
