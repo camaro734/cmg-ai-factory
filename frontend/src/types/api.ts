@@ -42,6 +42,44 @@ export interface Me {
   role: string;
 }
 
+// --- Refinamiento de la petición (paso previo al plan, ADR 0013) ------
+//
+// El CTO analiza la petición antes de planificar. `outcome` amplía las tres
+// salidas del análisis con `unavailable`: no es un desenlace real, sino la señal
+// de que el CTO no pudo correr (proveedor sin configurar). El cliente la trata
+// como "planifica directo, sin refinar", de modo que el paso nunca bloquea.
+
+export type RefineOutcome = "clear" | "questions" | "unfeasible" | "unavailable";
+
+export interface RefineQuestion {
+  question: string;
+  /** Opciones sugeridas (atajos clicables). Vacío = pregunta abierta. Siempre
+   * se admite texto libre además de estas. */
+  options: string[];
+}
+
+export interface RefineResult {
+  outcome: RefineOutcome;
+  /** Reformulación mejorada (solo si outcome=clear). */
+  refined_description: string | null;
+  questions: RefineQuestion[];
+  /** Por qué es inviable (solo si outcome=unfeasible). */
+  reason: string | null;
+}
+
+/** Una respuesta previa del usuario, para iterar el refinamiento. */
+export interface RefinementAnswer {
+  question: string;
+  answer: string;
+}
+
+/** Cuerpo de `POST /api/refine`. */
+export interface RefineRequestBody {
+  description: string;
+  project_hint: string;
+  answers: RefinementAnswer[];
+}
+
 export interface PlanRequest {
   description: string;
   project_hint: string;

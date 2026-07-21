@@ -23,6 +23,11 @@ from app.domain.exceptions import DomainValidationError
 from app.domain.ports.llm_provider import LLMProvider, Message
 from app.domain.ports.role_agent import (
     ProposedTask,
+    RefinementAnswer,
+    RefinementKind,
+    RefinementQuestion,
+    RequestRefinement,
+    RequestRefiner,
     RoleAgent,
     RoleAgentContext,
     RoleAgentError,
@@ -56,8 +61,35 @@ class _BreakdownModel(BaseModel):
     tasks: list[_ProposedTaskModel]
 
 
-class TaskDecomposerAgent(RoleAgent[TaskBreakdown]):
-    """CTO: convierte una `WorkRequest` ambigua en una lista de tareas concretas."""
+class _RefinementQuestionModel(BaseModel):
+    """Una pregunta de clarificación tal y como la devuelve el modelo."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str
+    options: list[str] = []
+
+
+class _RefinementModel(BaseModel):
+    """Esquema del análisis de una petición. Los campos por salida se validan
+    después, al traducirlo al contrato del dominio (`RequestRefinement`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: RefinementKind
+    refined_description: str | None = None
+    questions: list[_RefinementQuestionModel] = []
+    reason: str | None = None
+
+
+class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
+    """CTO: refina una petición y la descompone en tareas concretas.
+
+    Reúne las dos capacidades del CTO sobre un mismo `LLMProvider` y prompt de
+    sistema: `refine` (análisis previo al planner, ver ADR 0013) y `run` (la
+    descomposición). Ambas siguen el mismo patrón de validación con pydantic y un
+    único reintento; ninguna acepta una salida que no valide.
+    """
 
     role = AgentRole.CTO
 
@@ -83,6 +115,70 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown]):
             return breakdown
 
         raise RoleAgentError("El CTO no ha devuelto una descomposición válida tras el reintento.")
+
+    async def refine(
+        self,
+        context: RoleAgentContext,
+        *,
+        previous_answers: tuple[RefinementAnswer, ...] = (),
+        project_briefing: str | None = None,
+    ) -> RequestRefinement:
+        mensajes = role_agent_rules.build_refine_messages(
+            self._system_prompt,
+            context,
+            previous_answers=previous_answers,
+            project_briefing=project_briefing,
+        )
+
+        resultado = await self._provider.complete(mensajes, model=self._model)
+        refinamiento = self._try_parse_refinement(resultado.content)
+        if refinamiento is not None:
+            return refinamiento
+
+        # Mismo patrón que la descomposición: un único reintento con el recordatorio.
+        logger.info("cto_reintento_refinamiento_json", work_request_id=context.request.id)
+        reintento = [*mensajes, Message(role="user", content=_CORRECCION)]
+        resultado = await self._provider.complete(reintento, model=self._model)
+        refinamiento = self._try_parse_refinement(resultado.content)
+        if refinamiento is not None:
+            return refinamiento
+
+        raise RoleAgentError("El CTO no ha devuelto un refinamiento válido tras el reintento.")
+
+    def _try_parse_refinement(self, content: str) -> RequestRefinement | None:
+        """Valida el JSON del refinamiento y lo traduce al contrato del dominio.
+
+        Devuelve `None` —para reintentar o rendirse— si el modelo no produjo algo
+        válido, incluida una salida que mezcle campos de dos desenlaces distintos
+        (p. ej. una `clear` sin reformulación): esas incoherencias las rechaza la
+        invariante de `RequestRefinement`, y aquí cuentan como salida inválida.
+        """
+        try:
+            modelo = _RefinementModel.model_validate_json(content)
+        except ValidationError:
+            return None
+
+        try:
+            preguntas = tuple(
+                RefinementQuestion(
+                    question=pregunta.question,
+                    # Se descartan opciones en blanco: son sugerencias, no un
+                    # contrato, y una vacía solo ensuciaría la interfaz.
+                    options=tuple(o for o in pregunta.options if o.strip()),
+                )
+                for pregunta in modelo.questions
+            )
+            return RequestRefinement(
+                kind=modelo.outcome,
+                # Una cadena vacía equivale a "sin reformulación/motivo": así una
+                # `questions` que traiga `refined_description: ""` no se toma por
+                # una reformulación real y la invariante del dominio la acepta.
+                refined_description=(modelo.refined_description or None),
+                questions=preguntas,
+                reason=(modelo.reason or None),
+            )
+        except DomainValidationError:
+            return None
 
     def _try_parse(self, content: str) -> TaskBreakdown | None:
         """Valida el JSON con pydantic y lo traduce al contrato del dominio.

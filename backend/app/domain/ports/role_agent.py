@@ -114,6 +114,124 @@ class TaskBreakdown:
             )
 
 
+# --- Refinamiento: análisis del CTO antes de planificar ----------------------
+#
+# Un paso previo, opcional, al planner: el CTO lee una petición en bruto y, sin
+# descomponerla todavía, decide si está lista para planificar, si necesita
+# aclaraciones, o si no puede convertirse en tarea. Nunca provoca efectos: como
+# el resto de salidas de un agente de rol, es un dato tipado que el cliente
+# consume. No sustituye a la descomposición ni al planner determinista: solo
+# afina la descripción que después viajará a ambos.
+
+#: Tope de preguntas de clarificación en una ronda de refinamiento. Más de esto
+#: deja de ser una aclaración y se vuelve un interrogatorio; el cliente además
+#: acota el número de rondas.
+MAX_REFINEMENT_QUESTIONS = 4
+
+
+class RefinementKind(StrEnum):
+    """Las tres salidas posibles del análisis de una petición.
+
+    - `CLEAR`: la petición está lista para planificar. Trae una reformulación
+      mejorada que el usuario puede aceptar o ignorar.
+    - `QUESTIONS`: faltan datos. Trae entre 1 y `MAX_REFINEMENT_QUESTIONS`
+      preguntas concretas, cada una con opciones sugeridas cuando aplique.
+    - `UNFEASIBLE`: la petición no puede convertirse en tarea (fuera de alcance,
+      contradictoria...). Trae la explicación de por qué.
+    """
+
+    CLEAR = "clear"
+    QUESTIONS = "questions"
+    UNFEASIBLE = "unfeasible"
+
+
+@dataclass(frozen=True, slots=True)
+class RefinementQuestion:
+    """Una pregunta de clarificación. `options` son sugerencias, no un cierre.
+
+    El cliente muestra las opciones como atajos clicables, pero siempre admite
+    texto libre: por eso una lista de opciones vacía es válida (una pregunta
+    abierta), y las opciones nunca son un conjunto exhaustivo.
+    """
+
+    question: str
+    options: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.question.strip():
+            raise DomainValidationError("Una pregunta de clarificación no puede estar vacía.")
+
+
+@dataclass(frozen=True, slots=True)
+class RequestRefinement:
+    """Resultado tipado del análisis de una petición por el CTO.
+
+    Es una unión etiquetada por `kind`: cada salida usa solo sus campos y deja
+    los demás vacíos. La coherencia se valida en construcción, así que una salida
+    del modelo que mezcle campos (una `CLEAR` sin reformulación, una `QUESTIONS`
+    con más preguntas de la cuenta) se rechaza aquí y cuenta como respuesta no
+    válida, igual que en la descomposición.
+    """
+
+    kind: RefinementKind
+    refined_description: str | None = None
+    questions: tuple[RefinementQuestion, ...] = ()
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind is RefinementKind.CLEAR:
+            if self.refined_description is None or not self.refined_description.strip():
+                raise DomainValidationError(
+                    "Una petición clara debe traer una reformulación de la descripción."
+                )
+            if self.questions or self.reason is not None:
+                raise DomainValidationError(
+                    "Una petición clara no lleva preguntas ni motivo de inviabilidad."
+                )
+        elif self.kind is RefinementKind.QUESTIONS:
+            if not self.questions:
+                raise DomainValidationError(
+                    "Un refinamiento con dudas necesita al menos una pregunta."
+                )
+            if len(self.questions) > MAX_REFINEMENT_QUESTIONS:
+                raise DomainValidationError(
+                    f"Un refinamiento no puede pedir más de {MAX_REFINEMENT_QUESTIONS} preguntas."
+                )
+            if self.refined_description is not None or self.reason is not None:
+                raise DomainValidationError(
+                    "Un refinamiento con dudas no lleva reformulación ni motivo de inviabilidad."
+                )
+        else:  # UNFEASIBLE
+            if self.reason is None or not self.reason.strip():
+                raise DomainValidationError(
+                    "Una petición inviable debe explicar por qué no puede convertirse en tarea."
+                )
+            if self.refined_description is not None or self.questions:
+                raise DomainValidationError(
+                    "Una petición inviable no lleva reformulación ni preguntas."
+                )
+
+
+@dataclass(frozen=True, slots=True)
+class RefinementAnswer:
+    """Una respuesta previa del usuario a una pregunta de clarificación.
+
+    Alimenta la siguiente ronda de refinamiento: el CTO recibe el hilo de
+    preguntas y respuestas ya intercambiadas para consolidar la descripción o
+    seguir preguntando. El estado de la conversación vive en el cliente; aquí
+    solo viaja como dato de entrada.
+    """
+
+    question: str
+    answer: str
+
+    def __post_init__(self) -> None:
+        if not self.question.strip() or not self.answer.strip():
+            raise DomainValidationError(
+                "Una respuesta de refinamiento necesita pregunta y respuesta."
+            )
+
+
 # --- Resultado de seguridad: veredicto vinculante + hallazgos ---------------
 
 
@@ -218,3 +336,29 @@ class RoleAgent[TResultT](ABC):
     @abstractmethod
     async def run(self, context: RoleAgentContext) -> TResultT:
         """Lee el contexto y devuelve el resultado del rol. No provoca efectos."""
+
+
+class RequestRefiner(ABC):
+    """Analiza una petición en bruto antes de planificarla (ver `RequestRefinement`).
+
+    Es una capacidad **aparte** de `RoleAgent.run`: el CTO la implementa junto a
+    la descomposición, pero quien solo necesita refinar depende de este contrato
+    y no del resultado de la descomposición. Como `run`, es de solo lectura: su
+    única ventana al mundo es un `LLMProvider`.
+    """
+
+    @abstractmethod
+    async def refine(
+        self,
+        context: RoleAgentContext,
+        *,
+        previous_answers: tuple[RefinementAnswer, ...] = (),
+        project_briefing: str | None = None,
+    ) -> RequestRefinement:
+        """Analiza la petición del contexto y devuelve su refinamiento tipado.
+
+        `previous_answers` son las respuestas que el usuario ya dio a preguntas
+        de rondas anteriores (vacío en la primera). `project_briefing` es un
+        resumen ya seguro del proyecto elegido (stack, comandos, capacidades)
+        para que las preguntas sean informadas; `None` si no se conoce.
+        """

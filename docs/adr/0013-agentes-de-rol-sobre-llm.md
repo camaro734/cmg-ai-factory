@@ -109,3 +109,13 @@ revisor también se redacta antes de convertirse en artefacto de `reports/`.
   completo (CTO → seguridad → developer → verificaciones → revisor) y los
   endpoints HTTP que expongan estos agentes. El puerto y las implementaciones ya
   están; conectarlos al ciclo de vida es trabajo posterior.
+
+## Actualización (jul-2026)
+
+El primer endpoint HTTP de un agente de rol llegó con el **refinamiento de
+peticiones** (PR #46): `POST /orchestrator/refine` expone al CTO como paso previo
+y opcional al planner. Añade una segunda capacidad al CTO (`RequestRefiner.refine`,
+junto a la descomposición), con el mismo patrón de validación pydantic + reintento
+único, y respeta las restricciones de este ADR: solo lee su contexto, degrada al
+stub sin credencial y nunca provoca efectos. Sigue pendiente el resto de lo que
+esta fase dejó fuera.

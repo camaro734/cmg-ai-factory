@@ -799,6 +799,19 @@ a:hover {
   background: linear-gradient(150deg, var(--brand-teal-500), var(--brand-teal-600));
 }
 
+/* Acción discreta: p. ej. "planificar sin refinar". Sin relleno, para no
+   competir con la acción principal. */
+.button--ghost {
+  background: transparent;
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+}
+
+.button--ghost:hover:not(:disabled) {
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+}
+
 /* =========================================================================
    Alertas
    ========================================================================= */
@@ -833,6 +846,112 @@ a:hover {
   background: var(--color-risk-medium-bg);
   color: var(--color-risk-medium-text);
   border-color: color-mix(in srgb, var(--color-risk-medium-text) 30%, transparent);
+}
+
+/* =========================================================================
+   Refinamiento de la petición (paso previo al plan, ADR 0013)
+   ========================================================================= */
+
+.refine {
+  margin-top: var(--space-5);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.refine__title {
+  font-size: var(--text-lg);
+}
+
+.refine__hint {
+  color: var(--color-text-muted);
+  font-size: var(--text-base);
+}
+
+.refine__question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.refine__question-text {
+  font-weight: 600;
+}
+
+.refine__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Opción sugerida de una pregunta: un atajo clicable, no una respuesta cerrada. */
+.chip {
+  font: inherit;
+  font-size: var(--text-sm);
+  padding: 0.3rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.chip:hover {
+  background: var(--color-surface-sunken);
+}
+
+.chip--selected {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-weight: 600;
+}
+
+.refine__choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.refine__choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  cursor: pointer;
+}
+
+.refine__choice--active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.refine__choice-tag {
+  grid-column: 2;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.refine__choice-text {
+  grid-column: 2;
+  white-space: pre-wrap;
+}
+
+.refine__final {
+  white-space: pre-wrap;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
 }
 
 /* =========================================================================

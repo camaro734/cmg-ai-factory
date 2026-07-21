@@ -14,6 +14,8 @@ import type {
   Pipeline,
   PlanRequest,
   ProjectListResponse,
+  RefineRequestBody,
+  RefineResult,
   RunAgentRequest,
   RunStatus,
   SetAIProviderCredentialRequest,
@@ -135,6 +137,10 @@ export const api = {
   listProjects: () => get<ProjectListResponse>("/api/v1/projects"),
   createPlan: (payload: PlanRequest) =>
     post<ExecutionPlan>("/api/v1/orchestrator/plan", payload),
+  // Refinamiento del CTO antes de planificar. Nunca bloquea: si el proveedor no
+  // está configurado, el backend responde outcome="unavailable" con 200.
+  refineRequest: (payload: RefineRequestBody) =>
+    post<RefineResult>("/api/v1/orchestrator/refine", payload),
   createExecution: (payload: CreateExecutionRequest) =>
     post<Execution>("/api/v1/executions", payload),
   listExecutions: () => get<ExecutionListResponse>("/api/v1/executions"),
