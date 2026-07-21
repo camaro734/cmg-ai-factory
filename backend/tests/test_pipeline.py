@@ -111,6 +111,32 @@ class EjecutorComandoFalso(CommandExecutor):
         )
 
 
+class EjecutorComandoQueSana(CommandExecutor):
+    """`typecheck-cmd` falla las primeras `falla_typecheck_veces` veces; luego pasa.
+
+    Simula un test rojo que el developer arregla: la primera ronda (o las
+    primeras) lo dejan en rojo, y una corrección posterior lo pone en verde.
+    `lint-cmd` (preflight y verificación) siempre pasa.
+    """
+
+    def __init__(self, falla_typecheck_veces: int) -> None:
+        self.invocaciones: list[CommandInvocation] = []
+        self._restantes = falla_typecheck_veces
+
+    def run(self, invocation: CommandInvocation) -> RawCommandResult:
+        self.invocaciones.append(invocation)
+        if invocation.argv[0] == "typecheck-cmd" and self._restantes > 0:
+            self._restantes -= 1
+            return RawCommandResult(
+                exit_code=1,
+                timed_out=False,
+                stdout="",
+                stderr="type error: foo.py:3 falta un import",
+                duration_ms=5,
+            )
+        return RawCommandResult(exit_code=0, timed_out=False, stdout="", stderr="", duration_ms=5)
+
+
 class AgenteSeguridadFalso(RoleAgent[SecurityVerdict]):
     role = AgentRole.SECURITY
 
@@ -126,6 +152,21 @@ class AgenteSeguridadFalso(RoleAgent[SecurityVerdict]):
         if self._falla_con is not None:
             raise RoleAgentError(self._falla_con)
         return self._verdict
+
+
+class AgenteSeguridadPorLlamada(RoleAgent[SecurityVerdict]):
+    """Devuelve un veredicto distinto por cada llamada, en orden."""
+
+    role = AgentRole.SECURITY
+
+    def __init__(self, veredictos: list[SecurityVerdict]) -> None:
+        self.llamadas = 0
+        self._veredictos = veredictos
+
+    async def run(self, context: RoleAgentContext) -> SecurityVerdict:
+        veredicto = self._veredictos[min(self.llamadas, len(self._veredictos) - 1)]
+        self.llamadas += 1
+        return veredicto
 
 
 class AgenteRevisorFalso(RoleAgent[ReviewReport]):
@@ -284,6 +325,7 @@ def _construir_pipeline(
     forja: GitProvider,
     diff_reader: WorkspaceDiffReader,
     delivery_enabled: bool,
+    max_repairs: int = 0,
 ) -> RunPipeline:
     return RunPipeline(
         catalogo,
@@ -308,6 +350,7 @@ def _construir_pipeline(
         agent_timeout_seconds=900,
         agent_max_budget_usd=5.0,
         delivery_enabled=delivery_enabled,
+        max_repairs=max_repairs,
     )
 
 
@@ -340,6 +383,7 @@ def entorno(
         publicador: GitPublisher | None = None,
         forja: GitProvider | None = None,
         delivery_enabled: bool = False,
+        max_repairs: int = 0,
     ) -> RunPipeline:
         return _construir_pipeline(
             catalogo=catalogo_temporal,
@@ -359,6 +403,7 @@ def entorno(
             forja=forja or ForjaFalsa(),
             diff_reader=LocalWorkspaceDiffReader(),
             delivery_enabled=delivery_enabled,
+            max_repairs=max_repairs,
         )
 
     return {
@@ -701,3 +746,195 @@ def test_un_segundo_pipeline_sobre_la_misma_ejecucion_se_rechaza(
 
     with pytest.raises(ConflictError):
         _lanzar(entorno, pipeline)
+
+
+# --- Bucle de corrección automática (ADR 0015) ------------------------------
+
+
+def test_fallo_luego_correccion_termina_en_awaiting_approval_en_ronda_1(
+    entorno: dict[str, object],
+) -> None:
+    """qa rojo en la ronda inicial, verde en la corrección 1: el pipeline no muere."""
+    fabricar = entorno["fabricar"]
+    agente = EjecutorAgenteFalso()
+    comandos = EjecutorComandoQueSana(falla_typecheck_veces=1)
+    pipeline = fabricar(agente=agente, comandos=comandos, max_repairs=2)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert ejecucion.status is ExecutionStatus.AWAITING_APPROVAL
+    assert registro.resolved_attempt == 1
+    # La ronda inicial refleja el rojo; la corrección 1, el verde.
+    assert registro.phase(PipelinePhaseName.QA).status is PipelinePhaseStatus.FAILED
+    assert len(registro.repairs) == 1
+    correccion = registro.repairs[0]
+    assert correccion.attempt == 1
+    assert correccion.phase(PipelinePhaseName.DEVELOPER).status is PipelinePhaseStatus.SUCCEEDED
+    assert correccion.phase(PipelinePhaseName.QA).status is PipelinePhaseStatus.SUCCEEDED
+    assert correccion.passed
+    # Revisor y entrega corren una vez, al final, sobre el estado ya verde.
+    assert registro.phase(PipelinePhaseName.REVIEWER).status is PipelinePhaseStatus.SUCCEEDED
+
+    # El prompt de corrección lleva la tarea original y los fallos concretos, y no
+    # es el prompt inicial. La salida cruda viaja en el prompt, nunca en el registro.
+    assert len(agente.invocaciones) == 2
+    prompt_correccion = agente.invocaciones[1].prompt
+    assert "FALLOS A CORREGIR" in prompt_correccion
+    assert "type error: foo.py:3 falta un import" in prompt_correccion
+    assert DESCRIPCION in prompt_correccion
+
+
+def test_exito_en_la_ronda_2_tras_dos_rojos(entorno: dict[str, object]) -> None:
+    """Rojo en la inicial y en la corrección 1; verde en la corrección 2."""
+    fabricar = entorno["fabricar"]
+    comandos = EjecutorComandoQueSana(falla_typecheck_veces=2)
+    pipeline = fabricar(comandos=comandos, max_repairs=2)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert registro.resolved_attempt == 2
+    assert len(registro.repairs) == 2
+    assert registro.repairs[0].phase(PipelinePhaseName.QA).status is PipelinePhaseStatus.FAILED
+    assert registro.repairs[1].phase(PipelinePhaseName.QA).status is PipelinePhaseStatus.SUCCEEDED
+
+
+def test_agotadas_las_rondas_termina_en_failed_con_historial(
+    entorno: dict[str, object],
+) -> None:
+    """typecheck siempre rojo: agotadas las 2 rondas, falla con el historial completo."""
+    fabricar = entorno["fabricar"]
+    comandos = EjecutorComandoFalso(fallan={"typecheck-cmd"})
+    pipeline = fabricar(comandos=comandos, max_repairs=2, delivery_enabled=True)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    assert registro.resolved_attempt is None
+    # Se intentaron exactamente las dos rondas, y todas quedan en rojo, persistidas.
+    assert len(registro.repairs) == 2
+    for correccion in registro.repairs:
+        assert correccion.phase(PipelinePhaseName.QA).status is PipelinePhaseStatus.FAILED
+    # No se entrega nada y el cierre queda saltado.
+    assert registro.phase(PipelinePhaseName.REVIEWER).status is PipelinePhaseStatus.SKIPPED
+    assert registro.phase(PipelinePhaseName.DELIVERY).status is PipelinePhaseStatus.SKIPPED
+    assert "2 rondas de corrección" in registro.failure_reason
+
+
+def test_un_veto_de_seguridad_nunca_entra_al_bucle(entorno: dict[str, object]) -> None:
+    """Un veto en la ronda inicial es parada definitiva: ni una ronda de corrección."""
+    fabricar = entorno["fabricar"]
+    veto = SecurityVerdict(
+        decision=SecurityDecision.VETO,
+        findings=(
+            SecurityFinding(kind=SecurityFindingKind.EXPOSED_SECRET, detail="una clave en claro"),
+        ),
+    )
+    pipeline = fabricar(  # type: ignore[operator]
+        seguridad=AgenteSeguridadFalso(veto), max_repairs=2
+    )
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.SECURITY_VETOED
+    # El veto no es un test rojo: no se reintenta. Cero rondas de corrección.
+    assert registro.repairs == ()
+    assert registro.resolved_attempt is None
+
+
+def test_un_veto_durante_una_correccion_detiene_definitivamente(
+    entorno: dict[str, object],
+) -> None:
+    """qa rojo entra al bucle; si seguridad veta la corrección, es parada definitiva."""
+    fabricar = entorno["fabricar"]
+    veto = SecurityVerdict(
+        decision=SecurityDecision.VETO,
+        findings=(
+            SecurityFinding(kind=SecurityFindingKind.EXPOSED_SECRET, detail="clave en el fix"),
+        ),
+    )
+    # Aprueba en la ronda inicial; veta en la corrección 1.
+    seguridad = AgenteSeguridadPorLlamada(
+        [SecurityVerdict(decision=SecurityDecision.APPROVE), veto]
+    )
+    comandos = EjecutorComandoQueSana(falla_typecheck_veces=1)
+    pipeline = fabricar(seguridad=seguridad, comandos=comandos, max_repairs=2)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.SECURITY_VETOED
+    assert ejecucion.status is ExecutionStatus.SECURITY_VETOED
+    assert registro.resolved_attempt is None
+    # La ronda de corrección quedó vetada en su fase de seguridad, y no se verificó.
+    assert len(registro.repairs) == 1
+    correccion = registro.repairs[0]
+    assert correccion.phase(PipelinePhaseName.SECURITY).status is PipelinePhaseStatus.VETOED
+    assert correccion.phase(PipelinePhaseName.VERIFICATIONS).status is PipelinePhaseStatus.SKIPPED
+    # El nivel superior refleja el veto vinculante y sus hallazgos.
+    assert registro.security is not None and registro.security.decision == "veto"
+
+
+def test_presupuesto_respetado_por_ronda_y_acumulado(entorno: dict[str, object]) -> None:
+    """Cada ronda del developer respeta el tope por ronda; el coste se acumula."""
+    fabricar = entorno["fabricar"]
+    agente = EjecutorAgenteFalso()
+    comandos = EjecutorComandoQueSana(falla_typecheck_veces=1)
+    pipeline = fabricar(agente=agente, comandos=comandos, max_repairs=2)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    # Dos invocaciones del developer (inicial + 1 corrección), cada una con el
+    # MISMO tope por ronda (5.00) en su argv: el bucle no afloja el presupuesto.
+    assert len(agente.invocaciones) == 2
+    for invocacion in agente.invocaciones:
+        assert "--max-budget-usd" in invocacion.argv
+        indice = invocacion.argv.index("--max-budget-usd")
+        assert invocacion.argv[indice + 1] == "5.00"
+    # El coste acumulado es la suma de los topes asignados: 2 × 5.00.
+    assert registro.budget_usd == pytest.approx(10.0)
+
+
+def test_las_rondas_se_persisten_con_su_agent_run_propio(
+    entorno: dict[str, object], agent_run_registry: JsonAgentRunRegistry
+) -> None:
+    """Cada ronda deja su propio AgentRunRecord y se persiste con sus fases."""
+    fabricar = entorno["fabricar"]
+    comandos = EjecutorComandoQueSana(falla_typecheck_veces=1)
+    pipeline = fabricar(comandos=comandos, max_repairs=2)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    # La ronda de corrección tiene su propio developer, distinto del inicial.
+    correccion = registro.repairs[0]
+    assert correccion.developer_agent_run_id is not None
+    assert correccion.developer_agent_run_id != registro.developer_agent_run_id
+    # Ambos figuran en el registro de agent-runs.
+    runs = {
+        r.agent_run_id.value for r in agent_run_registry.list_all() if r.execution_id == exec_id
+    }
+    assert registro.developer_agent_run_id in runs
+    assert correccion.developer_agent_run_id in runs
+    # El registro sobrevive a una relectura desde disco (persistencia real).
+    releido = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert releido.repairs[0].verifications  # la salida cruda no; el estado sí

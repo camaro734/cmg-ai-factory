@@ -24,6 +24,7 @@ from app.domain.entities.pipeline import (
     PipelinePhaseStatus,
     PipelineRun,
     PipelineStatus,
+    RepairRound,
     ReportArtifact,
     SecurityFindingRecord,
     SecurityOutcome,
@@ -127,15 +128,87 @@ def _to_model(record: PipelineRun) -> PipelineRunModel:
             }
         ),
         warnings=list(record.warnings),
+        repairs=[_repair_to_dict(r) for r in record.repairs],
+        resolved_attempt=record.resolved_attempt,
+        budget_usd=record.budget_usd,
         record_version=RECORD_VERSION,
+    )
+
+
+def _repair_to_dict(ronda: RepairRound) -> dict[str, Any]:
+    return {
+        "attempt": ronda.attempt,
+        "phases": [
+            {
+                "name": phase.name.value,
+                "status": phase.status.value,
+                "detail": phase.detail,
+                "started_at": None if phase.started_at is None else phase.started_at.isoformat(),
+                "finished_at": None if phase.finished_at is None else phase.finished_at.isoformat(),
+            }
+            for phase in ronda.phases
+        ],
+        "developer_agent_run_id": ronda.developer_agent_run_id,
+        "security": (
+            None
+            if ronda.security is None
+            else {
+                "decision": ronda.security.decision,
+                "findings": [{"kind": f.kind, "detail": f.detail} for f in ronda.security.findings],
+            }
+        ),
+        "verifications": [
+            {"name": v.name, "status": v.status, "exit_code": v.exit_code}
+            for v in ronda.verifications
+        ],
+        "changes": _changes_to_dict(ronda.changes),
+    }
+
+
+def _repairs_from(value: object) -> tuple[RepairRound, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        RepairRound(
+            attempt=int(ronda["attempt"]),
+            phases=_phases_from(ronda["phases"]),
+            developer_agent_run_id=(
+                None
+                if ronda.get("developer_agent_run_id") is None
+                else str(ronda["developer_agent_run_id"])
+            ),
+            security=_security_from(ronda.get("security")),
+            verifications=tuple(
+                VerificationRecord(
+                    name=str(v["name"]),
+                    status=str(v["status"]),
+                    exit_code=(None if v.get("exit_code") is None else int(v["exit_code"])),
+                )
+                for v in (ronda.get("verifications") or ())
+            ),
+            changes=_changes_from(ronda.get("changes")),
+        )
+        for ronda in value
+    )
+
+
+def _security_from(value: object) -> SecurityOutcome | None:
+    if not isinstance(value, dict):
+        return None
+    return SecurityOutcome(
+        decision=str(value["decision"]),
+        findings=tuple(
+            SecurityFindingRecord(kind=str(f["kind"]), detail=str(f["detail"]))
+            for f in value.get("findings", ())
+        ),
     )
 
 
 def _to_entity(model: PipelineRunModel) -> PipelineRun | None:
     try:
-        security = model.security
         report = model.report
         pull_request = model.pull_request
+        resolved = model.resolved_attempt
         return PipelineRun(
             execution_id=model.execution_id,
             project_key=ProjectKey(model.project_key),
@@ -148,17 +221,7 @@ def _to_entity(model: PipelineRunModel) -> PipelineRun | None:
             failure_reason=model.failure_reason,
             developer_agent_run_id=model.developer_agent_run_id,
             phases=_phases_from(model.phases),
-            security=(
-                None
-                if not isinstance(security, dict)
-                else SecurityOutcome(
-                    decision=str(security["decision"]),
-                    findings=tuple(
-                        SecurityFindingRecord(kind=str(f["kind"]), detail=str(f["detail"]))
-                        for f in security.get("findings", ())
-                    ),
-                )
-            ),
+            security=_security_from(model.security),
             verifications=tuple(
                 VerificationRecord(
                     name=str(v["name"]),
@@ -184,6 +247,9 @@ def _to_entity(model: PipelineRunModel) -> PipelineRun | None:
                 )
             ),
             warnings=tuple(str(w) for w in (model.warnings or ())),
+            repairs=_repairs_from(model.repairs),
+            resolved_attempt=(None if resolved is None else int(resolved)),
+            budget_usd=float(model.budget_usd or 0.0),
         )
     except (DomainValidationError, KeyError, TypeError, ValueError) as exc:
         logger.warning(

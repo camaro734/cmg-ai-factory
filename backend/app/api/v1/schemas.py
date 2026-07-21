@@ -12,7 +12,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.domain.entities.agent import AgentRole
-from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
+from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus, WorkspaceChanges
 from app.domain.entities.ai_provider import (
     MAX_RETRIES,
     MAX_TIMEOUT_SECONDS,
@@ -34,9 +34,12 @@ from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
 from app.domain.entities.pipeline import (
     PipelinePhaseName,
+    PipelinePhaseResult,
     PipelinePhaseStatus,
     PipelineRun,
     PipelineStatus,
+    SecurityOutcome,
+    VerificationRecord,
 )
 from app.domain.entities.pr_review import PullRequestReview, PullRequestReviewVerdict
 from app.domain.entities.project_command import ProjectCommandSet
@@ -1037,6 +1040,17 @@ class ReportArtifactResponse(BaseModel):
     markdown: str
 
 
+class RepairRoundResponse(BaseModel):
+    """Una ronda de corrección automática y su salida tipada (ADR 0015)."""
+
+    attempt: int
+    phases: list[PipelinePhaseResponse]
+    developer_agent_run_id: str | None
+    security: SecurityOutcomeResponse | None
+    verifications: list[VerificationResponse]
+    changes: WorkspaceChangesResponse | None
+
+
 class PipelineResponse(BaseModel):
     execution_id: str
     project_key: ProjectKey
@@ -1055,6 +1069,9 @@ class PipelineResponse(BaseModel):
     report: ReportArtifactResponse | None
     pull_request: PullRequestResponse | None
     warnings: list[str]
+    repairs: list[RepairRoundResponse]
+    resolved_attempt: int | None
+    budget_usd: float
 
     @classmethod
     def from_entity(cls, record: PipelineRun) -> PipelineResponse:
@@ -1063,50 +1080,16 @@ class PipelineResponse(BaseModel):
             project_key=record.project_key,
             branch=record.branch,
             status=record.status,
-            phases=[
-                PipelinePhaseResponse(
-                    name=phase.name,
-                    status=phase.status,
-                    detail=phase.detail,
-                    started_at=phase.started_at,
-                    finished_at=phase.finished_at,
-                )
-                for phase in record.phases
-            ],
+            phases=[_phase_response(phase) for phase in record.phases],
             started_at=record.started_at,
             updated_at=record.updated_at,
             finished_at=record.finished_at,
             requested_by=record.requested_by,
             failure_reason=record.failure_reason,
             developer_agent_run_id=record.developer_agent_run_id,
-            security=(
-                None
-                if record.security is None
-                else SecurityOutcomeResponse(
-                    decision=record.security.decision,
-                    findings=[
-                        SecurityFindingResponse(kind=f.kind, detail=f.detail)
-                        for f in record.security.findings
-                    ],
-                )
-            ),
-            verifications=[
-                VerificationResponse(name=v.name, status=v.status, exit_code=v.exit_code)
-                for v in record.verifications
-            ],
-            changes=(
-                None
-                if record.changes is None
-                else WorkspaceChangesResponse(
-                    files_modified=record.changes.files_modified,
-                    files_created=record.changes.files_created,
-                    files_deleted=record.changes.files_deleted,
-                    lines_added=record.changes.lines_added,
-                    lines_removed=record.changes.lines_removed,
-                    paths=list(record.changes.paths),
-                    paths_truncated=record.changes.paths_truncated,
-                )
-            ),
+            security=_security_response(record.security),
+            verifications=_verifications_response(record.verifications),
+            changes=_changes_response(record.changes),
             report=(
                 None
                 if record.report is None
@@ -1120,4 +1103,59 @@ class PipelineResponse(BaseModel):
                 else PullRequestResponse.from_entity(record.pull_request)
             ),
             warnings=list(record.warnings),
+            repairs=[
+                RepairRoundResponse(
+                    attempt=ronda.attempt,
+                    phases=[_phase_response(phase) for phase in ronda.phases],
+                    developer_agent_run_id=ronda.developer_agent_run_id,
+                    security=_security_response(ronda.security),
+                    verifications=_verifications_response(ronda.verifications),
+                    changes=_changes_response(ronda.changes),
+                )
+                for ronda in record.repairs
+            ],
+            resolved_attempt=record.resolved_attempt,
+            budget_usd=record.budget_usd,
         )
+
+
+def _phase_response(phase: PipelinePhaseResult) -> PipelinePhaseResponse:
+    return PipelinePhaseResponse(
+        name=phase.name,
+        status=phase.status,
+        detail=phase.detail,
+        started_at=phase.started_at,
+        finished_at=phase.finished_at,
+    )
+
+
+def _security_response(security: SecurityOutcome | None) -> SecurityOutcomeResponse | None:
+    if security is None:
+        return None
+    return SecurityOutcomeResponse(
+        decision=security.decision,
+        findings=[SecurityFindingResponse(kind=f.kind, detail=f.detail) for f in security.findings],
+    )
+
+
+def _verifications_response(
+    verifications: tuple[VerificationRecord, ...],
+) -> list[VerificationResponse]:
+    return [
+        VerificationResponse(name=v.name, status=v.status, exit_code=v.exit_code)
+        for v in verifications
+    ]
+
+
+def _changes_response(changes: WorkspaceChanges | None) -> WorkspaceChangesResponse | None:
+    if changes is None:
+        return None
+    return WorkspaceChangesResponse(
+        files_modified=changes.files_modified,
+        files_created=changes.files_created,
+        files_deleted=changes.files_deleted,
+        lines_added=changes.lines_added,
+        lines_removed=changes.lines_removed,
+        paths=list(changes.paths),
+        paths_truncated=changes.paths_truncated,
+    )

@@ -28,6 +28,7 @@ from app.domain.entities.pipeline import (
     PipelinePhaseStatus,
     PipelineRun,
     PipelineStatus,
+    RepairRound,
     ReportArtifact,
     SecurityFindingRecord,
     SecurityOutcome,
@@ -131,6 +132,97 @@ class JsonPipelineRegistry(PipelineRegistry):
             return None
 
 
+def _phases_to_list(phases: tuple[PipelinePhaseResult, ...]) -> list[dict[str, object]]:
+    return [
+        {
+            "name": phase.name.value,
+            "status": phase.status.value,
+            "detail": phase.detail,
+            "started_at": None if phase.started_at is None else phase.started_at.isoformat(),
+            "finished_at": None if phase.finished_at is None else phase.finished_at.isoformat(),
+        }
+        for phase in phases
+    ]
+
+
+def _phases_from(value: Any) -> tuple[PipelinePhaseResult, ...]:
+    return tuple(
+        PipelinePhaseResult(
+            name=PipelinePhaseName(str(fase["name"])),
+            status=PipelinePhaseStatus(str(fase["status"])),
+            detail=_str_or_none(fase.get("detail")),
+            started_at=_datetime_or_none(fase.get("started_at")),
+            finished_at=_datetime_or_none(fase.get("finished_at")),
+        )
+        for fase in value
+    )
+
+
+def _security_to_dict(security: SecurityOutcome | None) -> dict[str, object] | None:
+    if security is None:
+        return None
+    return {
+        "decision": security.decision,
+        "findings": [{"kind": f.kind, "detail": f.detail} for f in security.findings],
+    }
+
+
+def _security_from(value: object) -> SecurityOutcome | None:
+    if not isinstance(value, dict):
+        return None
+    return SecurityOutcome(
+        decision=str(value["decision"]),
+        findings=tuple(
+            SecurityFindingRecord(kind=str(f["kind"]), detail=str(f["detail"]))
+            for f in value.get("findings", ())
+        ),
+    )
+
+
+def _verifications_to_list(
+    verifications: tuple[VerificationRecord, ...],
+) -> list[dict[str, object]]:
+    return [{"name": v.name, "status": v.status, "exit_code": v.exit_code} for v in verifications]
+
+
+def _verifications_from(value: Any) -> tuple[VerificationRecord, ...]:
+    return tuple(
+        VerificationRecord(
+            name=str(v["name"]),
+            status=str(v["status"]),
+            exit_code=(None if v.get("exit_code") is None else int(v["exit_code"])),
+        )
+        for v in (value or ())
+    )
+
+
+def _repair_to_dict(ronda: RepairRound) -> dict[str, object]:
+    return {
+        "attempt": ronda.attempt,
+        "phases": _phases_to_list(ronda.phases),
+        "developer_agent_run_id": ronda.developer_agent_run_id,
+        "security": _security_to_dict(ronda.security),
+        "verifications": _verifications_to_list(ronda.verifications),
+        "changes": _changes_to_dict(ronda.changes),
+    }
+
+
+def _repairs_from(value: object) -> tuple[RepairRound, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        RepairRound(
+            attempt=int(ronda["attempt"]),
+            phases=_phases_from(ronda["phases"]),
+            developer_agent_run_id=_str_or_none(ronda.get("developer_agent_run_id")),
+            security=_security_from(ronda.get("security")),
+            verifications=_verifications_from(ronda.get("verifications")),
+            changes=_changes_from(ronda.get("changes")),
+        )
+        for ronda in value
+    )
+
+
 def _to_dict(record: PipelineRun) -> dict[str, object]:
     return {
         "managed_by": MANAGED_BY,
@@ -146,30 +238,9 @@ def _to_dict(record: PipelineRun) -> dict[str, object]:
         "failure_reason": record.failure_reason,
         "warnings": list(record.warnings),
         "developer_agent_run_id": record.developer_agent_run_id,
-        "phases": [
-            {
-                "name": phase.name.value,
-                "status": phase.status.value,
-                "detail": phase.detail,
-                "started_at": None if phase.started_at is None else phase.started_at.isoformat(),
-                "finished_at": None if phase.finished_at is None else phase.finished_at.isoformat(),
-            }
-            for phase in record.phases
-        ],
-        "security": (
-            None
-            if record.security is None
-            else {
-                "decision": record.security.decision,
-                "findings": [
-                    {"kind": f.kind, "detail": f.detail} for f in record.security.findings
-                ],
-            }
-        ),
-        "verifications": [
-            {"name": v.name, "status": v.status, "exit_code": v.exit_code}
-            for v in record.verifications
-        ],
+        "phases": _phases_to_list(record.phases),
+        "security": _security_to_dict(record.security),
+        "verifications": _verifications_to_list(record.verifications),
         "changes": _changes_to_dict(record.changes),
         "report": (
             None
@@ -186,13 +257,16 @@ def _to_dict(record: PipelineRun) -> dict[str, object]:
                 "branch": record.pull_request.branch,
             }
         ),
+        "repairs": [_repair_to_dict(r) for r in record.repairs],
+        "resolved_attempt": record.resolved_attempt,
+        "budget_usd": record.budget_usd,
     }
 
 
 def _from_dict(datos: dict[str, Any]) -> PipelineRun:
-    security_bruta = datos.get("security")
     report_bruto = datos.get("report")
     pr_bruto = datos.get("pull_request")
+    resolved = datos.get("resolved_attempt")
     return PipelineRun(
         execution_id=str(datos["execution_id"]),
         project_key=ProjectKey(str(datos["project_key"])),
@@ -205,35 +279,9 @@ def _from_dict(datos: dict[str, Any]) -> PipelineRun:
         failure_reason=_str_or_none(datos.get("failure_reason")),
         warnings=tuple(str(w) for w in datos.get("warnings", ())),
         developer_agent_run_id=_str_or_none(datos.get("developer_agent_run_id")),
-        phases=tuple(
-            PipelinePhaseResult(
-                name=PipelinePhaseName(str(fase["name"])),
-                status=PipelinePhaseStatus(str(fase["status"])),
-                detail=_str_or_none(fase.get("detail")),
-                started_at=_datetime_or_none(fase.get("started_at")),
-                finished_at=_datetime_or_none(fase.get("finished_at")),
-            )
-            for fase in datos["phases"]
-        ),
-        security=(
-            None
-            if not isinstance(security_bruta, dict)
-            else SecurityOutcome(
-                decision=str(security_bruta["decision"]),
-                findings=tuple(
-                    SecurityFindingRecord(kind=str(f["kind"]), detail=str(f["detail"]))
-                    for f in security_bruta.get("findings", ())
-                ),
-            )
-        ),
-        verifications=tuple(
-            VerificationRecord(
-                name=str(v["name"]),
-                status=str(v["status"]),
-                exit_code=(None if v.get("exit_code") is None else int(v["exit_code"])),
-            )
-            for v in datos.get("verifications", ())
-        ),
+        phases=_phases_from(datos["phases"]),
+        security=_security_from(datos.get("security")),
+        verifications=_verifications_from(datos.get("verifications")),
         changes=_changes_from(datos.get("changes")),
         report=(
             None
@@ -252,6 +300,9 @@ def _from_dict(datos: dict[str, Any]) -> PipelineRun:
                 branch=str(pr_bruto["branch"]),
             )
         ),
+        repairs=_repairs_from(datos.get("repairs")),
+        resolved_attempt=(None if resolved is None else int(resolved)),
+        budget_usd=float(datos.get("budget_usd", 0.0)),
     )
 
 

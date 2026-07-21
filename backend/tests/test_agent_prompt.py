@@ -166,3 +166,38 @@ def test_las_fases_salen_de_un_conjunto_cerrado() -> None:
     for paso in FASES:
         assert paso.kind.value in prompt
         assert paso.kind.value in {kind.value for kind in PlanStepKind}
+
+
+# --- Prompt de corrección (ADR 0015) ---------------------------------------
+
+
+def test_el_prompt_de_correccion_lleva_tarea_original_y_fallos() -> None:
+    prompt = agent_prompt.build_repair_prompt(
+        project_key=ProjectKey.ERP,
+        branch="ai/task/x",
+        steps=FASES,
+        description="Añade un endpoint de salud.",
+        failures="### Verificación 'typecheck' — FALLÓ\nfoo.py:3 falta un import",
+    )
+    # La tarea original va delimitada como datos, no concatenada a las reglas.
+    assert agent_prompt.DESCRIPTION_FENCE in prompt
+    assert "Añade un endpoint de salud." in prompt
+    # Los fallos van en su propio bloque delimitado.
+    assert agent_prompt.FAILURES_FENCE in prompt
+    assert "foo.py:3 falta un import" in prompt
+    # Instruye corregir sin rehacer, y repite las reglas al final.
+    assert "NO empieces de cero" in prompt
+    assert "no hagas commit" in prompt
+
+
+def test_el_prompt_de_correccion_no_lleva_rutas_absolutas() -> None:
+    """Como el inicial, no recibe ni una ruta: el agente ya está dentro del workspace."""
+    prompt = agent_prompt.build_repair_prompt(
+        project_key=ProjectKey.ERP,
+        branch="ai/task/x",
+        steps=FASES,
+        description="Haz algo.",
+        failures="algo falló",
+    )
+    assert "/opt/" not in prompt
+    assert "/home/" not in prompt

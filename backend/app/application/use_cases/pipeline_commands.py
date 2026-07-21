@@ -42,13 +42,14 @@ from app.core.exceptions import ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
-from app.domain.entities.command_run import CommandRunStatus
+from app.domain.entities.command_run import CommandOutput, CommandRunStatus
 from app.domain.entities.execution import ExecutionId, ExecutionRecord, ExecutionStatus
 from app.domain.entities.pipeline import (
     PipelinePhaseName,
     PipelinePhaseStatus,
     PipelineRun,
     PipelineStatus,
+    RepairRound,
     ReportArtifact,
     SecurityFindingRecord,
     SecurityOutcome,
@@ -173,6 +174,10 @@ PIPELINE_INTERRUPTED = (
     "El pipeline se interrumpió (reinicio del backend). No se reanuda "
     "automáticamente: la ejecución queda en 'failed' con la última fase completada."
 )
+REPAIRS_EXHAUSTED = (
+    "Agotadas las {n} rondas de corrección sin lograr que las verificaciones pasen. "
+    "El pipeline se detiene con el historial completo de intentos."
+)
 
 
 class _Halt(Exception):  # noqa: N818 - control de flujo interno, no un error hacia fuera
@@ -241,6 +246,7 @@ class RunPipeline:
         agent_max_budget_usd: float,
         *,
         delivery_enabled: bool,
+        max_repairs: int = 0,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -264,6 +270,7 @@ class RunPipeline:
         self._agent_timeout_seconds = agent_timeout_seconds
         self._agent_max_budget_usd = agent_max_budget_usd
         self._delivery_enabled = delivery_enabled
+        self._max_repairs = max_repairs
 
     # --- Lanzamiento en segundo plano ---------------------------------------
 
@@ -484,11 +491,24 @@ class RunPipeline:
             record = self._phase_prepare_workspace(record)
             record = self._phase_preflight(prep, record)
             record, developer_run = self._phase_developer(prep, record, requested_by)
+            record = self._charge_budget(record)
             record = await self._phase_security(prep, record, execution)
-            record = self._phase_verifications(prep, record)
-            record = self._phase_qa(record)
-            record = await self._phase_reviewer(prep, record)
-            record = await self._phase_delivery(prep, record, execution, developer_run)
+            record, fallos = self._phase_verifications(prep, record)
+            record, qa_ok = self._phase_qa(record)
+
+            final_developer_run = developer_run
+            final_verifications = record.verifications
+            if qa_ok:
+                record = self._resolve_at(record, 0)
+            else:
+                # qa rechaza: no se muere: entra el bucle de corrección (ADR 0015).
+                # Un veto, un timeout o un fallo del developer NUNCA llegan aquí —
+                # son paradas duras que ya lanzaron `_Halt` antes—.
+                record, final_developer_run, final_verifications = await self._repair_loop(
+                    prep, record, execution, requested_by, fallos
+                )
+            record = await self._phase_reviewer(prep, record, final_verifications)
+            record = await self._phase_delivery(prep, record, execution, final_developer_run)
             self._succeed(record, execution)
         except _Halt as halt:
             self._pipelines.update(halt.record)
@@ -527,7 +547,7 @@ class RunPipeline:
                 detail="El proyecto no declara un comando de preflight.",
             )
 
-        estado = self._run_command(prep, nombre)
+        estado, _ = self._run_command(prep, nombre)
         if estado is not CommandRunStatus.SUCCEEDED:
             record = self._end_phase(
                 record,
@@ -542,7 +562,12 @@ class RunPipeline:
         self, prep: _Prepared, record: PipelineRun, requested_by: str
     ) -> tuple[PipelineRun, AgentRunRecord]:
         record = self._start_phase(record, PipelinePhaseName.DEVELOPER)
-        run = self._run_developer(prep, requested_by)
+        run = self._run_developer(
+            prep,
+            requested_by,
+            invocation=prep.invocation,
+            run_request_id=f"pipeline--{prep.execution.execution_id.value}",
+        )
         record = replace(record, developer_agent_run_id=run.agent_run_id.value, changes=run.changes)
 
         if run.status is AgentRunStatus.TIMED_OUT:
@@ -626,52 +651,61 @@ class RunPipeline:
 
         return self._end_phase(record, PipelinePhaseName.SECURITY, PipelinePhaseStatus.SUCCEEDED)
 
-    def _phase_verifications(self, prep: _Prepared, record: PipelineRun) -> PipelineRun:
+    def _phase_verifications(
+        self, prep: _Prepared, record: PipelineRun
+    ) -> tuple[PipelineRun, tuple[tuple[str, CommandOutput], ...]]:
+        """Corre las verificaciones de la ronda inicial. Devuelve los fallos crudos.
+
+        Una **preparación de dependencias** que falla es una parada dura, no un
+        test rojo: la cadena de herramientas no responde, igual que el preflight
+        (ADR 0015). Los fallos de las verificaciones (con su salida ya redactada)
+        se devuelven para alimentar, si hace falta, el prompt de la primera ronda
+        de corrección; nunca se persisten.
+        """
         record = self._start_phase(record, PipelinePhaseName.VERIFICATIONS)
 
-        nombres = verification_rules.verification_commands(
-            prep.project.commands, prep.project.capabilities
-        )
-        preparaciones = preparation_rules.preparation_commands(
-            nombres, prep.project.commands, prep.project.capabilities
-        )
-
-        for preparacion in preparaciones:
-            estado = self._run_command(prep, preparacion)
-            if estado is not CommandRunStatus.SUCCEEDED:
-                record = self._end_phase(
-                    record,
-                    PipelinePhaseName.VERIFICATIONS,
-                    PipelinePhaseStatus.FAILED,
-                    detail=PREPARATION_FAILED + " (" + preparacion.value + ")",
-                )
-                raise self._halt(record, PipelinePhaseName.VERIFICATIONS, PREPARATION_FAILED)
-
-        resultados: list[VerificationRecord] = []
-        for nombre in nombres:
-            estado = self._run_command(prep, nombre)
-            resultados.append(
-                VerificationRecord(name=nombre.value, status=estado.value, exit_code=None)
+        fallo_prep, resultados, fallos = self._run_verifications(prep)
+        if fallo_prep is not None:
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.VERIFICATIONS,
+                PipelinePhaseStatus.FAILED,
+                detail=PREPARATION_FAILED + " (" + fallo_prep.value + ")",
             )
+            raise self._halt(record, PipelinePhaseName.VERIFICATIONS, PREPARATION_FAILED)
 
-        record = replace(record, verifications=tuple(resultados))
-        return self._end_phase(
+        record = replace(record, verifications=resultados)
+        record = self._end_phase(
             record, PipelinePhaseName.VERIFICATIONS, PipelinePhaseStatus.SUCCEEDED
         )
+        return record, fallos
 
-    def _phase_qa(self, record: PipelineRun) -> PipelineRun:
+    def _phase_qa(self, record: PipelineRun) -> tuple[PipelineRun, bool]:
+        """Evalúa qa de la ronda inicial. NO se muere si rechaza: devuelve `ok`.
+
+        A diferencia del ADR 0014, un qa en rojo ya no lanza `_Halt`: quien llama
+        decide si entra al bucle de corrección o, con el bucle agotado/desactivado,
+        cierra el pipeline en `failed`. El resultado de esta ronda (rojo) queda
+        persistido tal cual: el nivel superior refleja la ronda inicial (ADR 0015).
+        """
         record = self._start_phase(record, PipelinePhaseName.QA)
         if pipeline_rules.qa_passed(record.verifications):
-            return self._end_phase(record, PipelinePhaseName.QA, PipelinePhaseStatus.SUCCEEDED)
+            record = self._end_phase(record, PipelinePhaseName.QA, PipelinePhaseStatus.SUCCEEDED)
+            return record, True
 
         fallidas = ", ".join(pipeline_rules.failed_verifications(record.verifications))
         detalle = f"{QA_FAILED} ({fallidas})" if fallidas else QA_FAILED
         record = self._end_phase(
             record, PipelinePhaseName.QA, PipelinePhaseStatus.FAILED, detail=detalle
         )
-        raise self._halt(record, PipelinePhaseName.QA, detalle)
+        return record, False
 
-    async def _phase_reviewer(self, prep: _Prepared, record: PipelineRun) -> PipelineRun:
+    async def _phase_reviewer(
+        self,
+        prep: _Prepared,
+        record: PipelineRun,
+        final_verifications: tuple[VerificationRecord, ...],
+    ) -> PipelineRun:
         record = self._start_phase(record, PipelinePhaseName.REVIEWER)
 
         diff = self._diff_reader.diff(prep.workspace.path)
@@ -684,7 +718,7 @@ class RunPipeline:
             project=prep.project.key,
             diff=None if diff is None else diff.diff,
             verifications=tuple(
-                VerificationOutcome(name=v.name, passed=v.passed) for v in record.verifications
+                VerificationOutcome(name=v.name, passed=v.passed) for v in final_verifications
             ),
         )
         try:
@@ -768,17 +802,23 @@ class RunPipeline:
 
     # --- Ejecutores de bajo nivel -------------------------------------------
 
-    def _run_command(self, prep: _Prepared, nombre: CommandName) -> CommandRunStatus:
+    def _run_command(
+        self, prep: _Prepared, nombre: CommandName
+    ) -> tuple[CommandRunStatus, CommandOutput]:
         """Corre un comando del catálogo por el mismo camino que el Command Runner.
 
         Reutiliza `command_policy` (implícito en el catálogo ya validado),
         `command_target.build_invocation` y `command_run_rules`: sin shell, sin
         comando libre, con el plazo del dominio. No crea un `CommandRun` aparte:
         el resultado tipado vive en el registro del pipeline.
+
+        Devuelve, además del estado, la **salida ya redactada** (`output_safety`):
+        no se persiste, pero alimenta el prompt de corrección cuando una
+        verificación falla (ADR 0015).
         """
         comando = prep.project.commands.get(nombre)
         if comando is None:  # pragma: no cover - quien llama ya comprobó que existe
-            return CommandRunStatus.FAILED
+            return CommandRunStatus.FAILED, CommandOutput()
         invocacion = command_target.build_invocation(
             command=comando,
             timeout_seconds=command_run_rules.timeout_for(nombre),
@@ -792,21 +832,74 @@ class RunPipeline:
         )
         resultado = self._command_executor.run(invocacion)
         estado = command_run_rules.status_for(resultado.exit_code, resultado.timed_out)
+        salida = output_safety.safe_output(
+            resultado.stdout,
+            resultado.stderr,
+            known_paths=command_target.known_paths(
+                workspace_path=prep.workspace.path,
+                project_local_path=prep.project.local_path,
+                project_workspace_path=prep.project.workspace_path,
+            ),
+        )
         logger.info(
             "pipeline_verificacion",
             execution_id=prep.execution.execution_id.value,
             command=nombre.value,
             status=estado.value,
         )
-        return estado
+        return estado, salida
 
-    def _run_developer(self, prep: _Prepared, requested_by: str) -> AgentRunRecord:
+    def _run_verifications(
+        self, prep: _Prepared
+    ) -> tuple[
+        CommandName | None, tuple[VerificationRecord, ...], tuple[tuple[str, CommandOutput], ...]
+    ]:
+        """Corre preparaciones y verificaciones del catálogo. Común a todas las rondas.
+
+        Devuelve `(preparación_fallida, resultados, fallos)`: la preparación que
+        reventó (o `None`), un `VerificationRecord` por comando, y los pares
+        `(nombre, salida redactada)` de las que no pasaron. Ni la salida ni los
+        fallos se persisten: solo viajan al prompt de corrección.
+        """
+        nombres = verification_rules.verification_commands(
+            prep.project.commands, prep.project.capabilities
+        )
+        preparaciones = preparation_rules.preparation_commands(
+            nombres, prep.project.commands, prep.project.capabilities
+        )
+        for preparacion in preparaciones:
+            estado, _ = self._run_command(prep, preparacion)
+            if estado is not CommandRunStatus.SUCCEEDED:
+                return preparacion, (), ()
+
+        resultados: list[VerificationRecord] = []
+        fallos: list[tuple[str, CommandOutput]] = []
+        for nombre in nombres:
+            estado, salida = self._run_command(prep, nombre)
+            resultados.append(
+                VerificationRecord(name=nombre.value, status=estado.value, exit_code=None)
+            )
+            if estado is not CommandRunStatus.SUCCEEDED:
+                fallos.append((nombre.value, salida))
+        return None, tuple(resultados), tuple(fallos)
+
+    def _run_developer(
+        self,
+        prep: _Prepared,
+        requested_by: str,
+        *,
+        invocation: AgentInvocation,
+        run_request_id: str,
+    ) -> AgentRunRecord:
         """Lanza el developer (Claude Code) y persiste su `AgentRunRecord`.
 
         Mismo desenlace y misma redacción que `RunClaudeAgent._execute_and_record`,
-        pero orquestado por el pipeline, que ya sostiene los bloqueos.
+        pero orquestado por el pipeline, que ya sostiene los bloqueos. La
+        `invocation` y el `run_request_id` los aporta quien llama: la ronda inicial
+        pasa la invocación original; cada corrección pasa una derivada con el
+        prompt de corrección y un `run_request_id` propio, para que cada ronda deje
+        su propio `AgentRunRecord` (ADR 0015).
         """
-        run_request_id = f"pipeline--{prep.execution.execution_id.value}"
         run_id = agent_run_rules.build_agent_run_id(run_request_id)
         inicio = datetime.now(UTC)
 
@@ -818,12 +911,12 @@ class RunPipeline:
             project_key=prep.project.key,
             model=prep.model,
             status=AgentRunStatus.RUNNING,
-            timeout_seconds=prep.invocation.timeout_seconds,
+            timeout_seconds=invocation.timeout_seconds,
             started_at=inicio,
             requested_by=requested_by,
-            prompt_digest=agent_run_rules.prompt_digest(prep.prompt),
+            prompt_digest=agent_run_rules.prompt_digest(invocation.prompt),
             plan_fingerprint=prep.execution.plan_fingerprint,
-            prompt_chars=len(prep.prompt),
+            prompt_chars=len(invocation.prompt),
         )
         try:
             self._agent_runs.save_new(inicial)
@@ -832,7 +925,7 @@ class RunPipeline:
             # pipeline), así que esto no debería ocurrir; si ocurre, se reutiliza.
             self._agent_runs.update(inicial)
 
-        resultado = self._agent_executor.run(prep.invocation)
+        resultado = self._agent_executor.run(invocation)
         cambios = self._change_inspector.changes_in(prep.workspace.path)
         estado = agent_run_rules.status_for(resultado.exit_code, resultado.timed_out)
 
@@ -861,6 +954,310 @@ class RunPipeline:
             status=estado.value,
         )
         return terminado
+
+    # --- Bucle de corrección automática (ADR 0015) --------------------------
+
+    def _charge_budget(self, record: PipelineRun) -> PipelineRun:
+        """Suma al coste acumulado el presupuesto asignado a una ronda del developer.
+
+        No es el gasto real —el ejecutor no lo reporta (ADR 0010)—, sino el tope
+        `AFA_AGENT_MAX_BUDGET_USD` que acota cada invocación. Se persiste para que
+        el coste acumulado sea visible por API y en la UI (ADR 0015).
+        """
+        actualizado = replace(record, budget_usd=record.budget_usd + self._agent_max_budget_usd)
+        self._pipelines.update(actualizado)
+        return actualizado
+
+    def _resolve_at(self, record: PipelineRun, attempt: int) -> PipelineRun:
+        """Marca en qué ronda el pipeline logró el verde y lo persiste."""
+        actualizado = replace(record, resolved_attempt=attempt)
+        self._pipelines.update(actualizado)
+        return actualizado
+
+    async def _repair_loop(
+        self,
+        prep: _Prepared,
+        record: PipelineRun,
+        execution: ExecutionRecord,
+        requested_by: str,
+        fallos: tuple[tuple[str, CommandOutput], ...],
+    ) -> tuple[PipelineRun, AgentRunRecord, tuple[VerificationRecord, ...]]:
+        """Reintenta la corrección hasta `max_repairs` rondas (ADR 0015).
+
+        Cada ronda reinvoca al developer sobre el MISMO workspace con la tarea
+        original más los fallos concretos de la ronda anterior, y repite seguridad
+        → verificaciones → qa. Un veto, un timeout o un fallo del developer, o una
+        preparación rota, son paradas duras dentro de la ronda (lanzan `_Halt`).
+        Si una ronda logra el verde, devuelve el developer y las verificaciones de
+        esa ronda, para que revisor y entrega trabajen sobre el estado final.
+        Agotadas las rondas sin verde, cierra el pipeline en `failed` con el
+        historial completo.
+        """
+        if self._max_repairs <= 0:
+            # Bucle desactivado: qa rojo = fallo inmediato, como en el ADR 0014.
+            raise self._halt(
+                record, PipelinePhaseName.QA, record.phase(PipelinePhaseName.QA).detail or QA_FAILED
+            )
+
+        failures_text = pipeline_rules.build_failure_digest(fallos)
+        for attempt in range(1, self._max_repairs + 1):
+            ronda = RepairRound(attempt=attempt, phases=pipeline_rules.initial_repair_phases())
+            record = replace(record, repairs=record.repairs + (ronda,))
+            self._pipelines.update(record)
+            logger.info(
+                "pipeline_correccion_inicio",
+                execution_id=record.execution_id,
+                attempt=attempt,
+                max=self._max_repairs,
+            )
+
+            record, developer_run = self._repair_developer(
+                prep, record, requested_by, attempt, failures_text
+            )
+            record = self._charge_budget(record)
+            record = await self._repair_security(prep, record, execution)
+            record, qa_ok, fallos = self._repair_verify_qa(prep, record)
+
+            if qa_ok:
+                record = self._resolve_at(record, attempt)
+                logger.info(
+                    "pipeline_correccion_exito", execution_id=record.execution_id, attempt=attempt
+                )
+                return record, developer_run, record.repairs[-1].verifications
+
+            failures_text = pipeline_rules.build_failure_digest(fallos)
+
+        # Agotadas: se cierra en failed con el historial completo persistido.
+        detalle = REPAIRS_EXHAUSTED.format(n=self._max_repairs)
+        logger.info(
+            "pipeline_correccion_agotada", execution_id=record.execution_id, max=self._max_repairs
+        )
+        record = replace(
+            record,
+            phases=pipeline_rules.skip_remaining(record.phases, after=PipelinePhaseName.QA),
+        )
+        record = self._finalize(record, PipelineStatus.FAILED, reason=detalle)
+        raise _Halt(record, ExecutionStatus.FAILED)
+
+    def _repair_developer(
+        self,
+        prep: _Prepared,
+        record: PipelineRun,
+        requested_by: str,
+        attempt: int,
+        failures_text: str,
+    ) -> tuple[PipelineRun, AgentRunRecord]:
+        ronda = record.repairs[-1]
+        record, ronda = self._start_round_phase(record, ronda, PipelinePhaseName.DEVELOPER)
+
+        prompt = agent_prompt.build_repair_prompt(
+            project_key=prep.project.key,
+            branch=prep.execution.branch.value,
+            steps=prep.execution.steps,
+            description=prep.description,
+            failures=failures_text,
+        )
+        invocacion = replace(prep.invocation, prompt=prompt)
+        run_request_id = f"pipeline--{prep.execution.execution_id.value}--repair-{attempt}"
+        run = self._run_developer(
+            prep, requested_by, invocation=invocacion, run_request_id=run_request_id
+        )
+        ronda = replace(ronda, developer_agent_run_id=run.agent_run_id.value, changes=run.changes)
+        record = self._update_round(record, ronda)
+
+        if run.status is AgentRunStatus.TIMED_OUT:
+            record, ronda = self._end_round_phase(
+                record,
+                ronda,
+                PipelinePhaseName.DEVELOPER,
+                PipelinePhaseStatus.FAILED,
+                detail=DEVELOPER_TIMED_OUT,
+            )
+            raise self._halt_round(record, PipelinePhaseName.DEVELOPER, DEVELOPER_TIMED_OUT)
+        if run.status is AgentRunStatus.FAILED:
+            record, ronda = self._end_round_phase(
+                record,
+                ronda,
+                PipelinePhaseName.DEVELOPER,
+                PipelinePhaseStatus.FAILED,
+                detail=DEVELOPER_FAILED,
+            )
+            raise self._halt_round(record, PipelinePhaseName.DEVELOPER, DEVELOPER_FAILED)
+
+        record, ronda = self._end_round_phase(
+            record, ronda, PipelinePhaseName.DEVELOPER, PipelinePhaseStatus.SUCCEEDED
+        )
+        return record, run
+
+    async def _repair_security(
+        self, prep: _Prepared, record: PipelineRun, execution: ExecutionRecord
+    ) -> PipelineRun:
+        ronda = record.repairs[-1]
+        record, ronda = self._start_round_phase(record, ronda, PipelinePhaseName.SECURITY)
+
+        diff = self._diff_reader.diff(prep.workspace.path)
+        if diff is None:
+            record, ronda = self._end_round_phase(
+                record,
+                ronda,
+                PipelinePhaseName.SECURITY,
+                PipelinePhaseStatus.FAILED,
+                detail=DIFF_UNAVAILABLE,
+            )
+            raise self._halt_round(record, PipelinePhaseName.SECURITY, DIFF_UNAVAILABLE)
+
+        contexto = RoleAgentContext(
+            request=WorkRequest(
+                id=execution.work_request_id,
+                description=prep.description,
+                project_hint=prep.project_hint,
+            ),
+            project=prep.project.key,
+            diff=diff.diff,
+        )
+        try:
+            verdict = await self._security.run(contexto)
+        except RoleAgentError as exc:
+            detalle = str(exc)
+            record, ronda = self._end_round_phase(
+                record,
+                ronda,
+                PipelinePhaseName.SECURITY,
+                PipelinePhaseStatus.FAILED,
+                detail=detalle,
+            )
+            raise self._halt_round(record, PipelinePhaseName.SECURITY, detalle) from exc
+
+        outcome = _to_security_outcome(verdict)
+        ronda = replace(ronda, security=outcome)
+        record = self._update_round(record, ronda)
+
+        if verdict.blocks_delivery:
+            # Un veto en corrección es una parada definitiva, exactamente igual que
+            # en la ronda inicial: un veto NUNCA entra al bucle (ADR 0015). El nivel
+            # superior refleja el veto vinculante para que el registro sea coherente.
+            record, ronda = self._end_round_phase(
+                record,
+                ronda,
+                PipelinePhaseName.SECURITY,
+                PipelinePhaseStatus.VETOED,
+                detail=SECURITY_VETO,
+            )
+            ronda = replace(
+                ronda,
+                phases=pipeline_rules.skip_remaining(
+                    ronda.phases, after=PipelinePhaseName.SECURITY
+                ),
+            )
+            record = replace(
+                record,
+                repairs=record.repairs[:-1] + (ronda,),
+                security=outcome,
+                phases=pipeline_rules.skip_remaining(record.phases, after=PipelinePhaseName.QA),
+            )
+            record = self._finalize(record, PipelineStatus.SECURITY_VETOED, reason=SECURITY_VETO)
+            raise _Halt(record, ExecutionStatus.SECURITY_VETOED)
+
+        record, ronda = self._end_round_phase(
+            record, ronda, PipelinePhaseName.SECURITY, PipelinePhaseStatus.SUCCEEDED
+        )
+        return record
+
+    def _repair_verify_qa(
+        self, prep: _Prepared, record: PipelineRun
+    ) -> tuple[PipelineRun, bool, tuple[tuple[str, CommandOutput], ...]]:
+        ronda = record.repairs[-1]
+        record, ronda = self._start_round_phase(record, ronda, PipelinePhaseName.VERIFICATIONS)
+
+        fallo_prep, resultados, fallos = self._run_verifications(prep)
+        if fallo_prep is not None:
+            record, ronda = self._end_round_phase(
+                record,
+                ronda,
+                PipelinePhaseName.VERIFICATIONS,
+                PipelinePhaseStatus.FAILED,
+                detail=PREPARATION_FAILED + " (" + fallo_prep.value + ")",
+            )
+            raise self._halt_round(record, PipelinePhaseName.VERIFICATIONS, PREPARATION_FAILED)
+
+        ronda = replace(ronda, verifications=resultados)
+        record = self._update_round(record, ronda)
+        record, ronda = self._end_round_phase(
+            record, ronda, PipelinePhaseName.VERIFICATIONS, PipelinePhaseStatus.SUCCEEDED
+        )
+
+        record, ronda = self._start_round_phase(record, ronda, PipelinePhaseName.QA)
+        if pipeline_rules.qa_passed(ronda.verifications):
+            record, ronda = self._end_round_phase(
+                record, ronda, PipelinePhaseName.QA, PipelinePhaseStatus.SUCCEEDED
+            )
+            return record, True, ()
+
+        fallidas = ", ".join(pipeline_rules.failed_verifications(ronda.verifications))
+        detalle = f"{QA_FAILED} ({fallidas})" if fallidas else QA_FAILED
+        record, ronda = self._end_round_phase(
+            record, ronda, PipelinePhaseName.QA, PipelinePhaseStatus.FAILED, detail=detalle
+        )
+        return record, False, fallos
+
+    # --- Fases de una ronda de corrección: escriben en la última RepairRound --
+
+    def _update_round(self, record: PipelineRun, ronda: RepairRound) -> PipelineRun:
+        """Reemplaza la última ronda por `ronda` y persiste."""
+        actualizado = replace(
+            record, repairs=record.repairs[:-1] + (ronda,), updated_at=datetime.now(UTC)
+        )
+        self._pipelines.update(actualizado)
+        return actualizado
+
+    def _start_round_phase(
+        self, record: PipelineRun, ronda: RepairRound, name: PipelinePhaseName
+    ) -> tuple[PipelineRun, RepairRound]:
+        ahora = datetime.now(UTC)
+        ronda = replace(
+            ronda,
+            phases=pipeline_rules.with_phase(
+                ronda.phases, name, PipelinePhaseStatus.RUNNING, started_at=ahora
+            ),
+        )
+        return self._update_round(record, ronda), ronda
+
+    def _end_round_phase(
+        self,
+        record: PipelineRun,
+        ronda: RepairRound,
+        name: PipelinePhaseName,
+        status: PipelinePhaseStatus,
+        *,
+        detail: str | None = None,
+    ) -> tuple[PipelineRun, RepairRound]:
+        ahora = datetime.now(UTC)
+        ronda = replace(
+            ronda,
+            phases=pipeline_rules.with_phase(
+                ronda.phases, name, status, detail=detail, finished_at=ahora
+            ),
+        )
+        return self._update_round(record, ronda), ronda
+
+    def _halt_round(self, record: PipelineRun, after: PipelinePhaseName, reason: str) -> _Halt:
+        """`_Halt` de un fallo dentro de una ronda: cierra la ronda y el pipeline.
+
+        Marca `skipped` lo que quede de la ronda y las fases de cierre del nivel
+        superior (revisor, entrega), y termina el pipeline en `failed` con el
+        historial de intentos intacto.
+        """
+        ronda = replace(
+            record.repairs[-1],
+            phases=pipeline_rules.skip_remaining(record.repairs[-1].phases, after=after),
+        )
+        record = replace(
+            record,
+            repairs=record.repairs[:-1] + (ronda,),
+            phases=pipeline_rules.skip_remaining(record.phases, after=PipelinePhaseName.QA),
+        )
+        record = self._finalize(record, PipelineStatus.FAILED, reason=reason)
+        return _Halt(record, ExecutionStatus.FAILED)
 
     # --- Manejo del registro y de la ejecución ------------------------------
 
@@ -994,11 +1391,15 @@ def reconcile_interrupted_pipelines(
                     finished_at=now,
                 )
                 phases = pipeline_rules.skip_remaining(phases, after=en_curso)
+            # Una interrupción a mitad de una ronda de corrección deja su fase en
+            # curso: se cierra igual que la del nivel superior (ADR 0015).
+            repairs = _close_interrupted_repairs(registro.repairs, now)
             pipelines.update(
                 replace(
                     registro,
                     status=PipelineStatus.FAILED,
                     phases=phases,
+                    repairs=repairs,
                     failure_reason=PIPELINE_INTERRUPTED,
                     finished_at=now,
                     updated_at=now,
@@ -1009,3 +1410,26 @@ def reconcile_interrupted_pipelines(
     if reconciliadas:
         logger.info("pipelines_reconciliados", count=reconciliadas)
     return reconciliadas
+
+
+def _close_interrupted_repairs(
+    repairs: tuple[RepairRound, ...], now: datetime
+) -> tuple[RepairRound, ...]:
+    """Cierra la fase en curso de la última ronda de corrección tras un reinicio."""
+    if not repairs:
+        return repairs
+    ultima = repairs[-1]
+    en_curso = next(
+        (p.name for p in ultima.phases if p.status is PipelinePhaseStatus.RUNNING), None
+    )
+    if en_curso is None:
+        return repairs
+    phases = pipeline_rules.with_phase(
+        ultima.phases,
+        en_curso,
+        PipelinePhaseStatus.FAILED,
+        detail=PIPELINE_INTERRUPTED,
+        finished_at=now,
+    )
+    phases = pipeline_rules.skip_remaining(phases, after=en_curso)
+    return repairs[:-1] + (replace(ultima, phases=phases),)

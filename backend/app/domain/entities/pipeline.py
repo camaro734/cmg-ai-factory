@@ -59,6 +59,19 @@ PIPELINE_PHASE_ORDER: tuple[PipelinePhaseName, ...] = (
 )
 
 
+#: Fases que re-ejecuta una **ronda de corrección** (ADR 0015), en orden. No se
+#: prepara el workspace de nuevo (ya está preparado), no hay preflight (ya se
+#: hizo), y revisor/entrega solo corren una vez, al final, cuando el bucle logra
+#: el verde: por eso una corrección solo repite developer → seguridad →
+#: verificaciones → qa.
+REPAIR_PHASE_ORDER: tuple[PipelinePhaseName, ...] = (
+    PipelinePhaseName.DEVELOPER,
+    PipelinePhaseName.SECURITY,
+    PipelinePhaseName.VERIFICATIONS,
+    PipelinePhaseName.QA,
+)
+
+
 class PipelinePhaseStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
@@ -202,6 +215,44 @@ class ReportArtifact:
 
 
 @dataclass(frozen=True, slots=True)
+class RepairRound:
+    """Una ronda de corrección automática del pipeline (ADR 0015).
+
+    Se numera desde 1. Re-ejecuta developer → seguridad → verificaciones → qa
+    sobre el **mismo** workspace, con un prompt que suma a la tarea original los
+    fallos concretos de la ronda anterior, y guarda sus propias fases y su salida
+    tipada —igual que la ronda inicial guarda las suyas en el nivel superior del
+    `PipelineRun`—. La salida cruda de los procesos **no** se guarda aquí (viaja
+    solo en el prompt, ya redactada): el registro conserva el estado de cada
+    verificación, no su salida.
+    """
+
+    attempt: int
+    phases: tuple[PipelinePhaseResult, ...]
+    developer_agent_run_id: str | None = None
+    security: SecurityOutcome | None = None
+    verifications: tuple[VerificationRecord, ...] = ()
+    changes: WorkspaceChanges | None = None
+
+    def __post_init__(self) -> None:
+        if self.attempt < 1:
+            raise DomainValidationError("Una ronda de corrección se numera desde 1.")
+        if tuple(p.name for p in self.phases) != REPAIR_PHASE_ORDER:
+            raise DomainValidationError(
+                "Una ronda de corrección debe registrar sus cuatro fases, en su orden canónico."
+            )
+
+    def phase(self, name: PipelinePhaseName) -> PipelinePhaseResult:
+        """La fase pedida de esta ronda. Siempre existe: las cuatro se guardan."""
+        return next(p for p in self.phases if p.name == name)
+
+    @property
+    def passed(self) -> bool:
+        """True si esta ronda logró el verde: su qa pasó."""
+        return self.phase(PipelinePhaseName.QA).status is PipelinePhaseStatus.SUCCEEDED
+
+
+@dataclass(frozen=True, slots=True)
 class PipelineRun:
     """Lo que la fábrica guarda de un ciclo de vida completo. Uno por ejecución.
 
@@ -227,12 +278,38 @@ class PipelineRun:
     pull_request: PullRequest | None = None
     failure_reason: str | None = None
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    #: Rondas de corrección automática, en orden (ADR 0015). Vacío si la ronda
+    #: inicial pasó qa o si el bucle está desactivado.
+    repairs: tuple[RepairRound, ...] = ()
+    #: En qué ronda se logró el verde: 0 = ronda inicial, N = corrección N. `None`
+    #: si el pipeline aún corre, falló o fue vetado sin llegar a un verde.
+    resolved_attempt: int | None = None
+    #: Coste acumulado (presupuesto asignado al developer, inicial + correcciones).
+    budget_usd: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.execution_id.strip():
             raise DomainValidationError("El pipeline necesita el identificador de la ejecución.")
         if not self.requested_by.strip():
             raise DomainValidationError("El pipeline debe registrar quién lo lanzó.")
+
+        # Las rondas de corrección se numeran 1, 2, 3… sin saltos: el orden de la
+        # tupla es el orden en que ocurrieron.
+        if tuple(r.attempt for r in self.repairs) != tuple(range(1, len(self.repairs) + 1)):
+            raise DomainValidationError(
+                "Las rondas de corrección deben numerarse consecutivamente desde 1."
+            )
+
+        # `resolved_attempt` apunta a la ronda inicial (0) o a una corrección real.
+        if self.resolved_attempt is not None and not (
+            0 <= self.resolved_attempt <= len(self.repairs)
+        ):
+            raise DomainValidationError(
+                "La ronda que resolvió el pipeline no corresponde a ninguna ronda registrada."
+            )
+
+        if self.budget_usd < 0:
+            raise DomainValidationError("El coste acumulado no puede ser negativo.")
 
         # Todas las fases, en su orden canónico: así una consulta siempre puede
         # decir en qué fase quedó, aunque el pipeline no llegara al final.

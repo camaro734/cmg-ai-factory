@@ -44,9 +44,11 @@ from app.domain.entities.execution import (
 from app.domain.entities.execution_plan import PlanStepKind, RiskLevel
 from app.domain.entities.pipeline import (
     PipelinePhaseName,
+    PipelinePhaseResult,
     PipelinePhaseStatus,
     PipelineRun,
     PipelineStatus,
+    RepairRound,
     ReportArtifact,
     SecurityFindingRecord,
     SecurityOutcome,
@@ -296,7 +298,32 @@ def _pipeline(status: PipelineStatus = PipelineStatus.RUNNING) -> PipelineRun:
             number=7, url="https://example.invalid/pr/7", title="[AI] x", branch="ai/task/x"
         ),
         warnings=("un aviso",),
+        # Una ronda de corrección con su salida tipada, para probar el round-trip
+        # de las columnas/campos nuevos del ADR 0015 en ambos backends.
+        repairs=(
+            RepairRound(
+                attempt=1,
+                phases=_repair_phases_all_succeeded(),
+                developer_agent_run_id="arun--claude--fedcba987654",
+                security=SecurityOutcome(decision="approve"),
+                verifications=(
+                    VerificationRecord(name="typecheck", status="succeeded", exit_code=0),
+                ),
+                changes=WorkspaceChanges(files_modified=1, lines_added=1, paths=("nuevo.py",)),
+            ),
+        ),
+        resolved_attempt=1,
+        budget_usd=10.0,
     )
+
+
+def _repair_phases_all_succeeded() -> tuple[PipelinePhaseResult, ...]:
+    phases = pipeline_rules.initial_repair_phases()
+    for fase in phases:
+        phases = pipeline_rules.with_phase(
+            phases, fase.name, PipelinePhaseStatus.SUCCEEDED, finished_at=FIXED
+        )
+    return phases
 
 
 @pytest.fixture(params=BACKENDS)

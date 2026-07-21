@@ -216,6 +216,17 @@ class Settings(BaseSettings):
     # la versión instalada de Claude Code (ver ADR 0010).
     agent_max_budget_usd: float = 5.0
 
+    # --- Bucle de corrección automática del pipeline (ADR 0015) -------------
+
+    # Máximo de rondas de corrección cuando qa rechaza en el pipeline. Cada ronda
+    # reinvoca al developer sobre el mismo workspace con los fallos concretos y
+    # repite seguridad → verificaciones → qa. Por defecto **2**. `0` desactiva el
+    # bucle (qa rojo → `failed` de inmediato, como en el ADR 0014). El máximo duro
+    # es 5: cada ronda gasta presupuesto y tiempo del developer, y un bucle sin
+    # freno es un agujero de coste, no una funcionalidad. Un veto de seguridad
+    # NUNCA entra al bucle, tenga el valor que tenga (ADR 0015).
+    pipeline_max_repairs: int = 2
+
     # --- Ejecuciones en segundo plano (fase 1) ------------------------------
 
     # Interruptor del lanzamiento en segundo plano del agente. Por defecto
@@ -507,6 +518,18 @@ class Settings(BaseSettings):
     def _config_file_must_exist(cls, value: Path) -> Path:
         if not value.is_file():
             raise ValueError(f"No se encuentra el fichero de proyectos: {value}")
+        return value
+
+    @field_validator("pipeline_max_repairs")
+    @classmethod
+    def _repairs_within_bounds(cls, value: int) -> int:
+        """Acota el bucle de corrección a [0, 5] (ADR 0015).
+
+        `0` lo desactiva; más de 5 rondas deja de ser autocorrección y se vuelve
+        un bucle de coste sin freno. El techo es duro a propósito.
+        """
+        if not 0 <= value <= 5:
+            raise ValueError("AFA_PIPELINE_MAX_REPAIRS debe estar entre 0 y 5.")
         return value
 
     @field_validator("command_runner_path")

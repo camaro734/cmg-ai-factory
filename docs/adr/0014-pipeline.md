@@ -1,6 +1,8 @@
 # ADR 0014 — Pipeline del ciclo de vida completo
 
-- Estado: aceptada
+- Estado: aceptada (el desenlace de un qa en rojo lo revisa el
+  [ADR 0015](0015-bucle-de-correccion.md): ya no muere el pipeline sin más, entra
+  un bucle de corrección automática antes de rendirse)
 - Fecha: 2026-07-21
 - Revisita: [ADR 0008](0008-execution-engine.md) (motor de ejecuciones),
   [ADR 0009](0009-command-runner.md) (Command Runner),
