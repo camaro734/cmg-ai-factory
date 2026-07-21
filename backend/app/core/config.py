@@ -9,9 +9,17 @@ import base64
 import binascii
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NoReturn
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import InitErrorDetails, PydanticCustomError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.entities.role import Role
@@ -48,6 +56,36 @@ def _is_agent_writable(entry: str) -> bool:
     return any(candidata == raiz or candidata.is_relative_to(raiz) for raiz in AGENT_WRITABLE_ROOTS)
 
 
+def _raise_masked_config_error(field: str, message: str) -> NoReturn:
+    """Lanza un error de validación **sin que el valor recibido viaje en él**.
+
+    Cuando un validador de pydantic lanza, pydantic guarda en el error el `input`
+    CRUDO del campo (o, en un `model_validator`, el dict entero del modelo) y lo
+    sirve tal cual por los tres canales: `str(exc)`, `exc.errors()` y
+    `exc.json()`. Enmascarar el campo como `SecretStr` **no basta**: lo que
+    pydantic retiene es la cadena original, no el objeto enmascarado, así que la
+    contraseña de `AFA_DATABASE_URL` o una API key acabarían en `exc.errors()` /
+    `exc.json()` aunque no aparezcan en `str(exc)` (que además solo las oculta
+    por truncado, algo incidental y frágil).
+
+    La única forma de cerrarlo en TODOS los canales es no dejar que pydantic
+    construya el error a partir del valor: lo construimos aquí con un `input`
+    fijo y neutro. Sigue siendo una `ValidationError` de pydantic —el arranque
+    falla igual y los `match=` sobre el mensaje siguen valiendo—, pero el secreto
+    no forma parte de ella.
+    """
+    raise ValidationError.from_exception_data(
+        "Settings",
+        [
+            InitErrorDetails(
+                type=PydanticCustomError("afa_config_error", message),
+                loc=(field,),
+                input="<oculto: no se muestra por seguridad>",
+            )
+        ],
+    )
+
+
 class ApiKeyEntry(BaseModel):
     """Una API key con la identidad y el rol a los que da acceso.
 
@@ -61,17 +99,22 @@ class ApiKeyEntry(BaseModel):
 
     @model_validator(mode="after")
     def _entry_is_usable(self) -> ApiKeyEntry:
-        """Validación en modo 'after' a propósito.
+        """Comprobaciones de la entrada, **sin exponer la clave**.
 
-        Un validador de campo haría que pydantic incluyese el valor recibido en
-        el mensaje de error, es decir, la clave en claro. En modo 'after' el
-        valor reportado es esta instancia, cuyo repr enmascara el SecretStr.
+        El `repr` de esta instancia enmascara la clave (`SecretStr`), pero eso no
+        alcanza al error: pydantic guardaría el `input` crudo del modelo —un dict
+        con la clave en claro— y lo serviría por `str(exc)`, `exc.errors()` y
+        `exc.json()`. Por eso, si algo no cuadra, no dejamos que pydantic
+        construya el error a partir de ese input: lo construimos con un valor
+        enmascarado (`_raise_masked_config_error`).
         """
         if not self.principal_id.strip():
-            raise ValueError("El principal_id no puede estar en blanco.")
+            _raise_masked_config_error("principal_id", "El principal_id no puede estar en blanco.")
 
         if len(self.key.get_secret_value()) < MIN_API_KEY_LENGTH:
-            raise ValueError(f"Toda API key debe tener al menos {MIN_API_KEY_LENGTH} caracteres.")
+            _raise_masked_config_error(
+                "key", f"Toda API key debe tener al menos {MIN_API_KEY_LENGTH} caracteres."
+            )
 
         return self
 
@@ -280,17 +323,24 @@ class Settings(BaseSettings):
         if value is None:
             return None
 
+        # Este validador de campo recibe la clave en claro como `input`: un
+        # `raise ValueError` aquí la volcaría en `exc.errors()` / `exc.json()`.
+        # Se construye el error con un `input` enmascarado, igual que el resto.
         raw = value.get_secret_value()
         try:
             decoded = base64.urlsafe_b64decode(raw.encode("ascii") + b"=" * (-len(raw) % 4))
-        except (ValueError, binascii.Error) as exc:
-            raise ValueError(
+        except (ValueError, binascii.Error):
+            _raise_masked_config_error(
+                "credentials_master_key",
                 "AFA_CREDENTIALS_MASTER_KEY debe ser base64 URL-safe "
-                "(por ejemplo, generada con secrets.token_urlsafe(32))."
-            ) from exc
+                "(por ejemplo, generada con secrets.token_urlsafe(32)).",
+            )
 
         if len(decoded) < 32:
-            raise ValueError("AFA_CREDENTIALS_MASTER_KEY debe decodificar a al menos 32 bytes.")
+            _raise_masked_config_error(
+                "credentials_master_key",
+                "AFA_CREDENTIALS_MASTER_KEY debe decodificar a al menos 32 bytes.",
+            )
 
         return value
 
@@ -304,6 +354,56 @@ class Settings(BaseSettings):
         """
         return self.agent_home / ".claude"
 
+    # --- Persistencia (ADR 0012) --------------------------------------------
+    #
+    # URL de conexión a PostgreSQL. **Sin declarar (`None`), la fábrica usa los
+    # adaptadores JSON de siempre** (ADR 0003): la base de datos es opcional y no
+    # arranca ninguna conexión. Declarada, los cinco registros que hoy viven en
+    # JSON (ejecuciones, agent runs, workspaces, proveedores de IA y su auditoría)
+    # pasan a Postgres; el resto sigue en JSON.
+    #
+    # Es SecretStr: una URL de Postgres lleva la contraseña embebida, así que no
+    # debe aparecer en logs, en el repr de Settings ni al serializar. Vive en la
+    # variable de entorno del servidor, nunca en `config/` ni en `.env`
+    # versionado. El esquema lo crea Alembic a mano (`alembic upgrade head`)
+    # antes de arrancar; la aplicación NO crea tablas por sí sola.
+    database_url: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _database_url_is_usable(self) -> Settings:
+        """Valida el esquema al arrancar, **sin exponer el valor**.
+
+        La URL lleva la contraseña embebida, así que no debe viajar en el error.
+        No basta con que el campo sea `SecretStr`: si un validador lanza,
+        pydantic guarda el `input` CRUDO (aquí, el dict del modelo con la URL en
+        claro) y lo sirve por `str(exc)`, `exc.errors()` y `exc.json()` por igual.
+        Por eso, ante un esquema inválido, el error se construye con un `input`
+        enmascarado mediante `_raise_masked_config_error` en vez de dejar que
+        pydantic lo arme a partir del valor.
+
+        Una URL en blanco (`AFA_DATABASE_URL=`, por ejemplo un
+        `${AFA_DATABASE_URL:-}` del compose sin valor) se trata como **no
+        declarada**: la fábrica usa JSON en vez de impedir arrancar. El driver se
+        normaliza a psycopg 3 al construir el motor (`infrastructure/db/engine.py`).
+        """
+        if self.database_url is None:
+            return self
+
+        raw = self.database_url.get_secret_value().strip()
+        if not raw:
+            self.database_url = None
+            return self
+
+        allowed = ("postgresql+psycopg://", "postgresql://", "postgres://")
+        if not raw.startswith(allowed):
+            _raise_masked_config_error(
+                "database_url",
+                "AFA_DATABASE_URL debe ser una URL de PostgreSQL "
+                "(postgresql://... o postgresql+psycopg://...).",
+            )
+
+        return self
+
     # Orígenes permitidos por CORS en desarrollo.
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
@@ -313,21 +413,27 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _api_keys_are_usable(self) -> Settings:
-        """Comprobaciones de arranque: si algo falla aquí, el proceso no levanta."""
+        """Comprobaciones de arranque: si algo falla aquí, el proceso no levanta.
+
+        Es un `model_validator`, así que su `input` es el dict entero del modelo
+        —con las claves en claro—. Los errores se construyen enmascarados para
+        que ninguna clave viaje por `str(exc)`, `exc.errors()` ni `exc.json()`.
+        """
         if not self.api_keys:
-            raise ValueError(
+            _raise_masked_config_error(
+                "api_keys",
                 "AFA_API_KEYS debe declarar al menos una API key: "
-                "la API no puede arrancar sin identidades configuradas."
+                "la API no puede arrancar sin identidades configuradas.",
             )
 
         principals = [entry.principal_id for entry in self.api_keys]
         if len(set(principals)) != len(principals):
-            raise ValueError("Hay principal_id duplicados en AFA_API_KEYS.")
+            _raise_masked_config_error("api_keys", "Hay principal_id duplicados en AFA_API_KEYS.")
 
         secrets_used = [entry.key.get_secret_value() for entry in self.api_keys]
         if len(set(secrets_used)) != len(secrets_used):
             # No se indica cuál está repetida: eso filtraría información.
-            raise ValueError("Hay API keys duplicadas en AFA_API_KEYS.")
+            _raise_masked_config_error("api_keys", "Hay API keys duplicadas en AFA_API_KEYS.")
 
         return self
 
@@ -342,10 +448,13 @@ class Settings(BaseSettings):
         decida activarla.
         """
         if self.delivery_enabled and self.delivery_gh_binary_path is None:
-            raise ValueError(
+            # `model_validator`: su input es el dict del modelo, con las API keys
+            # en claro. Se enmascara aunque este mensaje concreto no las nombre.
+            _raise_masked_config_error(
+                "delivery_gh_binary_path",
                 "AFA_DELIVERY_ENABLED está activo pero no se ha declarado "
                 "AFA_DELIVERY_GH_BINARY_PATH: no hay binario de GitHub CLI con el "
-                "que abrir Pull Requests."
+                "que abrir Pull Requests.",
             )
         return self
 
@@ -359,9 +468,12 @@ class Settings(BaseSettings):
         (el valor por defecto) no se exige nada.
         """
         if self.pr_review_enabled and self.openai_api_key is None:
-            raise ValueError(
+            # `model_validator`: su input es el dict del modelo, con las API keys
+            # (y la URL de BD, si está) en claro. Se enmascara igual que el resto.
+            _raise_masked_config_error(
+                "openai_api_key",
                 "AFA_PR_REVIEW_ENABLED está activo pero no se ha declarado "
-                "AFA_OPENAI_API_KEY: no hay credencial con la que hablar con OpenAI."
+                "AFA_OPENAI_API_KEY: no hay credencial con la que hablar con OpenAI.",
             )
         return self
 

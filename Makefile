@@ -14,7 +14,7 @@ lint: ## Lint de backend y frontend
 	cd frontend && npm run lint
 
 typecheck: ## Comprobación de tipos
-	cd backend && uv run mypy app
+	cd backend && uv run mypy app scripts
 	cd frontend && npm run typecheck
 
 test: ## Tests del backend

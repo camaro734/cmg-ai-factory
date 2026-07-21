@@ -21,6 +21,11 @@ services:
       # protección ya la aporta la aplicación, que se niega a arrancar sin
       # claves válidas. Nunca hay un modo "sin autenticación".
       AFA_API_KEYS: ${AFA_API_KEYS}
+      # Persistencia opcional (ADR 0012). Vacía por defecto => adaptadores JSON,
+      # como hasta ahora (ADR 0003). Para usar Postgres, pon AFA_DATABASE_URL en
+      # infra/.env (apuntando al servicio `postgres` de abajo) y crea antes el
+      # esquema con `alembic upgrade head`. La aplicación NO crea tablas sola.
+      AFA_DATABASE_URL: ${AFA_DATABASE_URL:-}
     volumes:
       - ../backend:/app/backend
       - ../config:/app/config:ro
@@ -45,8 +50,9 @@ services:
     depends_on:
       - backend
 
-  # Provisionado para el trabajo futuro de persistencia. El backend todavía NO
-  # se conecta: no hay SQLAlchemy ni migraciones (ver ADR 0003).
+  # Persistencia (ADR 0012). El backend se conecta SOLO si se declara
+  # AFA_DATABASE_URL (arriba); sin ella sigue en JSON (ADR 0003). El esquema lo
+  # crea Alembic a mano (`alembic upgrade head`), no el arranque.
   postgres:
     image: postgres:17-alpine
     environment:

@@ -10,9 +10,16 @@ dependencies = [
     "pydantic-settings>=2.6",
     "pyyaml>=6.0",
     "structlog>=24.4",
+    # Persistencia opcional en PostgreSQL (ADR 0012). Solo se usa si se declara
+    # AFA_DATABASE_URL; sin ella, los adaptadores JSON siguen siendo los activos
+    # y estas dependencias no se llegan a importar en caliente. SQLAlchemy se usa
+    # en modo SÍNCRONO a propósito (los puertos del dominio son síncronos): ver
+    # el apartado "Sync, no asyncio" de docs/adr/0012-persistencia-postgres.md.
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "psycopg[binary]>=3.2",
 ]
 
-# Sin SQLAlchemy/Alembic: no hay persistencia implementada todavía.
 # Sin clientes de OpenAI/Anthropic/Kimi/GitHub: solo hay stubs sin llamadas reales.
 
 [dependency-groups]
@@ -23,6 +30,9 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "types-pyyaml>=6.0",
+    # Tests de contrato del adaptador Postgres contra un Postgres real
+    # efímero (ADR 0012). Si Docker no está disponible, esos tests se saltan.
+    "testcontainers[postgres]>=4.0",
 ]
 
 [build-system]
@@ -38,6 +48,11 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# Las migraciones de Alembic se autogeneran: sus llamadas a `op.create_*` pasan
+# de 100 columnas y reformatearlas a mano introduce ruido en cada `--autogenerate`.
+"alembic/versions/*" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

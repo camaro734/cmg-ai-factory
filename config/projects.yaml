@@ -41,7 +41,7 @@ projects:
         argv: [uv, run, ruff, check, .]
       typecheck:
         workdir: backend
-        argv: [uv, run, mypy, app]
+        argv: [uv, run, mypy, app, scripts]
       build:
         workdir: frontend
         argv: [npm, run, build]
