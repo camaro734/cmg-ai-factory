@@ -1,0 +1,246 @@
+"""Registro de pipelines en PostgreSQL (ADR 0014, ADR 0012).
+
+Adaptador alternativo a `JsonPipelineRegistry`, con el **mismo contrato**:
+`save_new` es exclusivo (lo arbitra la clave primaria: una `IntegrityError` de
+clave duplicada), `update` reemplaza de forma atómica (una transacción), y
+`get`/`list_all` descartan un registro que no se pueda reconstruir como entidad
+válida. Las entidades del dominio NO cambian: aquí se traducen a filas y de
+vuelta, con las estructuras anidadas en columnas JSONB.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.logging import get_logger
+from app.domain.entities.agent_run import WorkspaceChanges
+from app.domain.entities.pipeline import (
+    PipelinePhaseName,
+    PipelinePhaseResult,
+    PipelinePhaseStatus,
+    PipelineRun,
+    PipelineStatus,
+    ReportArtifact,
+    SecurityFindingRecord,
+    SecurityOutcome,
+    VerificationRecord,
+)
+from app.domain.entities.project_key import ProjectKey
+from app.domain.exceptions import DomainValidationError
+from app.domain.ports.git_provider import PullRequest
+from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
+from app.infrastructure.db.models import RECORD_VERSION, PipelineRunModel
+from app.infrastructure.db.timestamps import aware, aware_or_none
+
+logger = get_logger(__name__)
+
+
+class PostgresPipelineRegistry(PipelineRegistry):
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    def save_new(self, record: PipelineRun) -> None:
+        with self._session_factory() as session:
+            session.add(_to_model(record))
+            try:
+                session.commit()
+            except IntegrityError as exc:
+                session.rollback()
+                raise PipelineAlreadyExistsError(record.execution_id) from exc
+
+    def update(self, record: PipelineRun) -> None:
+        with self._session_factory() as session:
+            session.merge(_to_model(record))
+            session.commit()
+
+    def get(self, execution_id: str) -> PipelineRun | None:
+        with self._session_factory() as session:
+            model = session.get(PipelineRunModel, execution_id)
+            return _to_entity(model) if model is not None else None
+
+    def list_all(self) -> tuple[PipelineRun, ...]:
+        with self._session_factory() as session:
+            models = session.scalars(
+                select(PipelineRunModel).order_by(PipelineRunModel.execution_id)
+            ).all()
+            registros = [_to_entity(model) for model in models]
+            return tuple(registro for registro in registros if registro is not None)
+
+
+# --- Traducción dominio <-> ORM --------------------------------------------
+
+
+def _to_model(record: PipelineRun) -> PipelineRunModel:
+    return PipelineRunModel(
+        execution_id=record.execution_id,
+        project_key=record.project_key.value,
+        branch=record.branch,
+        status=record.status.value,
+        requested_by=record.requested_by,
+        started_at=record.started_at,
+        updated_at=record.updated_at,
+        finished_at=record.finished_at,
+        failure_reason=record.failure_reason,
+        developer_agent_run_id=record.developer_agent_run_id,
+        phases=[
+            {
+                "name": phase.name.value,
+                "status": phase.status.value,
+                "detail": phase.detail,
+                "started_at": None if phase.started_at is None else phase.started_at.isoformat(),
+                "finished_at": None if phase.finished_at is None else phase.finished_at.isoformat(),
+            }
+            for phase in record.phases
+        ],
+        security=(
+            None
+            if record.security is None
+            else {
+                "decision": record.security.decision,
+                "findings": [
+                    {"kind": f.kind, "detail": f.detail} for f in record.security.findings
+                ],
+            }
+        ),
+        verifications=[
+            {"name": v.name, "status": v.status, "exit_code": v.exit_code}
+            for v in record.verifications
+        ],
+        changes=_changes_to_dict(record.changes),
+        report=(
+            None
+            if record.report is None
+            else {"path": record.report.path, "markdown": record.report.markdown}
+        ),
+        pull_request=(
+            None
+            if record.pull_request is None
+            else {
+                "number": record.pull_request.number,
+                "url": record.pull_request.url,
+                "title": record.pull_request.title,
+                "branch": record.pull_request.branch,
+            }
+        ),
+        warnings=list(record.warnings),
+        record_version=RECORD_VERSION,
+    )
+
+
+def _to_entity(model: PipelineRunModel) -> PipelineRun | None:
+    try:
+        security = model.security
+        report = model.report
+        pull_request = model.pull_request
+        return PipelineRun(
+            execution_id=model.execution_id,
+            project_key=ProjectKey(model.project_key),
+            branch=model.branch,
+            status=PipelineStatus(model.status),
+            requested_by=model.requested_by,
+            started_at=aware(model.started_at),
+            updated_at=aware(model.updated_at),
+            finished_at=aware_or_none(model.finished_at),
+            failure_reason=model.failure_reason,
+            developer_agent_run_id=model.developer_agent_run_id,
+            phases=_phases_from(model.phases),
+            security=(
+                None
+                if not isinstance(security, dict)
+                else SecurityOutcome(
+                    decision=str(security["decision"]),
+                    findings=tuple(
+                        SecurityFindingRecord(kind=str(f["kind"]), detail=str(f["detail"]))
+                        for f in security.get("findings", ())
+                    ),
+                )
+            ),
+            verifications=tuple(
+                VerificationRecord(
+                    name=str(v["name"]),
+                    status=str(v["status"]),
+                    exit_code=(None if v.get("exit_code") is None else int(v["exit_code"])),
+                )
+                for v in (model.verifications or ())
+            ),
+            changes=_changes_from(model.changes),
+            report=(
+                None
+                if not isinstance(report, dict)
+                else ReportArtifact(path=str(report["path"]), markdown=str(report["markdown"]))
+            ),
+            pull_request=(
+                None
+                if not isinstance(pull_request, dict)
+                else PullRequest(
+                    number=int(pull_request["number"]),
+                    url=str(pull_request["url"]),
+                    title=str(pull_request["title"]),
+                    branch=str(pull_request["branch"]),
+                )
+            ),
+            warnings=tuple(str(w) for w in (model.warnings or ())),
+        )
+    except (DomainValidationError, KeyError, TypeError, ValueError) as exc:
+        logger.warning(
+            "registro_de_pipeline_invalido",
+            execution_id=model.execution_id,
+            error=type(exc).__name__,
+        )
+        return None
+
+
+def _phases_from(value: object) -> tuple[PipelinePhaseResult, ...]:
+    if not isinstance(value, list):
+        raise TypeError("Las fases deben ser una lista.")
+    return tuple(
+        PipelinePhaseResult(
+            name=PipelinePhaseName(str(fase["name"])),
+            status=PipelinePhaseStatus(str(fase["status"])),
+            detail=(None if fase.get("detail") is None else str(fase["detail"])),
+            started_at=aware_or_none(_parse(fase.get("started_at"))),
+            finished_at=aware_or_none(_parse(fase.get("finished_at"))),
+        )
+        for fase in value
+    )
+
+
+def _changes_to_dict(changes: WorkspaceChanges | None) -> dict[str, Any] | None:
+    if changes is None:
+        return None
+    return {
+        "files_modified": changes.files_modified,
+        "files_created": changes.files_created,
+        "files_deleted": changes.files_deleted,
+        "lines_added": changes.lines_added,
+        "lines_removed": changes.lines_removed,
+        "paths": list(changes.paths),
+        "paths_truncated": changes.paths_truncated,
+    }
+
+
+def _changes_from(value: object) -> WorkspaceChanges | None:
+    if not isinstance(value, dict):
+        return None
+    return WorkspaceChanges(
+        files_modified=int(value.get("files_modified", 0)),
+        files_created=int(value.get("files_created", 0)),
+        files_deleted=int(value.get("files_deleted", 0)),
+        lines_added=int(value.get("lines_added", 0)),
+        lines_removed=int(value.get("lines_removed", 0)),
+        paths=tuple(str(ruta) for ruta in value.get("paths", ())),
+        paths_truncated=bool(value.get("paths_truncated", False)),
+    )
+
+
+def _parse(value: object) -> Any:
+    """Convierte un ISO-8601 guardado en JSONB de vuelta a datetime (o None)."""
+    if value is None:
+        return None
+    from datetime import datetime
+
+    return datetime.fromisoformat(str(value))

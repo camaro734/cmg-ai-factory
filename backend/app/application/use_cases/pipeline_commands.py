@@ -1,0 +1,1008 @@
+"""Caso de uso RunPipeline: el ciclo de vida completo de una ejecución (ADR 0014).
+
+Encadena, sobre una ejecución **preparada**, las fases del flujo obligatorio de
+`AGENTS.md`: preparar → preflight → developer → seguridad → verificaciones → qa →
+revisor → entrega, y termina en `awaiting_approval`. Corre **en segundo plano**
+con el mismo patrón que el lanzamiento del agente (ADR 0010, fase 1 de ejecuciones
+en background): el `POST` devuelve el registro en cuanto nace, y las fases se
+consultan después. Nada de peticiones HTTP abiertas durante los quince minutos
+del developer.
+
+**Orquesta al nivel de ejecutores y servicios de dominio, no de los casos de uso
+con bloqueo.** El pipeline sostiene el bloqueo de la ejecución y el global durante
+todo su recorrido (como `RunClaudeAgent.start`), y además mueve la ejecución a
+`running_pipeline`: dos defensas que impiden que un comando, un agente o una
+entrega se solapen sobre el mismo workspace. Por eso no reentra en `RunCommand`,
+`RunClaudeAgent` ni `PublishExecution` —que volverían a tomar el mismo bloqueo—:
+reutiliza los **servicios de dominio** que ellos usan (`agent_target`,
+`command_target`, `verification_rules`, `preparation_rules`, `delivery_rules`,
+`output_safety`…), donde vive toda la lógica sensible, no la fija de nuevo.
+
+Reglas duras (ADR 0014):
+
+- Un **veto de seguridad** detiene el pipeline: `security_vetoed`, con los
+  hallazgos persistidos y visibles por API.
+- Un **timeout del developer** termina el pipeline en `failed`.
+- `awaiting_approval` es terminal para la máquina: solo una persona fusiona el
+  Pull Request.
+- Ningún agente de rol adquiere capacidades de escritura por participar: el
+  pipeline solo los invoca (leen su contexto y devuelven datos), no les inyecta
+  nada nuevo.
+"""
+
+from __future__ import annotations
+
+import hmac
+from contextlib import AbstractContextManager
+from dataclasses import replace
+from datetime import UTC, datetime
+
+from app.application.use_cases.plan_work_request import PlanWorkRequest
+from app.core.exceptions import ConflictError, NotFoundError
+from app.core.logging import get_logger
+from app.domain.entities.agent import AgentRole
+from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
+from app.domain.entities.command_run import CommandRunStatus
+from app.domain.entities.execution import ExecutionId, ExecutionRecord, ExecutionStatus
+from app.domain.entities.pipeline import (
+    PipelinePhaseName,
+    PipelinePhaseStatus,
+    PipelineRun,
+    PipelineStatus,
+    ReportArtifact,
+    SecurityFindingRecord,
+    SecurityOutcome,
+    VerificationRecord,
+)
+from app.domain.entities.project_command import CommandName
+from app.domain.entities.project_key import ProjectKey
+from app.domain.entities.project_metadata import ProjectMetadata
+from app.domain.entities.work_request import WorkRequest
+from app.domain.entities.workspace import WorkspaceRecord, WorktreeEntry
+from app.domain.exceptions import DomainValidationError
+from app.domain.ports.agent_executor import AgentExecutor, AgentInvocation
+from app.domain.ports.agent_run_registry import AgentRunAlreadyExistsError, AgentRunRegistry
+from app.domain.ports.background_runner import BackgroundRunner
+from app.domain.ports.command_executor import CommandExecutor
+from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
+from app.domain.ports.execution_registry import ExecutionRegistry
+from app.domain.ports.git_provider import GitProvider
+from app.domain.ports.git_publisher import GitPublisher, GitPublishError, is_publishable_branch
+from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
+from app.domain.ports.project_catalog import ProjectCatalog
+from app.domain.ports.report_store import ReportStore
+from app.domain.ports.role_agent import (
+    ReviewReport,
+    RoleAgent,
+    RoleAgentContext,
+    RoleAgentError,
+    SecurityDecision,
+    SecurityVerdict,
+    VerificationOutcome,
+)
+from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
+from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
+from app.domain.ports.workspace_git import WorkspaceGit
+from app.domain.ports.workspace_registry import WorkspaceRegistry
+from app.domain.services import (
+    agent_prompt,
+    agent_run_rules,
+    agent_target,
+    command_run_rules,
+    command_target,
+    delivery_rules,
+    execution_rules,
+    output_safety,
+    pipeline_rules,
+    preparation_rules,
+    verification_rules,
+)
+
+logger = get_logger(__name__)
+
+EXECUTION_NOT_FOUND = "No existe la ejecución solicitada."
+
+#: Clave del bloqueo global, la misma que usa el agente: no puede colisionar con
+#: un `execution_id` (siempre empieza por `exec--`).
+GLOBAL_LOCK_KEY = "agent--global"
+
+NOT_PREPARED_MESSAGE = (
+    "La ejecución no está en estado 'prepared': no hay un workspace donde correr "
+    "el pipeline. Prepárala primero."
+)
+
+UNMANAGED_WORKSPACE_MESSAGE = (
+    "El workspace de la ejecución no figura en el registro de la fábrica. No se "
+    "lanza ningún pipeline sobre un workspace no gestionado."
+)
+
+NOT_A_WORKTREE_MESSAGE = (
+    "El workspace no figura como worktree del repositorio; no se lanza el pipeline."
+)
+
+MISMATCH_MESSAGE = (
+    "La descripción o la huella del plan no coinciden con las de la ejecución. "
+    "No se ha lanzado ningún pipeline. Comprueba que ejecutas la misma tarea que "
+    "se registró."
+)
+
+DUPLICATE_MESSAGE = (
+    "Ya existe un pipeline para esa ejecución. Un resultado anterior no se "
+    "sobrescribe: reintentar exige registrar la tarea de nuevo."
+)
+
+LOCKED_MESSAGE = (
+    "Ya hay un comando, un agente o una entrega en curso para esa ejecución. No "
+    "se lanza el pipeline ni se toca el bloqueo existente."
+)
+
+GLOBAL_LOCKED_MESSAGE = (
+    "Ya hay un agente en curso en la fábrica. En esta versión solo puede haber "
+    "uno a la vez: espera a que termine."
+)
+
+NO_MODEL_MESSAGE = (
+    "El catálogo no declara un modelo de Anthropic para el rol 'developer'. No se "
+    "lanza el pipeline."
+)
+
+BACKGROUND_NOT_CONFIGURED_MESSAGE = (
+    "El lanzamiento en segundo plano no está configurado en esta instancia. "
+    "Contacta con un administrador."
+)
+
+# --- Mensajes de desenlace (nuestros, seguros de mostrar) -------------------
+
+PREFLIGHT_FAILED = "El preflight falló: la cadena de herramientas no responde en el workspace."
+DEVELOPER_FAILED = "El developer terminó con error. Revisa la ejecución de agente."
+DEVELOPER_TIMED_OUT = "El developer superó el plazo máximo y se interrumpió."
+DIFF_UNAVAILABLE = (
+    "No se ha podido calcular el diff del workspace: seguridad no puede revisar a ciegas."
+)
+SECURITY_ERROR = "El veredicto de seguridad no es legible; el pipeline se detiene por prudencia."
+SECURITY_VETO = (
+    "Seguridad ha vetado el cambio. El pipeline se detiene con los hallazgos registrados."
+)
+PREPARATION_FAILED = "Falló la preparación de dependencias antes de verificar."
+QA_FAILED = "qa rechaza los resultados: alguna verificación no pasó."
+REVIEWER_ERROR = "El revisor no ha producido un informe válido."
+DELIVERY_APPROVAL_MISSING = (
+    "La entrega exige aprobación humana previa que aún no consta; el pipeline se detiene."
+)
+DELIVERY_FAILED = "La entrega falló. No se ha fusionado nada."
+PIPELINE_INTERRUPTED = (
+    "El pipeline se interrumpió (reinicio del backend). No se reanuda "
+    "automáticamente: la ejecución queda en 'failed' con la última fase completada."
+)
+
+
+class _Halt(Exception):  # noqa: N818 - control de flujo interno, no un error hacia fuera
+    """Detiene el pipeline en un desenlace ya escrito en `record`.
+
+    Control de flujo interno: cada fase que decide parar (fallo o veto) construye
+    el registro terminal y lo lanza; `_run` lo captura, lo persiste y transiciona
+    la ejecución. Nunca sale de este módulo.
+    """
+
+    def __init__(self, record: PipelineRun, execution_status: ExecutionStatus) -> None:
+        self.record = record
+        self.execution_status = execution_status
+        super().__init__(record.failure_reason or record.status.value)
+
+
+class _Prepared:
+    """Todo lo decidido antes de lanzar nada: no toca disco de forma duradera."""
+
+    def __init__(
+        self,
+        execution: ExecutionRecord,
+        workspace: WorkspaceRecord,
+        project: ProjectMetadata,
+        worktree: WorktreeEntry,
+        model: str,
+        prompt: str,
+        invocation: AgentInvocation,
+        description: str,
+        project_hint: ProjectKey | None,
+    ) -> None:
+        self.execution = execution
+        self.workspace = workspace
+        self.project = project
+        self.worktree = worktree
+        self.model = model
+        self.prompt = prompt
+        self.invocation = invocation
+        self.description = description
+        self.project_hint = project_hint
+
+
+class RunPipeline:
+    def __init__(
+        self,
+        catalog: ProjectCatalog,
+        executions: ExecutionRegistry,
+        workspaces: WorkspaceRegistry,
+        git: WorkspaceGit,
+        agent_executor: AgentExecutor,
+        command_executor: CommandExecutor,
+        change_inspector: WorkspaceChangeInspector,
+        diff_reader: WorkspaceDiffReader,
+        security_agent: RoleAgent[SecurityVerdict],
+        reviewer_agent: RoleAgent[ReviewReport],
+        publisher: GitPublisher,
+        provider: GitProvider,
+        lock: CommandLock,
+        agent_runs: AgentRunRegistry,
+        pipelines: PipelineRegistry,
+        report_store: ReportStore,
+        planner: PlanWorkRequest,
+        background: BackgroundRunner,
+        binary_path: str,
+        agent_timeout_seconds: int,
+        agent_max_budget_usd: float,
+        *,
+        delivery_enabled: bool,
+    ) -> None:
+        self._catalog = catalog
+        self._executions = executions
+        self._workspaces = workspaces
+        self._git = git
+        self._agent_executor = agent_executor
+        self._command_executor = command_executor
+        self._change_inspector = change_inspector
+        self._diff_reader = diff_reader
+        self._security = security_agent
+        self._reviewer = reviewer_agent
+        self._publisher = publisher
+        self._provider = provider
+        self._lock = lock
+        self._agent_runs = agent_runs
+        self._pipelines = pipelines
+        self._report_store = report_store
+        self._planner = planner
+        self._background = background
+        self._binary_path = binary_path
+        self._agent_timeout_seconds = agent_timeout_seconds
+        self._agent_max_budget_usd = agent_max_budget_usd
+        self._delivery_enabled = delivery_enabled
+
+    # --- Lanzamiento en segundo plano ---------------------------------------
+
+    def start(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        requested_by: str,
+    ) -> PipelineRun:
+        """Valida, arranca el pipeline en background y devuelve el registro `running`.
+
+        Las comprobaciones y los dos bloqueos se toman aquí, de forma síncrona:
+        dos lanzamientos simultáneos dan 409 sin arrancar nada. El registro nace en
+        `running` y la ejecución pasa a `running_pipeline` **antes** de responder,
+        así que si el proceso cayera acto seguido quedaría el rastro consultable y
+        la reconciliación al arrancar lo dejaría en `failed` limpio.
+        """
+        prep = self._prepare(execution_id, description, project_hint, plan_fingerprint)
+
+        exec_lock = self._acquire(prep.execution.execution_id.value, LOCKED_MESSAGE)
+        try:
+            global_lock = self._acquire(GLOBAL_LOCK_KEY, GLOBAL_LOCKED_MESSAGE)
+        except ConflictError:
+            exec_lock.__exit__(None, None, None)
+            raise
+
+        try:
+            ahora = datetime.now(UTC)
+            record = PipelineRun(
+                execution_id=prep.execution.execution_id.value,
+                project_key=prep.project.key,
+                branch=prep.execution.branch.value,
+                status=PipelineStatus.RUNNING,
+                phases=pipeline_rules.initial_phases(),
+                started_at=ahora,
+                updated_at=ahora,
+                requested_by=requested_by,
+            )
+            try:
+                self._pipelines.save_new(record)
+            except PipelineAlreadyExistsError as exc:
+                raise ConflictError(DUPLICATE_MESSAGE) from exc
+
+            corriendo = self._transition(
+                prep.execution, ExecutionStatus.RUNNING_PIPELINE, reason=None
+            )
+        except BaseException:
+            global_lock.__exit__(None, None, None)
+            exec_lock.__exit__(None, None, None)
+            raise
+
+        def job() -> None:
+            import asyncio
+
+            try:
+                asyncio.run(self._run(prep, corriendo, record, requested_by))
+            finally:
+                global_lock.__exit__(None, None, None)
+                exec_lock.__exit__(None, None, None)
+
+        logger.info(
+            "pipeline_iniciado",
+            execution_id=record.execution_id,
+            project=prep.project.key.value,
+            requested_by=requested_by,
+        )
+        self._background.submit(job)
+        return record
+
+    def _acquire(self, key: str, message: str) -> AbstractContextManager[None]:
+        gestor = self._lock.hold(key)
+        try:
+            gestor.__enter__()
+        except LockNotAvailableError as exc:
+            raise ConflictError(message) from exc
+        return gestor
+
+    # --- Preparación (sin efectos duraderos) --------------------------------
+
+    def _prepare(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+    ) -> _Prepared:
+        ejecucion = self._load_execution(execution_id)
+        if ejecucion.status is not ExecutionStatus.PREPARED or ejecucion.workspace_id is None:
+            raise ConflictError(NOT_PREPARED_MESSAGE)
+
+        workspace = self._workspaces.get(ejecucion.workspace_id)
+        if workspace is None:
+            raise ConflictError(UNMANAGED_WORKSPACE_MESSAGE)
+
+        proyecto = self._catalog.get(ejecucion.project_key)
+        if proyecto is None:
+            raise ConflictError("El proyecto de la ejecución ya no está en el catálogo.")
+
+        if not proyecto.capabilities.has(agent_run_rules.REQUIRED_CAPABILITY):
+            raise DomainValidationError(
+                f"El proyecto '{proyecto.key.value}' no declara la capacidad "
+                f"'{agent_run_rules.REQUIRED_CAPABILITY.value}', necesaria para el pipeline."
+            )
+
+        descripcion = agent_prompt.normalize_description(description)
+        self._verify_task(ejecucion, descripcion, project_hint, plan_fingerprint)
+
+        modelo = self._resolve_developer_model(proyecto)
+        prompt = agent_prompt.build_prompt(
+            project_key=proyecto.key,
+            branch=ejecucion.branch.value,
+            steps=ejecucion.steps,
+            description=descripcion,
+        )
+
+        entrada = command_target.find_worktree(
+            self._git.list_worktrees(proyecto.local_path), workspace.path
+        )
+        if entrada is None:
+            raise ConflictError(NOT_A_WORKTREE_MESSAGE)
+
+        try:
+            invocacion = agent_target.build_agent_invocation(
+                binary_path=self._binary_path,
+                model=modelo,
+                prompt=prompt,
+                timeout_seconds=self._agent_timeout_seconds,
+                max_budget_usd=self._agent_max_budget_usd,
+                workspace_path=workspace.path,
+                project_local_path=proyecto.local_path,
+                project_workspace_path=proyecto.workspace_path,
+                worktree=entrada,
+                execution_branch=ejecucion.branch.value,
+                default_branch=proyecto.default_branch,
+            )
+        except command_target.CommandTargetError as exc:
+            raise ConflictError(str(exc)) from exc
+
+        return _Prepared(
+            ejecucion,
+            workspace,
+            proyecto,
+            entrada,
+            modelo,
+            prompt,
+            invocacion,
+            descripcion,
+            project_hint,
+        )
+
+    def _load_execution(self, execution_id: str) -> ExecutionRecord:
+        try:
+            identificador = ExecutionId(execution_id)
+        except DomainValidationError as exc:
+            raise NotFoundError(EXECUTION_NOT_FOUND) from exc
+        record = self._executions.get(identificador)
+        if record is None:
+            raise NotFoundError(EXECUTION_NOT_FOUND)
+        return record
+
+    def _verify_task(
+        self,
+        ejecucion: ExecutionRecord,
+        descripcion: str,
+        project_hint: ProjectKey | None,
+        recibida: str,
+    ) -> None:
+        """Ata la descripción recibida a la ejecución que la aprobó (ADR 0010).
+
+        Las tres comprobaciones en tiempo constante del Claude Code Adapter,
+        reutilizadas: sin ellas, el prompt del developer podría construirse a
+        partir de una tarea distinta de la que originó la ejecución.
+        """
+        digest = execution_rules.description_digest(descripcion)
+        plan = self._planner.execute(
+            WorkRequest(
+                id=ejecucion.work_request_id, description=descripcion, project_hint=project_hint
+            )
+        )
+        calculada = execution_rules.plan_fingerprint(plan)
+        coincide = (
+            hmac.compare_digest(digest, ejecucion.description_digest)
+            and hmac.compare_digest(calculada, ejecucion.plan_fingerprint)
+            and hmac.compare_digest(calculada, recibida.strip().lower())
+        )
+        if not coincide:
+            logger.info("pipeline_tarea_no_coincide", execution_id=ejecucion.execution_id.value)
+            raise ConflictError(MISMATCH_MESSAGE)
+
+    def _resolve_developer_model(self, proyecto: ProjectMetadata) -> str:
+        """Modelo de Anthropic para el rol 'developer'. Nunca del cliente.
+
+        El developer es siempre quien implementa el cambio; su ejecución real es el
+        Claude Code Adapter, que solo sabe lanzar Anthropic (ADR 0010). Un proyecto
+        que quiera pasar por el pipeline debe declarar ese modelo en el catálogo.
+        """
+        for preferido in proyecto.preferred_agents:
+            if preferido.role is AgentRole.DEVELOPER and (
+                preferido.provider == agent_run_rules.REQUIRED_PROVIDER
+            ):
+                return preferido.model
+        raise ConflictError(NO_MODEL_MESSAGE)
+
+    # --- Orquestación (en segundo plano) ------------------------------------
+
+    async def _run(
+        self,
+        prep: _Prepared,
+        execution: ExecutionRecord,
+        record: PipelineRun,
+        requested_by: str,
+    ) -> None:
+        """Recorre las fases. Persiste cada una; cualquier parada deja el registro
+        y la ejecución en un estado terminal consultable."""
+        try:
+            record = self._phase_prepare_workspace(record)
+            record = self._phase_preflight(prep, record)
+            record, developer_run = self._phase_developer(prep, record, requested_by)
+            record = await self._phase_security(prep, record, execution)
+            record = self._phase_verifications(prep, record)
+            record = self._phase_qa(record)
+            record = await self._phase_reviewer(prep, record)
+            record = await self._phase_delivery(prep, record, execution, developer_run)
+            self._succeed(record, execution)
+        except _Halt as halt:
+            self._pipelines.update(halt.record)
+            self._transition(execution, halt.execution_status, reason=halt.record.failure_reason)
+            logger.info(
+                "pipeline_detenido",
+                execution_id=record.execution_id,
+                status=halt.record.status.value,
+            )
+        except Exception:
+            # Cualquier fallo inesperado deja el pipeline y la ejecución en
+            # 'failed' limpios: nadie escucha esta llamada, así que el rastro es
+            # el registro, no una respuesta HTTP.
+            logger.exception("pipeline_fallo_inesperado", execution_id=record.execution_id)
+            fallado = self._finalize(record, PipelineStatus.FAILED, reason=DELIVERY_FAILED)
+            self._pipelines.update(fallado)
+            self._transition(execution, ExecutionStatus.FAILED, reason=fallado.failure_reason)
+
+    # --- Fases --------------------------------------------------------------
+
+    def _phase_prepare_workspace(self, record: PipelineRun) -> PipelineRun:
+        """Confirma el workspace preparado. La contención ya se validó en `_prepare`."""
+        record = self._start_phase(record, PipelinePhaseName.PREPARE_WORKSPACE)
+        return self._end_phase(
+            record, PipelinePhaseName.PREPARE_WORKSPACE, PipelinePhaseStatus.SUCCEEDED
+        )
+
+    def _phase_preflight(self, prep: _Prepared, record: PipelineRun) -> PipelineRun:
+        record = self._start_phase(record, PipelinePhaseName.PREFLIGHT)
+        nombre = pipeline_rules.preflight_command(prep.project.commands, prep.project.capabilities)
+        if nombre is None:
+            return self._end_phase(
+                record,
+                PipelinePhaseName.PREFLIGHT,
+                PipelinePhaseStatus.SUCCEEDED,
+                detail="El proyecto no declara un comando de preflight.",
+            )
+
+        estado = self._run_command(prep, nombre)
+        if estado is not CommandRunStatus.SUCCEEDED:
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.PREFLIGHT,
+                PipelinePhaseStatus.FAILED,
+                detail=PREFLIGHT_FAILED,
+            )
+            raise self._halt(record, PipelinePhaseName.PREFLIGHT, PREFLIGHT_FAILED)
+        return self._end_phase(record, PipelinePhaseName.PREFLIGHT, PipelinePhaseStatus.SUCCEEDED)
+
+    def _phase_developer(
+        self, prep: _Prepared, record: PipelineRun, requested_by: str
+    ) -> tuple[PipelineRun, AgentRunRecord]:
+        record = self._start_phase(record, PipelinePhaseName.DEVELOPER)
+        run = self._run_developer(prep, requested_by)
+        record = replace(record, developer_agent_run_id=run.agent_run_id.value, changes=run.changes)
+
+        if run.status is AgentRunStatus.TIMED_OUT:
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.DEVELOPER,
+                PipelinePhaseStatus.FAILED,
+                detail=DEVELOPER_TIMED_OUT,
+            )
+            raise self._halt(record, PipelinePhaseName.DEVELOPER, DEVELOPER_TIMED_OUT)
+        if run.status is AgentRunStatus.FAILED:
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.DEVELOPER,
+                PipelinePhaseStatus.FAILED,
+                detail=DEVELOPER_FAILED,
+            )
+            raise self._halt(record, PipelinePhaseName.DEVELOPER, DEVELOPER_FAILED)
+
+        return (
+            self._end_phase(record, PipelinePhaseName.DEVELOPER, PipelinePhaseStatus.SUCCEEDED),
+            run,
+        )
+
+    async def _phase_security(
+        self, prep: _Prepared, record: PipelineRun, execution: ExecutionRecord
+    ) -> PipelineRun:
+        record = self._start_phase(record, PipelinePhaseName.SECURITY)
+
+        diff = self._diff_reader.diff(prep.workspace.path)
+        if diff is None:
+            # Fallo cerrado: sin diff, seguridad no puede revisar, y no se degrada
+            # a un visto bueno por defecto (ADR 0013).
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.SECURITY,
+                PipelinePhaseStatus.FAILED,
+                detail=DIFF_UNAVAILABLE,
+            )
+            raise self._halt(record, PipelinePhaseName.SECURITY, DIFF_UNAVAILABLE)
+
+        contexto = RoleAgentContext(
+            request=WorkRequest(
+                id=execution.work_request_id,
+                description=prep.description,
+                project_hint=prep.project_hint,
+            ),
+            project=prep.project.key,
+            diff=diff.diff,
+        )
+        try:
+            verdict = await self._security.run(contexto)
+        except RoleAgentError:
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.SECURITY,
+                PipelinePhaseStatus.FAILED,
+                detail=SECURITY_ERROR,
+            )
+            raise self._halt(record, PipelinePhaseName.SECURITY, SECURITY_ERROR) from None
+
+        outcome = _to_security_outcome(verdict)
+        record = replace(record, security=outcome)
+
+        if verdict.blocks_delivery:
+            record = self._end_phase(
+                record, PipelinePhaseName.SECURITY, PipelinePhaseStatus.VETOED, detail=SECURITY_VETO
+            )
+            record = replace(
+                record,
+                phases=pipeline_rules.skip_remaining(
+                    record.phases, after=PipelinePhaseName.SECURITY
+                ),
+            )
+            record = self._finalize(record, PipelineStatus.SECURITY_VETOED, reason=SECURITY_VETO)
+            raise _Halt(record, ExecutionStatus.SECURITY_VETOED)
+
+        return self._end_phase(record, PipelinePhaseName.SECURITY, PipelinePhaseStatus.SUCCEEDED)
+
+    def _phase_verifications(self, prep: _Prepared, record: PipelineRun) -> PipelineRun:
+        record = self._start_phase(record, PipelinePhaseName.VERIFICATIONS)
+
+        nombres = verification_rules.verification_commands(
+            prep.project.commands, prep.project.capabilities
+        )
+        preparaciones = preparation_rules.preparation_commands(
+            nombres, prep.project.commands, prep.project.capabilities
+        )
+
+        for preparacion in preparaciones:
+            estado = self._run_command(prep, preparacion)
+            if estado is not CommandRunStatus.SUCCEEDED:
+                record = self._end_phase(
+                    record,
+                    PipelinePhaseName.VERIFICATIONS,
+                    PipelinePhaseStatus.FAILED,
+                    detail=PREPARATION_FAILED + " (" + preparacion.value + ")",
+                )
+                raise self._halt(record, PipelinePhaseName.VERIFICATIONS, PREPARATION_FAILED)
+
+        resultados: list[VerificationRecord] = []
+        for nombre in nombres:
+            estado = self._run_command(prep, nombre)
+            resultados.append(
+                VerificationRecord(name=nombre.value, status=estado.value, exit_code=None)
+            )
+
+        record = replace(record, verifications=tuple(resultados))
+        return self._end_phase(
+            record, PipelinePhaseName.VERIFICATIONS, PipelinePhaseStatus.SUCCEEDED
+        )
+
+    def _phase_qa(self, record: PipelineRun) -> PipelineRun:
+        record = self._start_phase(record, PipelinePhaseName.QA)
+        if pipeline_rules.qa_passed(record.verifications):
+            return self._end_phase(record, PipelinePhaseName.QA, PipelinePhaseStatus.SUCCEEDED)
+
+        fallidas = ", ".join(pipeline_rules.failed_verifications(record.verifications))
+        detalle = f"{QA_FAILED} ({fallidas})" if fallidas else QA_FAILED
+        record = self._end_phase(
+            record, PipelinePhaseName.QA, PipelinePhaseStatus.FAILED, detail=detalle
+        )
+        raise self._halt(record, PipelinePhaseName.QA, detalle)
+
+    async def _phase_reviewer(self, prep: _Prepared, record: PipelineRun) -> PipelineRun:
+        record = self._start_phase(record, PipelinePhaseName.REVIEWER)
+
+        diff = self._diff_reader.diff(prep.workspace.path)
+        contexto = RoleAgentContext(
+            request=WorkRequest(
+                id=record.execution_id,
+                description=prep.description,
+                project_hint=prep.project_hint,
+            ),
+            project=prep.project.key,
+            diff=None if diff is None else diff.diff,
+            verifications=tuple(
+                VerificationOutcome(name=v.name, passed=v.passed) for v in record.verifications
+            ),
+        )
+        try:
+            report = await self._reviewer.run(contexto)
+        except RoleAgentError:
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.REVIEWER,
+                PipelinePhaseStatus.FAILED,
+                detail=REVIEWER_ERROR,
+            )
+            raise self._halt(record, PipelinePhaseName.REVIEWER, REVIEWER_ERROR) from None
+
+        ruta = self._report_store.save_report(
+            execution_id=record.execution_id, markdown=report.markdown
+        )
+        record = replace(record, report=ReportArtifact(path=ruta, markdown=report.markdown))
+        return self._end_phase(record, PipelinePhaseName.REVIEWER, PipelinePhaseStatus.SUCCEEDED)
+
+    async def _phase_delivery(
+        self,
+        prep: _Prepared,
+        record: PipelineRun,
+        execution: ExecutionRecord,
+        developer_run: AgentRunRecord,
+    ) -> PipelineRun:
+        record = self._start_phase(record, PipelinePhaseName.DELIVERY)
+
+        if not self._delivery_enabled:
+            # Sin entrega activada, el pipeline termina en `awaiting_approval` sin
+            # ningún efecto externo (ni commit, ni push, ni Pull Request).
+            return self._end_phase(
+                record,
+                PipelinePhaseName.DELIVERY,
+                PipelinePhaseStatus.SKIPPED,
+                detail="La entrega no está activada en esta instancia.",
+            )
+
+        if not delivery_rules.approval_satisfied(execution):
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.DELIVERY,
+                PipelinePhaseStatus.FAILED,
+                detail=DELIVERY_APPROVAL_MISSING,
+            )
+            raise self._halt(record, PipelinePhaseName.DELIVERY, DELIVERY_APPROVAL_MISSING)
+
+        rama = execution.branch.value
+        base = prep.project.default_branch
+        if not is_publishable_branch(rama) or rama == base:
+            record = self._end_phase(
+                record,
+                PipelinePhaseName.DELIVERY,
+                PipelinePhaseStatus.FAILED,
+                detail=DELIVERY_FAILED,
+            )
+            raise self._halt(record, PipelinePhaseName.DELIVERY, DELIVERY_FAILED)
+
+        try:
+            self._publisher.commit_all(
+                workspace_path=prep.workspace.path,
+                branch=rama,
+                message=delivery_rules.build_commit_message(execution),
+            )
+            self._publisher.push_branch(repository=prep.project.local_path, branch=rama)
+            pull_request = await self._provider.open_pull_request(
+                prep.project.repository,
+                branch=rama,
+                base=base,
+                title=delivery_rules.build_pull_request_title(execution),
+                body=delivery_rules.build_pull_request_body(execution, developer_run),
+            )
+        except GitPublishError as exc:
+            record = self._end_phase(
+                record, PipelinePhaseName.DELIVERY, PipelinePhaseStatus.FAILED, detail=str(exc)
+            )
+            raise self._halt(record, PipelinePhaseName.DELIVERY, DELIVERY_FAILED) from exc
+
+        record = replace(record, pull_request=pull_request)
+        return self._end_phase(record, PipelinePhaseName.DELIVERY, PipelinePhaseStatus.SUCCEEDED)
+
+    # --- Ejecutores de bajo nivel -------------------------------------------
+
+    def _run_command(self, prep: _Prepared, nombre: CommandName) -> CommandRunStatus:
+        """Corre un comando del catálogo por el mismo camino que el Command Runner.
+
+        Reutiliza `command_policy` (implícito en el catálogo ya validado),
+        `command_target.build_invocation` y `command_run_rules`: sin shell, sin
+        comando libre, con el plazo del dominio. No crea un `CommandRun` aparte:
+        el resultado tipado vive en el registro del pipeline.
+        """
+        comando = prep.project.commands.get(nombre)
+        if comando is None:  # pragma: no cover - quien llama ya comprobó que existe
+            return CommandRunStatus.FAILED
+        invocacion = command_target.build_invocation(
+            command=comando,
+            timeout_seconds=command_run_rules.timeout_for(nombre),
+            workspace_path=prep.workspace.path,
+            project_local_path=prep.project.local_path,
+            project_workspace_path=prep.project.workspace_path,
+            worktree=prep.worktree,
+            execution_branch=prep.execution.branch.value,
+            default_branch=prep.project.default_branch,
+            network=command_run_rules.requires_network(nombre),
+        )
+        resultado = self._command_executor.run(invocacion)
+        estado = command_run_rules.status_for(resultado.exit_code, resultado.timed_out)
+        logger.info(
+            "pipeline_verificacion",
+            execution_id=prep.execution.execution_id.value,
+            command=nombre.value,
+            status=estado.value,
+        )
+        return estado
+
+    def _run_developer(self, prep: _Prepared, requested_by: str) -> AgentRunRecord:
+        """Lanza el developer (Claude Code) y persiste su `AgentRunRecord`.
+
+        Mismo desenlace y misma redacción que `RunClaudeAgent._execute_and_record`,
+        pero orquestado por el pipeline, que ya sostiene los bloqueos.
+        """
+        run_request_id = f"pipeline--{prep.execution.execution_id.value}"
+        run_id = agent_run_rules.build_agent_run_id(run_request_id)
+        inicio = datetime.now(UTC)
+
+        inicial = AgentRunRecord(
+            agent_run_id=run_id,
+            agent_run_request_id=run_request_id,
+            execution_id=prep.execution.execution_id.value,
+            workspace_id=prep.workspace.workspace_id,
+            project_key=prep.project.key,
+            model=prep.model,
+            status=AgentRunStatus.RUNNING,
+            timeout_seconds=prep.invocation.timeout_seconds,
+            started_at=inicio,
+            requested_by=requested_by,
+            prompt_digest=agent_run_rules.prompt_digest(prep.prompt),
+            plan_fingerprint=prep.execution.plan_fingerprint,
+            prompt_chars=len(prep.prompt),
+        )
+        try:
+            self._agent_runs.save_new(inicial)
+        except AgentRunAlreadyExistsError:
+            # El pipeline es único por ejecución (lo garantiza save_new del
+            # pipeline), así que esto no debería ocurrir; si ocurre, se reutiliza.
+            self._agent_runs.update(inicial)
+
+        resultado = self._agent_executor.run(prep.invocation)
+        cambios = self._change_inspector.changes_in(prep.workspace.path)
+        estado = agent_run_rules.status_for(resultado.exit_code, resultado.timed_out)
+
+        terminado = replace(
+            inicial,
+            status=estado,
+            finished_at=datetime.now(UTC),
+            exit_code=resultado.exit_code,
+            duration_ms=resultado.duration_ms,
+            output=output_safety.safe_output(
+                resultado.stdout,
+                resultado.stderr,
+                known_paths=command_target.known_paths(
+                    workspace_path=prep.workspace.path,
+                    project_local_path=prep.project.local_path,
+                    project_workspace_path=prep.project.workspace_path,
+                ),
+            ),
+            changes=cambios,
+            warnings=agent_run_rules.warnings_for(estado, cambios),
+        )
+        self._agent_runs.update(terminado)
+        logger.info(
+            "pipeline_developer_terminado",
+            execution_id=prep.execution.execution_id.value,
+            status=estado.value,
+        )
+        return terminado
+
+    # --- Manejo del registro y de la ejecución ------------------------------
+
+    def _start_phase(self, record: PipelineRun, name: PipelinePhaseName) -> PipelineRun:
+        ahora = datetime.now(UTC)
+        phases = pipeline_rules.with_phase(
+            record.phases, name, PipelinePhaseStatus.RUNNING, started_at=ahora
+        )
+        actualizado = replace(record, phases=phases, updated_at=ahora)
+        self._pipelines.update(actualizado)
+        return actualizado
+
+    def _end_phase(
+        self,
+        record: PipelineRun,
+        name: PipelinePhaseName,
+        status: PipelinePhaseStatus,
+        *,
+        detail: str | None = None,
+    ) -> PipelineRun:
+        ahora = datetime.now(UTC)
+        phases = pipeline_rules.with_phase(
+            record.phases, name, status, detail=detail, finished_at=ahora
+        )
+        actualizado = replace(record, phases=phases, updated_at=ahora)
+        self._pipelines.update(actualizado)
+        return actualizado
+
+    def _halt(self, record: PipelineRun, after: PipelinePhaseName, reason: str) -> _Halt:
+        """Construye el `_Halt` de un fallo: marca el resto `skipped` y termina FAILED."""
+        record = replace(record, phases=pipeline_rules.skip_remaining(record.phases, after=after))
+        record = self._finalize(record, PipelineStatus.FAILED, reason=reason)
+        return _Halt(record, ExecutionStatus.FAILED)
+
+    def _finalize(
+        self, record: PipelineRun, status: PipelineStatus, *, reason: str | None
+    ) -> PipelineRun:
+        ahora = datetime.now(UTC)
+        # Un veto ya marcó su fase VETOED; un fallo, sus fases skipped. Aquí solo
+        # se cierra el registro global.
+        return replace(
+            record,
+            status=status,
+            failure_reason=reason if status is not PipelineStatus.AWAITING_APPROVAL else None,
+            finished_at=ahora,
+            updated_at=ahora,
+        )
+
+    def _succeed(self, record: PipelineRun, execution: ExecutionRecord) -> None:
+        terminado = self._finalize(record, PipelineStatus.AWAITING_APPROVAL, reason=None)
+        self._pipelines.update(terminado)
+        self._transition(execution, ExecutionStatus.AWAITING_APPROVAL, reason=None)
+        logger.info("pipeline_completado", execution_id=record.execution_id)
+
+    def _transition(
+        self, execution: ExecutionRecord, destino: ExecutionStatus, *, reason: str | None
+    ) -> ExecutionRecord:
+        """Transiciona la ejecución validando contra la tabla del motor (ADR 0008)."""
+        if not execution_rules.can_transition(execution.status, destino):
+            raise DomainValidationError(
+                f"Transición no permitida: {execution.status.value} -> {destino.value}."
+            )
+        actualizado = replace(
+            execution,
+            status=destino,
+            failure_reason=reason if reason is not None else execution.failure_reason,
+            updated_at=datetime.now(UTC),
+        )
+        self._executions.update(actualizado)
+        return actualizado
+
+
+def _to_security_outcome(verdict: SecurityVerdict) -> SecurityOutcome:
+    """Traduce el veredicto tipado del agente al registro persistible del pipeline."""
+    return SecurityOutcome(
+        decision=("veto" if verdict.decision is SecurityDecision.VETO else "approve"),
+        findings=tuple(
+            SecurityFindingRecord(kind=f.kind.value, detail=f.detail) for f in verdict.findings
+        ),
+    )
+
+
+# --- Reconciliación tras un reinicio ---------------------------------------
+
+
+def reconcile_interrupted_pipelines(
+    executions: ExecutionRegistry,
+    pipelines: PipelineRegistry,
+    now: datetime,
+) -> int:
+    """Deja en `failed` limpio los pipelines que un reinicio interrumpió (ADR 0014).
+
+    Un proceso nuevo significa que cualquier pipeline que figurara `running` murió
+    con el proceso anterior: su hilo no sobrevive, y el bloqueo de fichero que
+    sostenía quedó huérfano (no se borra aquí: eso lo decide una persona, ADR 0009).
+    Se recorren las ejecuciones en `running_pipeline`, se transicionan a `failed`
+    con motivo auditable, y su registro de pipeline se cierra marcando la fase que
+    quedó en curso. La reanudación segura no es viable con este diseño (ver ADR
+    0014), así que se falla limpio en lugar de reintentar a ciegas.
+
+    Devuelve cuántas ejecuciones se reconciliaron. Es idempotente: una ejecución
+    ya terminal no se toca.
+    """
+    reconciliadas = 0
+    for ejecucion in executions.list_all():
+        if ejecucion.status is not ExecutionStatus.RUNNING_PIPELINE:
+            continue
+
+        if execution_rules.can_transition(ejecucion.status, ExecutionStatus.FAILED):
+            executions.update(
+                replace(
+                    ejecucion,
+                    status=ExecutionStatus.FAILED,
+                    failure_reason=PIPELINE_INTERRUPTED,
+                    updated_at=now,
+                )
+            )
+
+        registro = pipelines.get(ejecucion.execution_id.value)
+        if registro is not None and registro.status is PipelineStatus.RUNNING:
+            phases = registro.phases
+            en_curso = next(
+                (p.name for p in phases if p.status is PipelinePhaseStatus.RUNNING), None
+            )
+            if en_curso is not None:
+                phases = pipeline_rules.with_phase(
+                    phases,
+                    en_curso,
+                    PipelinePhaseStatus.FAILED,
+                    detail=PIPELINE_INTERRUPTED,
+                    finished_at=now,
+                )
+                phases = pipeline_rules.skip_remaining(phases, after=en_curso)
+            pipelines.update(
+                replace(
+                    registro,
+                    status=PipelineStatus.FAILED,
+                    phases=phases,
+                    failure_reason=PIPELINE_INTERRUPTED,
+                    finished_at=now,
+                    updated_at=now,
+                )
+            )
+        reconciliadas += 1
+
+    if reconciliadas:
+        logger.info("pipelines_reconciliados", count=reconciliadas)
+    return reconciliadas

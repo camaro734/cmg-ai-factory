@@ -1,0 +1,291 @@
+"""Registro de pipelines en ficheros JSON. Sin base de datos (ADR 0014).
+
+Un fichero por ejecución en `/opt/cmg-ai-factory/state/pipelines/`, nombrado con
+el `execution_id` (que ya rechaza barras y puntos, así que no puede escapar del
+directorio). `save_new` es exclusivo con `O_CREAT | O_EXCL` —un pipeline por
+ejecución, arbitrado por el sistema de ficheros—; `update` es atómico (temporal
+en el mismo directorio + `os.replace`) y se usa fase a fase.
+
+Mismas garantías que los demás registros JSON: permisos restrictivos, marca
+`managed_by` para no adoptar ficheros ajenos, y los registros ilegibles o
+inválidos se omiten en lugar de romper el listado.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from app.core.logging import get_logger
+from app.domain.entities.agent_run import WorkspaceChanges
+from app.domain.entities.pipeline import (
+    PipelinePhaseName,
+    PipelinePhaseResult,
+    PipelinePhaseStatus,
+    PipelineRun,
+    PipelineStatus,
+    ReportArtifact,
+    SecurityFindingRecord,
+    SecurityOutcome,
+    VerificationRecord,
+)
+from app.domain.entities.project_key import ProjectKey
+from app.domain.exceptions import DomainValidationError
+from app.domain.ports.git_provider import PullRequest
+from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
+
+logger = get_logger(__name__)
+
+MANAGED_BY = "cmg-ai-factory"
+RECORD_VERSION = 1
+
+DIRECTORY_MODE = 0o700
+FILE_MODE = 0o600
+
+
+class JsonPipelineRegistry(PipelineRegistry):
+    def __init__(self, root: Path) -> None:
+        # Construir el registro no toca el disco: el directorio se crea al primer
+        # guardado, igual que el resto de registros de la fábrica.
+        self._root = root
+
+    def save_new(self, record: PipelineRun) -> None:
+        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
+        destino = self._path_for(record.execution_id)
+
+        # O_EXCL: si ya existe, falla. Aquí está la garantía de que no hay dos
+        # pipelines para la misma ejecución, incluso en carrera.
+        try:
+            descriptor = os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY, FILE_MODE)
+        except FileExistsError as exc:
+            raise PipelineAlreadyExistsError(record.execution_id) from exc
+
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
+                fichero.write(self._serialize(record))
+                fichero.flush()
+                os.fsync(fichero.fileno())
+        except BaseException:
+            destino.unlink(missing_ok=True)
+            raise
+
+    def update(self, record: PipelineRun) -> None:
+        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
+
+        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
+                fichero.write(self._serialize(record))
+                fichero.flush()
+                os.fsync(fichero.fileno())
+            os.chmod(temporal, FILE_MODE)
+            os.replace(temporal, self._path_for(record.execution_id))
+        except BaseException:
+            Path(temporal).unlink(missing_ok=True)
+            raise
+
+    def get(self, execution_id: str) -> PipelineRun | None:
+        return self._load(self._path_for(execution_id))
+
+    def list_all(self) -> tuple[PipelineRun, ...]:
+        if not self._root.exists():
+            return ()
+        registros = [
+            self._load(fichero)
+            for fichero in sorted(self._root.glob("*.json"))
+            if fichero.is_file()
+        ]
+        return tuple(r for r in registros if r is not None)
+
+    # --- Interno ------------------------------------------------------------
+
+    def _path_for(self, execution_id: str) -> Path:
+        return self._root / f"{execution_id}.json"
+
+    def _serialize(self, record: PipelineRun) -> str:
+        return json.dumps(_to_dict(record), indent=2, ensure_ascii=False)
+
+    def _load(self, path: Path) -> PipelineRun | None:
+        try:
+            datos = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, json.JSONDecodeError):
+            logger.warning("registro_de_pipeline_ilegible", file=path.name)
+            return None
+
+        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
+            logger.warning("registro_de_pipeline_ajeno", file=path.name)
+            return None
+
+        try:
+            return _from_dict(datos)
+        except (DomainValidationError, KeyError, TypeError, ValueError) as exc:
+            logger.warning(
+                "registro_de_pipeline_invalido", file=path.name, error=type(exc).__name__
+            )
+            return None
+
+
+def _to_dict(record: PipelineRun) -> dict[str, object]:
+    return {
+        "managed_by": MANAGED_BY,
+        "version": RECORD_VERSION,
+        "execution_id": record.execution_id,
+        "project_key": record.project_key.value,
+        "branch": record.branch,
+        "status": record.status.value,
+        "requested_by": record.requested_by,
+        "started_at": record.started_at.isoformat(),
+        "updated_at": record.updated_at.isoformat(),
+        "finished_at": None if record.finished_at is None else record.finished_at.isoformat(),
+        "failure_reason": record.failure_reason,
+        "warnings": list(record.warnings),
+        "developer_agent_run_id": record.developer_agent_run_id,
+        "phases": [
+            {
+                "name": phase.name.value,
+                "status": phase.status.value,
+                "detail": phase.detail,
+                "started_at": None if phase.started_at is None else phase.started_at.isoformat(),
+                "finished_at": None if phase.finished_at is None else phase.finished_at.isoformat(),
+            }
+            for phase in record.phases
+        ],
+        "security": (
+            None
+            if record.security is None
+            else {
+                "decision": record.security.decision,
+                "findings": [
+                    {"kind": f.kind, "detail": f.detail} for f in record.security.findings
+                ],
+            }
+        ),
+        "verifications": [
+            {"name": v.name, "status": v.status, "exit_code": v.exit_code}
+            for v in record.verifications
+        ],
+        "changes": _changes_to_dict(record.changes),
+        "report": (
+            None
+            if record.report is None
+            else {"path": record.report.path, "markdown": record.report.markdown}
+        ),
+        "pull_request": (
+            None
+            if record.pull_request is None
+            else {
+                "number": record.pull_request.number,
+                "url": record.pull_request.url,
+                "title": record.pull_request.title,
+                "branch": record.pull_request.branch,
+            }
+        ),
+    }
+
+
+def _from_dict(datos: dict[str, Any]) -> PipelineRun:
+    security_bruta = datos.get("security")
+    report_bruto = datos.get("report")
+    pr_bruto = datos.get("pull_request")
+    return PipelineRun(
+        execution_id=str(datos["execution_id"]),
+        project_key=ProjectKey(str(datos["project_key"])),
+        branch=str(datos["branch"]),
+        status=PipelineStatus(str(datos["status"])),
+        requested_by=str(datos["requested_by"]),
+        started_at=datetime.fromisoformat(str(datos["started_at"])),
+        updated_at=datetime.fromisoformat(str(datos["updated_at"])),
+        finished_at=_datetime_or_none(datos.get("finished_at")),
+        failure_reason=_str_or_none(datos.get("failure_reason")),
+        warnings=tuple(str(w) for w in datos.get("warnings", ())),
+        developer_agent_run_id=_str_or_none(datos.get("developer_agent_run_id")),
+        phases=tuple(
+            PipelinePhaseResult(
+                name=PipelinePhaseName(str(fase["name"])),
+                status=PipelinePhaseStatus(str(fase["status"])),
+                detail=_str_or_none(fase.get("detail")),
+                started_at=_datetime_or_none(fase.get("started_at")),
+                finished_at=_datetime_or_none(fase.get("finished_at")),
+            )
+            for fase in datos["phases"]
+        ),
+        security=(
+            None
+            if not isinstance(security_bruta, dict)
+            else SecurityOutcome(
+                decision=str(security_bruta["decision"]),
+                findings=tuple(
+                    SecurityFindingRecord(kind=str(f["kind"]), detail=str(f["detail"]))
+                    for f in security_bruta.get("findings", ())
+                ),
+            )
+        ),
+        verifications=tuple(
+            VerificationRecord(
+                name=str(v["name"]),
+                status=str(v["status"]),
+                exit_code=(None if v.get("exit_code") is None else int(v["exit_code"])),
+            )
+            for v in datos.get("verifications", ())
+        ),
+        changes=_changes_from(datos.get("changes")),
+        report=(
+            None
+            if not isinstance(report_bruto, dict)
+            else ReportArtifact(
+                path=str(report_bruto["path"]), markdown=str(report_bruto["markdown"])
+            )
+        ),
+        pull_request=(
+            None
+            if not isinstance(pr_bruto, dict)
+            else PullRequest(
+                number=int(pr_bruto["number"]),
+                url=str(pr_bruto["url"]),
+                title=str(pr_bruto["title"]),
+                branch=str(pr_bruto["branch"]),
+            )
+        ),
+    )
+
+
+def _changes_to_dict(changes: WorkspaceChanges | None) -> dict[str, object] | None:
+    if changes is None:
+        return None
+    return {
+        "files_modified": changes.files_modified,
+        "files_created": changes.files_created,
+        "files_deleted": changes.files_deleted,
+        "lines_added": changes.lines_added,
+        "lines_removed": changes.lines_removed,
+        "paths": list(changes.paths),
+        "paths_truncated": changes.paths_truncated,
+    }
+
+
+def _changes_from(value: object) -> WorkspaceChanges | None:
+    if not isinstance(value, dict):
+        return None
+    return WorkspaceChanges(
+        files_modified=int(value.get("files_modified", 0)),
+        files_created=int(value.get("files_created", 0)),
+        files_deleted=int(value.get("files_deleted", 0)),
+        lines_added=int(value.get("lines_added", 0)),
+        lines_removed=int(value.get("lines_removed", 0)),
+        paths=tuple(str(ruta) for ruta in value.get("paths", ())),
+        paths_truncated=bool(value.get("paths_truncated", False)),
+    )
+
+
+def _str_or_none(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def _datetime_or_none(value: object) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(str(value))

@@ -1,0 +1,666 @@
+"""Pipeline del ciclo de vida completo, de extremo a extremo (ADR 0014).
+
+**Ningún test lanza Claude Code, ni ejecuta comandos de verdad, ni habla con
+GitHub ni con ningún LLM.** El ejecutor del agente, el de comandos, los agentes de
+rol (seguridad y revisor), el publicador y la forja se sustituyen por dobles. Lo
+que sí es real: el repositorio, el worktree, el registro de ejecuciones y de
+pipelines en disco, los bloqueos, la medición de cambios y el diff con git.
+
+El `BackgroundRunner` es síncrono en los tests: el trabajo corre dentro de
+`start()`, así que al volver ya se puede consultar el desenlace sin dormir.
+
+Nada ocurre bajo `/opt/cmg-ai-factory`: todo vive en `tmp_path`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from app.application.use_cases.execution_commands import (
+    ApproveExecution,
+    CreateExecution,
+    PrepareExecution,
+)
+from app.application.use_cases.pipeline_commands import (
+    PIPELINE_INTERRUPTED,
+    RunPipeline,
+    reconcile_interrupted_pipelines,
+)
+from app.application.use_cases.plan_work_request import PlanWorkRequest
+from app.core.exceptions import ConflictError
+from app.domain.entities import project_metadata as project_metadata_module
+from app.domain.entities.agent import AgentRole
+from app.domain.entities.execution import Execution, ExecutionStatus
+from app.domain.entities.pipeline import (
+    PipelinePhaseName,
+    PipelinePhaseStatus,
+    PipelineStatus,
+)
+from app.domain.entities.project_capabilities import Capability, ProjectCapabilities
+from app.domain.entities.project_command import CommandName, ProjectCommand, ProjectCommandSet
+from app.domain.entities.project_key import ProjectKey
+from app.domain.entities.project_metadata import PreferredAgent, ProjectMetadata
+from app.domain.entities.work_request import WorkRequest
+from app.domain.ports.agent_executor import AgentExecutor, AgentInvocation, RawAgentResult
+from app.domain.ports.background_runner import BackgroundRunner
+from app.domain.ports.command_executor import CommandExecutor, CommandInvocation, RawCommandResult
+from app.domain.ports.git_provider import GitProvider, PullRequest
+from app.domain.ports.git_publisher import GitPublisher
+from app.domain.ports.role_agent import (
+    ReviewReport,
+    RoleAgent,
+    RoleAgentContext,
+    RoleAgentError,
+    SecurityDecision,
+    SecurityFinding,
+    SecurityFindingKind,
+    SecurityVerdict,
+)
+from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
+from app.domain.services import execution_rules
+from app.infrastructure.git.local_workspace_change_inspector import LocalWorkspaceChangeInspector
+from app.infrastructure.git.local_workspace_diff_reader import LocalWorkspaceDiffReader
+from app.infrastructure.state.file_command_lock import FileCommandLock
+from app.infrastructure.state.file_report_store import FileReportStore
+from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
+from app.infrastructure.state.json_pipeline_registry import JsonPipelineRegistry
+from tests.conftest import REPOSITORIO_DE_PRUEBA, CatalogoDeUnProyecto
+
+MODELO = "claude-sonnet-5"
+DESCRIPCION = "Añade una funcion de saludo al modulo de utilidades."
+PISTA = ProjectKey.ERP
+
+
+# --- Dobles -----------------------------------------------------------------
+
+
+class EjecutorAgenteFalso(AgentExecutor):
+    """Simula al developer: escribe un fichero en el workspace y devuelve el resultado."""
+
+    def __init__(
+        self, resultado: RawAgentResult | None = None, escribe: dict[str, str] | None = None
+    ) -> None:
+        self.invocaciones: list[AgentInvocation] = []
+        self._resultado = resultado or RawAgentResult(
+            exit_code=0, timed_out=False, stdout="listo", stderr="", duration_ms=42
+        )
+        self._escribe = escribe if escribe is not None else {"nuevo.py": "print('hola')\n"}
+
+    def run(self, invocation: AgentInvocation) -> RawAgentResult:
+        self.invocaciones.append(invocation)
+        for nombre, contenido in self._escribe.items():
+            (invocation.cwd / nombre).write_text(contenido, encoding="utf-8")
+        return self._resultado
+
+
+class EjecutorComandoFalso(CommandExecutor):
+    """Devuelve éxito, salvo para los argv[0] declarados en `fallan`."""
+
+    def __init__(self, fallan: set[str] | None = None) -> None:
+        self.invocaciones: list[CommandInvocation] = []
+        self._fallan = fallan or set()
+
+    def run(self, invocation: CommandInvocation) -> RawCommandResult:
+        self.invocaciones.append(invocation)
+        codigo = 1 if invocation.argv[0] in self._fallan else 0
+        return RawCommandResult(
+            exit_code=codigo, timed_out=False, stdout="", stderr="", duration_ms=5
+        )
+
+
+class AgenteSeguridadFalso(RoleAgent[SecurityVerdict]):
+    role = AgentRole.SECURITY
+
+    def __init__(self, verdict: SecurityVerdict | None = None) -> None:
+        self.llamado = False
+        self._verdict = verdict or SecurityVerdict(decision=SecurityDecision.APPROVE)
+
+    async def run(self, context: RoleAgentContext) -> SecurityVerdict:
+        self.llamado = True
+        return self._verdict
+
+
+class AgenteRevisorFalso(RoleAgent[ReviewReport]):
+    role = AgentRole.REVIEWER
+
+    def __init__(self, report: ReviewReport | None = None, falla: bool = False) -> None:
+        self.llamado = False
+        self._report = report or ReviewReport(markdown="# Informe\n\nTodo en orden.")
+        self._falla = falla
+
+    async def run(self, context: RoleAgentContext) -> ReviewReport:
+        self.llamado = True
+        if self._falla:
+            raise RoleAgentError("el revisor no produjo nada legible")
+        return self._report
+
+
+class PublicadorFalso(GitPublisher):
+    name = "falso"
+
+    def __init__(self) -> None:
+        self.commits: list[str] = []
+        self.pushes: list[str] = []
+
+    def commit_all(self, *, workspace_path: Path, branch: str, message: str) -> str:
+        self.commits.append(branch)
+        return "abc1234"
+
+    def push_branch(self, *, repository: Path, branch: str) -> None:
+        self.pushes.append(branch)
+
+
+class ForjaFalsa(GitProvider):
+    name = "falsa"
+
+    def __init__(self) -> None:
+        self.abiertos: list[str] = []
+
+    async def create_branch(self, repository: str, branch: str, base: str) -> None:  # noqa: D102
+        pass
+
+    async def open_pull_request(
+        self, repository: str, *, branch: str, base: str, title: str, body: str
+    ) -> PullRequest:
+        self.abiertos.append(branch)
+        return PullRequest(number=7, url="https://example.invalid/pr/7", title=title, branch=branch)
+
+
+class RunnerSincrono(BackgroundRunner):
+    """Corre el trabajo en el acto: al volver de `start()` ya se puede consultar."""
+
+    def submit(self, job: Callable[[], None]) -> None:
+        job()
+
+
+# --- Fixtures ---------------------------------------------------------------
+
+
+@pytest.fixture
+def proyecto_con_workspaces(
+    repositorio_temporal: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> ProjectMetadata:
+    """Proyecto real con `modify_code`, developer de Anthropic y dos comandos.
+
+    `lint` sirve de preflight; `lint` y `typecheck` de verificaciones. Ninguno
+    exige capacidad, así que no hace falta declarar `run_tests` ni un framework.
+    """
+    monkeypatch.setattr(project_metadata_module, "ALLOWED_ROOT", tmp_path)
+    return ProjectMetadata(
+        key=ProjectKey.ERP,
+        name="Proyecto de prueba",
+        local_path=repositorio_temporal,
+        workspace_path=tmp_path / "workspaces" / "erp",
+        repository=REPOSITORIO_DE_PRUEBA,
+        default_branch="main",
+        capabilities=ProjectCapabilities(
+            frozenset({Capability.READ, Capability.CREATE_WORKSPACE, Capability.MODIFY_CODE})
+        ),
+        commands=ProjectCommandSet(
+            commands=(
+                ProjectCommand(name=CommandName.LINT, argv=("lint-cmd",), workdir="."),
+                ProjectCommand(name=CommandName.TYPECHECK, argv=("typecheck-cmd",), workdir="."),
+            )
+        ),
+        preferred_agents=(
+            PreferredAgent(role=AgentRole.DEVELOPER, provider="anthropic", model=MODELO),
+        ),
+    )
+
+
+@pytest.fixture
+def agent_run_registry(tmp_path: Path) -> JsonAgentRunRegistry:
+    return JsonAgentRunRegistry(tmp_path / "state" / "agent_runs")
+
+
+@pytest.fixture
+def pipeline_registry(tmp_path: Path) -> JsonPipelineRegistry:
+    return JsonPipelineRegistry(tmp_path / "state" / "pipelines")
+
+
+@pytest.fixture
+def report_store(tmp_path: Path) -> FileReportStore:
+    return FileReportStore(tmp_path / "state" / "reports")
+
+
+@pytest.fixture
+def bloqueo(tmp_path: Path) -> FileCommandLock:
+    return FileCommandLock(tmp_path / "state" / "locks")
+
+
+def _preparar(
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    preparar_ejecucion: PrepareExecution,
+    planificador: PlanWorkRequest,
+) -> tuple[Execution, str]:
+    """Deja una ejecución en `prepared` y devuelve su huella de plan."""
+    plan = planificador.execute(
+        WorkRequest(id="req-pipeline-1", description=DESCRIPCION, project_hint=PISTA)
+    )
+    huella = execution_rules.plan_fingerprint(plan)
+    ejecucion = crear_ejecucion.execute(
+        work_request_id="req-pipeline-1",
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=huella,
+        created_by="test-admin",
+    )
+    if ejecucion.record.status is ExecutionStatus.PENDING_APPROVAL:
+        ejecucion = aprobar_ejecucion.execute(
+            ejecucion.record.execution_id.value, approved_by="test-admin"
+        )
+    ejecucion = preparar_ejecucion.execute(
+        ejecucion.record.execution_id.value, prepared_by="test-admin"
+    )
+    assert ejecucion.record.status is ExecutionStatus.PREPARED
+    return ejecucion, huella
+
+
+def _construir_pipeline(
+    *,
+    catalogo: CatalogoDeUnProyecto,
+    execution_registry: object,
+    workspace_registry: object,
+    workspace_git: object,
+    agent_run_registry: JsonAgentRunRegistry,
+    pipeline_registry: JsonPipelineRegistry,
+    report_store: FileReportStore,
+    bloqueo: FileCommandLock,
+    planificador: PlanWorkRequest,
+    agente: AgentExecutor,
+    comandos: CommandExecutor,
+    seguridad: RoleAgent[SecurityVerdict],
+    revisor: RoleAgent[ReviewReport],
+    publicador: GitPublisher,
+    forja: GitProvider,
+    diff_reader: WorkspaceDiffReader,
+    delivery_enabled: bool,
+) -> RunPipeline:
+    return RunPipeline(
+        catalogo,
+        execution_registry,  # type: ignore[arg-type]
+        workspace_registry,  # type: ignore[arg-type]
+        workspace_git,  # type: ignore[arg-type]
+        agente,
+        comandos,
+        LocalWorkspaceChangeInspector(),
+        diff_reader,
+        seguridad,
+        revisor,
+        publicador,
+        forja,
+        bloqueo,
+        agent_run_registry,
+        pipeline_registry,
+        report_store,
+        planificador,
+        RunnerSincrono(),
+        binary_path="/usr/bin/true",
+        agent_timeout_seconds=900,
+        agent_max_budget_usd=5.0,
+        delivery_enabled=delivery_enabled,
+    )
+
+
+@pytest.fixture
+def entorno(
+    catalogo_temporal: CatalogoDeUnProyecto,
+    execution_registry: object,
+    workspace_registry: object,
+    workspace_git: object,
+    agent_run_registry: JsonAgentRunRegistry,
+    pipeline_registry: JsonPipelineRegistry,
+    report_store: FileReportStore,
+    bloqueo: FileCommandLock,
+    planificador: PlanWorkRequest,
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    preparar_ejecucion: PrepareExecution,
+) -> dict[str, object]:
+    """Todo lo compartido: una ejecución preparada y una fábrica de pipelines."""
+    ejecucion, huella = _preparar(
+        crear_ejecucion, aprobar_ejecucion, preparar_ejecucion, planificador
+    )
+
+    def fabricar(
+        *,
+        agente: AgentExecutor | None = None,
+        comandos: CommandExecutor | None = None,
+        seguridad: RoleAgent[SecurityVerdict] | None = None,
+        revisor: RoleAgent[ReviewReport] | None = None,
+        publicador: GitPublisher | None = None,
+        forja: GitProvider | None = None,
+        delivery_enabled: bool = False,
+    ) -> RunPipeline:
+        return _construir_pipeline(
+            catalogo=catalogo_temporal,
+            execution_registry=execution_registry,
+            workspace_registry=workspace_registry,
+            workspace_git=workspace_git,
+            agent_run_registry=agent_run_registry,
+            pipeline_registry=pipeline_registry,
+            report_store=report_store,
+            bloqueo=bloqueo,
+            planificador=planificador,
+            agente=agente or EjecutorAgenteFalso(),
+            comandos=comandos or EjecutorComandoFalso(),
+            seguridad=seguridad or AgenteSeguridadFalso(),
+            revisor=revisor or AgenteRevisorFalso(),
+            publicador=publicador or PublicadorFalso(),
+            forja=forja or ForjaFalsa(),
+            diff_reader=LocalWorkspaceDiffReader(),
+            delivery_enabled=delivery_enabled,
+        )
+
+    return {
+        "ejecucion": ejecucion,
+        "huella": huella,
+        "fabricar": fabricar,
+        "execution_registry": execution_registry,
+        "pipeline_registry": pipeline_registry,
+        "report_store": report_store,
+    }
+
+
+def _lanzar(entorno: dict[str, object], pipeline: RunPipeline) -> str:
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    huella: str = entorno["huella"]  # type: ignore[assignment]
+    record = pipeline.start(
+        execution_id=ejecucion.record.execution_id.value,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=huella,
+        requested_by="test-admin",
+    )
+    return record.execution_id
+
+
+# --- Camino feliz -----------------------------------------------------------
+
+
+def test_pipeline_feliz_termina_en_awaiting_approval_sin_entrega(
+    entorno: dict[str, object],
+) -> None:
+    """Con la entrega desactivada, el pipeline llega a awaiting_approval sin efectos."""
+    fabricar = entorno["fabricar"]
+    publicador = PublicadorFalso()
+    forja = ForjaFalsa()
+    pipeline = fabricar(publicador=publicador, forja=forja, delivery_enabled=False)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert ejecucion.status is ExecutionStatus.AWAITING_APPROVAL
+    # Todas las fases hasta el revisor, exitosas; la entrega, saltada.
+    for nombre in (
+        PipelinePhaseName.PREPARE_WORKSPACE,
+        PipelinePhaseName.PREFLIGHT,
+        PipelinePhaseName.DEVELOPER,
+        PipelinePhaseName.SECURITY,
+        PipelinePhaseName.VERIFICATIONS,
+        PipelinePhaseName.QA,
+        PipelinePhaseName.REVIEWER,
+    ):
+        assert registro.phase(nombre).status is PipelinePhaseStatus.SUCCEEDED
+    assert registro.phase(PipelinePhaseName.DELIVERY).status is PipelinePhaseStatus.SKIPPED
+    # Sin ningún efecto externo.
+    assert publicador.commits == []
+    assert forja.abiertos == []
+    # El informe del revisor se guardó en reports/ y en el registro.
+    assert registro.report is not None
+    assert registro.report.path == f"{exec_id}.md"
+    assert (entorno["report_store"]._root / f"{exec_id}.md").exists()  # type: ignore[attr-defined]
+
+
+def test_pipeline_feliz_con_entrega_abre_pull_request(entorno: dict[str, object]) -> None:
+    fabricar = entorno["fabricar"]
+    publicador = PublicadorFalso()
+    forja = ForjaFalsa()
+    pipeline = fabricar(publicador=publicador, forja=forja, delivery_enabled=True)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert registro.phase(PipelinePhaseName.DELIVERY).status is PipelinePhaseStatus.SUCCEEDED
+    assert publicador.commits and publicador.pushes
+    assert forja.abiertos
+    assert registro.pull_request is not None
+    assert registro.pull_request.number == 7
+
+
+def test_el_developer_queda_registrado_como_agent_run(
+    entorno: dict[str, object], agent_run_registry: JsonAgentRunRegistry
+) -> None:
+    fabricar = entorno["fabricar"]
+    pipeline = fabricar()  # type: ignore[operator]
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.developer_agent_run_id is not None
+    runs = [r for r in agent_run_registry.list_all() if r.execution_id == exec_id]
+    assert len(runs) == 1
+    assert runs[0].agent_run_id.value == registro.developer_agent_run_id
+
+
+# --- Veto de seguridad ------------------------------------------------------
+
+
+def test_un_veto_de_seguridad_detiene_el_pipeline(entorno: dict[str, object]) -> None:
+    fabricar = entorno["fabricar"]
+    veto = SecurityVerdict(
+        decision=SecurityDecision.VETO,
+        findings=(
+            SecurityFinding(kind=SecurityFindingKind.EXPOSED_SECRET, detail="una clave en claro"),
+        ),
+    )
+    publicador = PublicadorFalso()
+    pipeline = fabricar(  # type: ignore[operator]
+        seguridad=AgenteSeguridadFalso(veto), publicador=publicador, delivery_enabled=True
+    )
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.SECURITY_VETOED
+    assert ejecucion.status is ExecutionStatus.SECURITY_VETOED
+    assert registro.phase(PipelinePhaseName.SECURITY).status is PipelinePhaseStatus.VETOED
+    # Hallazgos persistidos y visibles.
+    assert registro.security is not None
+    assert registro.security.decision == "veto"
+    assert registro.security.findings[0].kind == "exposed_secret"
+    # Las fases posteriores no se intentaron; ningún efecto externo.
+    assert registro.phase(PipelinePhaseName.VERIFICATIONS).status is PipelinePhaseStatus.SKIPPED
+    assert registro.phase(PipelinePhaseName.DELIVERY).status is PipelinePhaseStatus.SKIPPED
+    assert publicador.commits == []
+
+
+# --- Fallo de verificación --------------------------------------------------
+
+
+def test_una_verificacion_fallida_termina_en_failed(entorno: dict[str, object]) -> None:
+    fabricar = entorno["fabricar"]
+    # typecheck falla; lint (preflight y verificación) pasa.
+    comandos = EjecutorComandoFalso(fallan={"typecheck-cmd"})
+    pipeline = fabricar(comandos=comandos, delivery_enabled=True)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    # Las verificaciones corrieron (la fase pasó), y qa las rechaza.
+    assert registro.phase(PipelinePhaseName.VERIFICATIONS).status is PipelinePhaseStatus.SUCCEEDED
+    assert registro.phase(PipelinePhaseName.QA).status is PipelinePhaseStatus.FAILED
+    assert registro.phase(PipelinePhaseName.DELIVERY).status is PipelinePhaseStatus.SKIPPED
+    nombres_fallidos = [v.name for v in registro.verifications if not v.passed]
+    assert nombres_fallidos == ["typecheck"]
+
+
+# --- Timeout del developer --------------------------------------------------
+
+
+def test_un_timeout_del_developer_termina_en_failed(entorno: dict[str, object]) -> None:
+    fabricar = entorno["fabricar"]
+    agotado = EjecutorAgenteFalso(
+        resultado=RawAgentResult(
+            exit_code=None, timed_out=True, stdout="", stderr="", duration_ms=900_000
+        )
+    )
+    seguridad = AgenteSeguridadFalso()
+    pipeline = fabricar(agente=agotado, seguridad=seguridad)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    assert registro.phase(PipelinePhaseName.DEVELOPER).status is PipelinePhaseStatus.FAILED
+    # Seguridad no se llegó a invocar: el pipeline paró en el developer.
+    assert seguridad.llamado is False
+    assert registro.phase(PipelinePhaseName.SECURITY).status is PipelinePhaseStatus.SKIPPED
+
+
+# --- Reanudación / interrupción ---------------------------------------------
+
+
+def test_reconciliacion_deja_en_failed_un_pipeline_interrumpido(
+    entorno: dict[str, object],
+) -> None:
+    """Un reinicio a mitad de pipeline debe quedar en failed limpio y consultable."""
+    fabricar = entorno["fabricar"]
+    # Un ejecutor que "cuelga": lanza para simular que el proceso murió a mitad.
+    # En su lugar, montamos el estado a mano: ejecución RUNNING_PIPELINE + pipeline
+    # RUNNING con una fase en curso, como lo dejaría una caída.
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from app.domain.entities.pipeline import PipelineRun
+    from app.domain.services import pipeline_rules
+
+    fabricar()  # type: ignore[operator]  # construye para validar el cableado
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    exec_reg = entorno["execution_registry"]
+    pipe_reg = entorno["pipeline_registry"]
+
+    ahora = datetime(2026, 7, 21, 12, 0, 0, tzinfo=UTC)
+    corriendo = replace(ejecucion.record, status=ExecutionStatus.RUNNING_PIPELINE, updated_at=ahora)
+    exec_reg.update(corriendo)  # type: ignore[attr-defined]
+
+    fases = pipeline_rules.with_phase(
+        pipeline_rules.initial_phases(),
+        PipelinePhaseName.DEVELOPER,
+        PipelinePhaseStatus.RUNNING,
+        started_at=ahora,
+    )
+    pipe_reg.save_new(  # type: ignore[attr-defined]
+        PipelineRun(
+            execution_id=exec_id_de(ejecucion),
+            project_key=ejecucion.record.project_key,
+            branch=ejecucion.record.branch.value,
+            status=PipelineStatus.RUNNING,
+            phases=fases,
+            started_at=ahora,
+            updated_at=ahora,
+            requested_by="test-admin",
+        )
+    )
+
+    reconciliadas = reconcile_interrupted_pipelines(
+        exec_reg,  # type: ignore[arg-type]
+        pipe_reg,  # type: ignore[arg-type]
+        datetime(2026, 7, 21, 12, 30, 0, tzinfo=UTC),
+    )
+    assert reconciliadas == 1
+
+    ejecucion_final = exec_reg.get(ejecucion.record.execution_id)  # type: ignore[attr-defined]
+    registro = pipe_reg.get(exec_id_de(ejecucion))  # type: ignore[attr-defined]
+
+    assert ejecucion_final.status is ExecutionStatus.FAILED
+    assert ejecucion_final.failure_reason == PIPELINE_INTERRUPTED
+    assert registro.status is PipelineStatus.FAILED
+    # La fase que quedó en curso se cierra como fallida, con la anterior intacta.
+    assert registro.phase(PipelinePhaseName.DEVELOPER).status is PipelinePhaseStatus.FAILED
+    assert registro.phase(PipelinePhaseName.SECURITY).status is PipelinePhaseStatus.SKIPPED
+
+    # Idempotente: una segunda pasada no toca nada.
+    assert (
+        reconcile_interrupted_pipelines(
+            exec_reg,  # type: ignore[arg-type]
+            pipe_reg,  # type: ignore[arg-type]
+            datetime(2026, 7, 21, 13, 0, 0, tzinfo=UTC),
+        )
+        == 0
+    )
+
+
+def exec_id_de(ejecucion: Execution) -> str:
+    return ejecucion.record.execution_id.value
+
+
+# --- Transiciones inválidas rechazadas --------------------------------------
+
+
+def test_no_se_lanza_el_pipeline_sobre_una_ejecucion_no_preparada(
+    entorno: dict[str, object],
+    crear_ejecucion: CreateExecution,
+    planificador: PlanWorkRequest,
+) -> None:
+    """Solo se arranca desde `prepared`: una ejecución sin preparar da 409."""
+    fabricar = entorno["fabricar"]
+    pipeline = fabricar()  # type: ignore[operator]
+
+    plan = planificador.execute(
+        WorkRequest(id="req-otra", description=DESCRIPCION, project_hint=PISTA)
+    )
+    huella = execution_rules.plan_fingerprint(plan)
+    sin_preparar = crear_ejecucion.execute(
+        work_request_id="req-otra",
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=huella,
+        created_by="test-admin",
+    )
+    assert sin_preparar.record.status is not ExecutionStatus.PREPARED
+
+    with pytest.raises(ConflictError):
+        pipeline.start(
+            execution_id=sin_preparar.record.execution_id.value,
+            description=DESCRIPCION,
+            project_hint=PISTA,
+            plan_fingerprint=huella,
+            requested_by="test-admin",
+        )
+
+
+def test_un_segundo_pipeline_sobre_la_misma_ejecucion_se_rechaza(
+    entorno: dict[str, object],
+) -> None:
+    """Tras el primero, la ejecución ya no está `prepared`: el segundo da 409."""
+    fabricar = entorno["fabricar"]
+    pipeline = fabricar()  # type: ignore[operator]
+    _lanzar(entorno, pipeline)
+
+    with pytest.raises(ConflictError):
+        _lanzar(entorno, pipeline)

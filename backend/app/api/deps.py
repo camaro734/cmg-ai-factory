@@ -32,6 +32,8 @@ from app.application.use_cases.execution_commands import (
     PrepareExecution,
 )
 from app.application.use_cases.execution_queries import GetExecution, ListExecutions
+from app.application.use_cases.pipeline_commands import RunPipeline
+from app.application.use_cases.pipeline_queries import GetPipeline
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.application.use_cases.pr_review_commands import GeneratePullRequestReview
 from app.application.use_cases.pr_review_queries import GetPullRequestReview
@@ -63,14 +65,18 @@ from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher
 from app.domain.ports.llm_provider import LLMProvider
+from app.domain.ports.pipeline_registry import PipelineRegistry
 from app.domain.ports.pr_diff_reader import PullRequestDiffReader
 from app.domain.ports.pr_review_registry import PullRequestReviewRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
+from app.domain.ports.report_store import ReportStore
 from app.domain.ports.repository_inspector import RepositoryInspector
 from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
+from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
 from app.infrastructure.llm.resolver import ProviderResolver
+from app.infrastructure.llm.role_agent_factory import RoleAgents
 
 logger = get_logger(__name__)
 
@@ -440,6 +446,92 @@ def get_execution_run_status(
     progress: Annotated[DeliveryProgress, Depends(get_delivery_progress)],
 ) -> GetExecutionRunStatus:
     return GetExecutionRunStatus(executions, agent_runs, deliveries, progress)
+
+
+# --- Pipeline del ciclo de vida completo (ADR 0014) -------------------------
+
+
+def get_pipeline_registry(request: Request) -> PipelineRegistry:
+    return request.app.state.pipeline_registry  # type: ignore[no-any-return]
+
+
+def get_report_store(request: Request) -> ReportStore:
+    return request.app.state.report_store  # type: ignore[no-any-return]
+
+
+def get_workspace_diff_reader(request: Request) -> WorkspaceDiffReader:
+    return request.app.state.workspace_diff_reader  # type: ignore[no-any-return]
+
+
+def get_role_agents(request: Request) -> RoleAgents:
+    return request.app.state.role_agents  # type: ignore[no-any-return]
+
+
+def get_run_pipeline(
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    workspaces: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+    git: Annotated[WorkspaceGit, Depends(get_workspace_git)],
+    agent_executor: Annotated[AgentExecutor, Depends(get_agent_executor)],
+    command_executor: Annotated[CommandExecutor, Depends(get_command_executor)],
+    change_inspector: Annotated[WorkspaceChangeInspector, Depends(get_workspace_change_inspector)],
+    diff_reader: Annotated[WorkspaceDiffReader, Depends(get_workspace_diff_reader)],
+    role_agents: Annotated[RoleAgents, Depends(get_role_agents)],
+    publisher: Annotated[GitPublisher, Depends(get_git_publisher)],
+    provider: Annotated[GitProvider, Depends(get_git_provider)],
+    lock: Annotated[CommandLock, Depends(get_command_lock)],
+    agent_runs: Annotated[AgentRunRegistry, Depends(get_agent_run_registry)],
+    pipelines: Annotated[PipelineRegistry, Depends(get_pipeline_registry)],
+    report_store: Annotated[ReportStore, Depends(get_report_store)],
+    planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
+    background: Annotated[BackgroundRunner, Depends(get_background_runner)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RunPipeline:
+    """Construye el caso de uso, o rechaza si el pipeline no puede operar.
+
+    Necesita dos interruptores del sistema, igual que el lanzamiento del agente en
+    segundo plano: el binario de Claude Code (sin él no hay developer que lanzar)
+    y `AFA_BACKGROUND_EXECUTION_ENABLED` (el pipeline corre en background). La
+    entrega dentro del pipeline la sigue gobernando `AFA_DELIVERY_ENABLED` aparte:
+    desactivada, el pipeline termina en `awaiting_approval` sin efectos externos.
+    """
+    if settings.claude_binary_path is None:
+        raise ConflictError(AGENT_NOT_CONFIGURED)
+    if not settings.background_execution_enabled:
+        raise ConflictError(BACKGROUND_NOT_CONFIGURED)
+
+    return RunPipeline(
+        catalog,
+        executions,
+        workspaces,
+        git,
+        agent_executor,
+        command_executor,
+        change_inspector,
+        diff_reader,
+        role_agents.security,
+        role_agents.reviewer,
+        publisher,
+        provider,
+        # El MISMO bloqueo por ejecución y global que el agente y el Command
+        # Runner: el pipeline lo sostiene entero para no solaparse con ninguno.
+        lock,
+        agent_runs,
+        pipelines,
+        report_store,
+        planner,
+        background,
+        binary_path=str(settings.claude_binary_path),
+        agent_timeout_seconds=settings.agent_timeout_seconds,
+        agent_max_budget_usd=settings.agent_max_budget_usd,
+        delivery_enabled=settings.delivery_enabled,
+    )
+
+
+def get_pipeline(
+    pipelines: Annotated[PipelineRegistry, Depends(get_pipeline_registry)],
+) -> GetPipeline:
+    return GetPipeline(pipelines)
 
 
 # --- Entrega / Pull Request -------------------------------------------------

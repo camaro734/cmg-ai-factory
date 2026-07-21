@@ -19,6 +19,7 @@ from app.api.v1 import (
     delivery,
     executions,
     orchestrator,
+    pipeline,
     pr_review,
     projects,
     status,
@@ -36,6 +37,7 @@ api_v1_router.include_router(workspaces.router)
 api_v1_router.include_router(executions.router)
 api_v1_router.include_router(command_runs.router)
 api_v1_router.include_router(agent_runs.router)
+api_v1_router.include_router(pipeline.router)
 api_v1_router.include_router(delivery.router)
 api_v1_router.include_router(pr_review.router)
 api_v1_router.include_router(ai_providers.router)

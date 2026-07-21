@@ -136,6 +136,11 @@ class Settings(BaseSettings):
 
     projects_config_path: Path = REPO_ROOT / "config" / "projects.yaml"
 
+    # Catálogo de agentes de rol (agents/<rol>/agent.yaml). Se carga entero al
+    # arrancar, igual que los proyectos: un yaml o un prompt.md inválido impide
+    # construir la aplicación en vez de fallar en la primera invocación.
+    agents_config_dir: Path = REPO_ROOT / "agents"
+
     # Registro de workspaces (ADR 0007). No se exige que exista al arrancar: lo
     # crea el adaptador, con permisos 0700, la primera vez que se guarda algo.
     workspace_state_path: Path = Path("/opt/cmg-ai-factory/state/workspaces")
@@ -147,6 +152,18 @@ class Settings(BaseSettings):
     # Command Runner (ADR 0009). Mismo criterio que los anteriores.
     command_run_state_path: Path = Path("/opt/cmg-ai-factory/state/command_runs")
     command_lock_path: Path = Path("/opt/cmg-ai-factory/state/locks")
+
+    # --- Pipeline del ciclo de vida completo (ADR 0014) --------------------
+
+    # Registro de pipelines. Mismo criterio que los demás registros: lo crea el
+    # adaptador (JSON o Postgres, según `AFA_DATABASE_URL`, ver ADR 0012) la
+    # primera vez que se guarda algo.
+    pipeline_state_path: Path = Path("/opt/cmg-ai-factory/state/pipelines")
+
+    # Directorio donde el revisor deja sus informes en markdown (reports/ del
+    # flujo obligatorio de AGENTS.md). Propio de la fábrica: lo crea el almacén
+    # con permisos 0700 al primer guardado.
+    reports_path: Path = Path("/opt/cmg-ai-factory/state/reports")
 
     # PATH del proceso que ejecuta un comando del catálogo. **No se hereda el
     # del servidor**: se declara aquí y se valida al arrancar.

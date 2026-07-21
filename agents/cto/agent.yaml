@@ -1,5 +1,6 @@
-# Definición declarativa del agente CTO. NO IMPLEMENTADO.
-# El motor de ejecución de agentes todavía no existe; ver docs/AGENTS_DESIGN.md.
+# Definición declarativa del agente CTO.
+# Ejecuta sobre LLM: lo construye el ProviderResolver y lo implementa
+# TaskDecomposerAgent (application/role_agents/cto_agent.py). Ver ADR 0013.
 
 name: cto
 role: cto
@@ -7,7 +8,10 @@ description: >
   Descompone la petición en tareas, identifica el proyecto afectado y decide
   alcance y prioridades. No escribe código.
 
-provider: anthropic   # stub: sin integración real
+# El agente habla con un LLMProvider (a diferencia de developer/qa, que ejecutan
+# vía el Claude Code Adapter). Su prompt de sistema vive en agents/cto/prompt.md.
+execution: llm_provider
+provider: anthropic
 model: claude-opus-4-8
 
 capabilities:

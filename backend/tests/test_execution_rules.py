@@ -208,6 +208,12 @@ TRANSICIONES_PERMITIDAS = {
     (ExecutionStatus.PREPARING_WORKSPACE, ExecutionStatus.PREPARED),
     (ExecutionStatus.PREPARING_WORKSPACE, ExecutionStatus.FAILED),
     (ExecutionStatus.PREPARED, ExecutionStatus.CANCELLED),
+    # Ciclo de vida completo (ADR 0014): `prepared` deja de ser terminal, pero
+    # solo hacia el pipeline, que acaba de tres maneras.
+    (ExecutionStatus.PREPARED, ExecutionStatus.RUNNING_PIPELINE),
+    (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.AWAITING_APPROVAL),
+    (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.SECURITY_VETOED),
+    (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.FAILED),
 }
 
 
@@ -217,14 +223,20 @@ TRANSICIONES_PERMITIDAS = {
 def test_solo_las_transiciones_declaradas_estan_permitidas(
     origen: ExecutionStatus, destino: ExecutionStatus
 ) -> None:
-    """Exhaustivo sobre las 36 combinaciones: lo que no está en la tabla, no ocurre."""
+    """Exhaustivo sobre todas las combinaciones: lo que no está en la tabla, no ocurre."""
     esperado = (origen, destino) in TRANSICIONES_PERMITIDAS
 
     assert execution_rules.can_transition(origen, destino) is esperado
 
 
 def test_los_estados_terminales_no_tienen_salida() -> None:
-    for terminal in (ExecutionStatus.CANCELLED, ExecutionStatus.FAILED):
+    """`awaiting_approval` y `security_vetoed` también son terminales (ADR 0014)."""
+    for terminal in (
+        ExecutionStatus.CANCELLED,
+        ExecutionStatus.FAILED,
+        ExecutionStatus.SECURITY_VETOED,
+        ExecutionStatus.AWAITING_APPROVAL,
+    ):
         assert execution_rules.ALLOWED_TRANSITIONS[terminal] == frozenset()
 
 
@@ -235,9 +247,20 @@ def test_no_se_puede_reintentar_una_ejecucion_fallida_o_cancelada() -> None:
             assert not execution_rules.can_transition(terminal, destino)
 
 
-def test_prepared_solo_puede_cancelarse() -> None:
+def test_prepared_puede_cancelarse_o_arrancar_el_pipeline() -> None:
     assert execution_rules.ALLOWED_TRANSITIONS[ExecutionStatus.PREPARED] == frozenset(
-        {ExecutionStatus.CANCELLED}
+        {ExecutionStatus.CANCELLED, ExecutionStatus.RUNNING_PIPELINE}
+    )
+
+
+def test_el_pipeline_acaba_de_tres_maneras() -> None:
+    """Un veto, una espera de fusión, o un fallo. Sin arista de vuelta (ADR 0014)."""
+    assert execution_rules.ALLOWED_TRANSITIONS[ExecutionStatus.RUNNING_PIPELINE] == frozenset(
+        {
+            ExecutionStatus.AWAITING_APPROVAL,
+            ExecutionStatus.SECURITY_VETOED,
+            ExecutionStatus.FAILED,
+        }
     )
 
 
