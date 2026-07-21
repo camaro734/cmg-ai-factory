@@ -1,5 +1,6 @@
 import { AIProvidersPanel } from "@/app/ai-providers-panel";
 import { TaskPlanner } from "@/app/task-planner";
+import { TeamPanel } from "@/app/team-panel";
 import { api } from "@/lib/api/client";
 import type { AIProvider, Project } from "@/types/api";
 
@@ -102,6 +103,8 @@ export default async function Home() {
             </section>
 
             <TaskPlanner projects={projects} />
+
+            <TeamPanel />
 
             {isAdmin ? (
               aiProvidersError ? (

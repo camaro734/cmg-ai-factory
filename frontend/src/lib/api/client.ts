@@ -11,11 +11,13 @@ import type {
   ExecutionPlan,
   HealthResponse,
   Me,
+  Pipeline,
   PlanRequest,
   ProjectListResponse,
   RunAgentRequest,
   RunStatus,
   SetAIProviderCredentialRequest,
+  StartPipelineRequest,
   UpdateAIProviderSettingsRequest,
 } from "@/types/api";
 
@@ -165,6 +167,17 @@ export const api = {
     ),
   getAgentRun: (agentRunId: string) =>
     get<AgentRun>(`/api/v1/agent-runs/${encodeURIComponent(agentRunId)}`),
+  // Pipeline del ciclo de vida completo (ADR 0014). `startPipeline` lanza el
+  // pipeline en segundo plano sobre una ejecución preparada: responde 202 con el
+  // registro en `running`. `getPipeline` consulta su estado y sus fases (para
+  // sondearlo). Ninguna respuesta lleva la descripción, el prompt ni el diff.
+  startPipeline: (executionId: string, payload: StartPipelineRequest) =>
+    post<Pipeline>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline`,
+      payload,
+    ),
+  getPipeline: (executionId: string) =>
+    get<Pipeline>(`/api/v1/executions/${encodeURIComponent(executionId)}/pipeline`),
   // Entrega: commit, push y Pull Request. Todo en el servidor; la credencial de
   // GitHub nunca llega al navegador.
   deliverExecution: (executionId: string) =>

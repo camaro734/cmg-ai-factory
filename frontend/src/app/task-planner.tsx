@@ -3,8 +3,16 @@
 import { FormEvent, useEffect, useState } from "react";
 
 import { ExecutionTracker } from "@/app/execution-tracker";
+import { PipelineView } from "@/app/pipeline-view";
 import { RecentExecutions } from "@/app/recent-executions";
 import type { ExecuteResult, ExecutionPlan, Project } from "@/types/api";
+
+/** Respuesta de `/api/execute/pipeline`: la ejecución y su pipeline recién
+ * lanzado en segundo plano. */
+interface ExecutePipelineResult {
+  execution_id: string;
+  pipeline: { execution_id: string };
+}
 
 interface TaskPlannerProps {
   projects: Project[];
@@ -51,6 +59,12 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
 
   const [activeExecutionId, setActiveExecutionId] = useState<string | null>(null);
 
+  // Vía "empresa": el pipeline completo. Se sigue con su propia vista. Nunca
+  // conviven la vía clásica y el pipeline sobre el mismo lanzamiento.
+  const [pipelineExecutionId, setPipelineExecutionId] = useState<string | null>(null);
+  const [launchingPipeline, setLaunchingPipeline] = useState(false);
+  const [pipelineError, setPipelineError] = useState<string | null>(null);
+
   // Al montar: retoma el seguimiento de la ejecución activa, si la hay, desde
   // la URL (prioridad) o desde `localStorage` (recarga sin el parámetro).
   useEffect(() => {
@@ -81,6 +95,9 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     setExecuteError(null);
     setHighRiskConfirmed(false);
     setHighRiskPhrase("");
+    setLaunchingPipeline(false);
+    setPipelineError(null);
+    setPipelineExecutionId(null);
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -152,6 +169,7 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
 
       // El agente ya está en marcha en segundo plano: se muestra de inmediato
       // la vista de seguimiento, sin esperar a que termine.
+      setPipelineExecutionId(null);
       setActiveExecutionId((result as ExecuteResult).execution.execution_id);
     } catch (caught) {
       setExecuteError(
@@ -162,9 +180,63 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
     }
   }
 
+  async function handleExecutePipeline() {
+    if (!plan) {
+      return;
+    }
+
+    setLaunchingPipeline(true);
+    setPipelineError(null);
+
+    try {
+      // La descripción original viaja desde aquí (el planificador la conserva
+      // en el estado del cliente): no se le vuelve a pedir al usuario.
+      const response = await fetch("/api/execute/pipeline", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          work_request_id: plan.work_request_id,
+          description,
+          project_hint: plan.project,
+          plan_fingerprint: plan.plan_fingerprint,
+          risk: plan.risk,
+          confirmed: plan.risk === "high" ? highRiskConfirmed : undefined,
+          confirmation_phrase: plan.risk === "high" ? highRiskPhrase : undefined,
+        }),
+      });
+
+      const result = (await response.json()) as ExecutePipelineResult | { error: string };
+
+      if (!response.ok) {
+        throw new Error(
+          "error" in result ? result.error : "No se ha podido lanzar el pipeline.",
+        );
+      }
+
+      // El pipeline ya corre en segundo plano: se muestra su vista de fases.
+      setActiveExecutionId(null);
+      setPipelineExecutionId((result as ExecutePipelineResult).execution_id);
+    } catch (caught) {
+      setPipelineError(
+        caught instanceof Error ? caught.message : "Ha ocurrido un error al lanzar el pipeline.",
+      );
+    } finally {
+      setLaunchingPipeline(false);
+    }
+  }
+
   const canExecute =
     plan !== null &&
     (plan.risk === "low" || plan.risk === "medium" || plan.risk === "high");
+
+  // Riesgo alto: ambas vías (clásica y pipeline) exigen la confirmación
+  // reforzada antes de habilitarse.
+  const highRiskBlocked =
+    plan?.risk === "high" &&
+    (!highRiskConfirmed ||
+      highRiskPhrase !== "Apruebo la ejecución de esta tarea de alto riesgo");
 
   return (
     <>
@@ -301,25 +373,36 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
                     </div>
                   ) : null}
 
-                  <div className="form-actions">
+                  <div className="plan-result__routes">
                     <button
                       type="button"
-                      className="button"
+                      className="button button--secondary"
                       onClick={handleExecute}
-                      disabled={
-                        executing ||
-                        (plan.risk === "high" &&
-                          (!highRiskConfirmed ||
-                            highRiskPhrase !== "Apruebo la ejecución de esta tarea de alto riesgo"))
-                      }
+                      disabled={executing || launchingPipeline || highRiskBlocked}
                     >
                       {executing
                         ? "Lanzando el agente..."
                         : plan.requires_human_approval
-                          ? "Aprobar tarea de alto riesgo y ejecutar"
+                          ? "Aprobar (alto riesgo) y ejecutar developer"
                           : "Aprobar y ejecutar con Claude"}
                     </button>
+
+                    <button
+                      type="button"
+                      className="button button--accent"
+                      onClick={handleExecutePipeline}
+                      disabled={executing || launchingPipeline || highRiskBlocked}
+                      title="Encadena todas las fases de la fábrica hasta la aprobación humana."
+                    >
+                      {launchingPipeline
+                        ? "Lanzando el pipeline..."
+                        : "Ejecutar con pipeline completo"}
+                    </button>
                   </div>
+                  <p className="plan-result__hint">
+                    El pipeline completo encadena preflight, developer, seguridad,
+                    verificaciones, QA, revisor y entrega, y termina esperando tu aprobación.
+                  </p>
                 </>
               ) : (
                 <div className="alert" role="note">
@@ -334,13 +417,26 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
                 {executeError}
               </div>
             ) : null}
+
+            {pipelineError ? (
+              <div className="alert alert--error alert--spaced" role="alert">
+                {pipelineError}
+              </div>
+            ) : null}
           </article>
         ) : null}
       </section>
 
+      {pipelineExecutionId ? <PipelineView executionId={pipelineExecutionId} /> : null}
+
       {activeExecutionId ? <ExecutionTracker executionId={activeExecutionId} /> : null}
 
-      <RecentExecutions onOpen={setActiveExecutionId} />
+      <RecentExecutions
+        onOpen={(executionId) => {
+          setPipelineExecutionId(null);
+          setActiveExecutionId(executionId);
+        }}
+      />
     </>
   );
 }
