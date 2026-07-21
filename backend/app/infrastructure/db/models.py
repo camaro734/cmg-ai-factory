@@ -110,6 +110,40 @@ class WorkspaceModel(Base):
     record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
 
 
+class PipelineRunModel(Base):
+    """Espejo de `state/pipelines/*.json` (Pipeline del ciclo de vida, ADR 0014).
+
+    Uno por ejecución: `execution_id` es la clave primaria. Las estructuras
+    anidadas (fases, hallazgos de seguridad, verificaciones, cambios, informe y
+    Pull Request) van en columnas JSONB con la misma forma que el fichero, por el
+    mismo criterio que el resto de modelos: son datos que solo se leen junto con
+    su registro y nunca se consultan por dentro.
+    """
+
+    __tablename__ = "pipeline_runs"
+
+    # `execution_id` es un dato del dominio (patrón `exec--…`), no una clave
+    # foránea impuesta: los almacenes son independientes. No se declara FK.
+    execution_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    project_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    branch: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    requested_by: Mapped[str] = mapped_column(Text, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    developer_agent_run_id: Mapped[str | None] = mapped_column(String(255))
+    phases: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    security: Mapped[Any | None] = mapped_column(JSONB)
+    verifications: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    changes: Mapped[Any | None] = mapped_column(JSONB)
+    report: Mapped[Any | None] = mapped_column(JSONB)
+    pull_request: Mapped[Any | None] = mapped_column(JSONB)
+    warnings: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
+
+
 class AIProviderSettingsModel(Base):
     """Espejo de `state/ai_providers/*.json` (Proveedores de IA).
 
