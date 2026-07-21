@@ -79,6 +79,19 @@ docs/       Arquitectura, diseño multi-agente y ADRs
 scripts/    Controles de seguridad (preflight)
 ```
 
+## Arquitectura
+
+Sobre una ejecución ya `prepared`, el caso de uso `RunPipeline` encadena en
+segundo plano las fases obligatorias del ciclo de vida completo: preparar el
+workspace, un preflight del catálogo, el **developer** (Claude Code Adapter)
+que modifica el código, el agente de rol de **seguridad** sobre el diff real
+del workspace (un veto detiene el pipeline), las **verificaciones** del
+catálogo (lint/typecheck/test/build), el agente de **QA** —una regla
+determinista, no un LLM— que evalúa esos resultados, y el agente de rol
+**revisor** que redacta el informe final. El pipeline siempre termina en
+`awaiting_approval`: solo una persona puede fusionar el Pull Request. Detalle
+completo en [ADR 0014](docs/adr/0014-pipeline.md).
+
 ## Arranque rápido
 
 ```bash
