@@ -149,6 +149,7 @@ class JsonExecutionRegistry(ExecutionRegistry):
                 record.workspace_id.value if record.workspace_id is not None else None
             ),
             "failure_reason": record.failure_reason,
+            "unblocked": record.unblocked,
         }
 
     def _load(self, path: Path) -> ExecutionRecord | None:
@@ -189,6 +190,7 @@ class JsonExecutionRegistry(ExecutionRegistry):
                 cancelled_by=_str_or_none(datos.get("cancelled_by")),
                 workspace_id=(WorkspaceId(str(workspace_id)) if workspace_id is not None else None),
                 failure_reason=_str_or_none(datos.get("failure_reason")),
+                unblocked=bool(datos.get("unblocked", False)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             logger.warning(

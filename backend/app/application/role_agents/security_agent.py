@@ -15,12 +15,25 @@ from __future__ import annotations
 
 from app.core.logging import get_logger
 from app.domain.entities.agent import AgentRole
-from app.domain.ports.llm_provider import LLMProvider
-from app.domain.ports.role_agent import RoleAgent, RoleAgentContext, RoleAgentError, SecurityVerdict
+from app.domain.ports.llm_provider import LLMProvider, Message
+from app.domain.ports.role_agent import (
+    BlockedPlanContext,
+    BlockResolution,
+    BlockResolver,
+    RoleAgent,
+    RoleAgentContext,
+    RoleAgentError,
+    SecurityVerdict,
+)
 from app.domain.services import output_safety, role_agent_rules
 from app.domain.services.role_agent_rules import RoleAgentParseError
 
 logger = get_logger(__name__)
+
+_CORRECCION = (
+    "Tu respuesta anterior no era un JSON válido con la forma pedida. Responde "
+    "EXCLUSIVAMENTE con el objeto JSON, sin texto antes ni después."
+)
 
 #: Tope del extracto de la respuesta cruda que se registra en el log cuando el
 #: veredicto no se puede leer. Nunca el contenido completo, y siempre redactado
@@ -29,8 +42,15 @@ logger = get_logger(__name__)
 MAX_LOGGED_CONTENT_CHARS = 500
 
 
-class SecurityReviewerAgent(RoleAgent[SecurityVerdict]):
-    """Seguridad: veredicto approve/veto sobre un diff, con hallazgos tipados."""
+class SecurityReviewerAgent(RoleAgent[SecurityVerdict], BlockResolver):
+    """Seguridad: veredicto approve/veto sobre un diff, y resolución de bloqueos.
+
+    Reúne dos capacidades sobre el mismo `LLMProvider` y prompt de sistema: `run`
+    (el veredicto vinculante, que falla cerrado y sin reintento) y `resolve_block`
+    (proponer cómo resolver un plan bloqueado, ADR 0016). La resolución SÍ admite
+    un reintento: es un consejo, no un veto, así que una respuesta ilegible se
+    reintenta una vez antes de rendirse, como en el CTO.
+    """
 
     role = AgentRole.SECURITY
 
@@ -55,3 +75,22 @@ class SecurityReviewerAgent(RoleAgent[SecurityVerdict]):
                 contenido=output_safety.redact(resultado.content)[:MAX_LOGGED_CONTENT_CHARS],
             )
             raise RoleAgentError(f"El veredicto de seguridad no es legible: {exc}") from exc
+
+    async def resolve_block(self, context: BlockedPlanContext) -> BlockResolution:
+        mensajes = role_agent_rules.build_block_resolution_messages(self._system_prompt, context)
+        resultado = await self._provider.complete(mensajes, model=self._model)
+        try:
+            return role_agent_rules.parse_block_resolution(resultado.content)
+        except RoleAgentParseError:
+            pass
+
+        # Un único reintento, recordándole el formato (como el CTO).
+        logger.info("seguridad_reintento_resolucion", work_request_id=context.request.id)
+        reintento = [*mensajes, Message(role="user", content=_CORRECCION)]
+        resultado = await self._provider.complete(reintento, model=self._model)
+        try:
+            return role_agent_rules.parse_block_resolution(resultado.content)
+        except RoleAgentParseError as exc:
+            raise RoleAgentError(
+                f"Seguridad no ha propuesto una resolución válida tras el reintento: {exc}"
+            ) from exc

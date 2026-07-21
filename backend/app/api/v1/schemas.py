@@ -11,6 +11,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from app.application.use_cases.resolve_block import AppliedResolution
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus, WorkspaceChanges
 from app.domain.entities.ai_provider import (
@@ -54,7 +55,12 @@ from app.domain.entities.repository_status import RepositoryStatus
 from app.domain.entities.run_status import RunStatus
 from app.domain.entities.workspace import Workspace
 from app.domain.ports.git_provider import PullRequest
-from app.domain.ports.role_agent import RequestRefinement
+from app.domain.ports.role_agent import (
+    BlockResolution,
+    RequestRefinement,
+    ResolutionOption,
+    ResolutionOptionType,
+)
 from app.domain.services import execution_rules
 
 
@@ -406,6 +412,97 @@ class WorkspaceListResponse(BaseModel):
     workspaces: list[WorkspaceResponse]
 
 
+# --- Resolución de bloqueos (ADR 0016) --------------------------------------
+
+
+class ResolveBlockRequest(BaseModel):
+    """Pide la resolución asistida de una petición bloqueada."""
+
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+    project_hint: ProjectKey | None = None
+
+
+class ResolutionOptionResponse(BaseModel):
+    type: ResolutionOptionType
+    title: str
+    implication: str
+    risk: RiskLevel
+    justification: str | None = None
+    reformulated_description: str | None = None
+    safe_description: str | None = None
+    pending_note: str | None = None
+
+    @classmethod
+    def from_entity(cls, option: ResolutionOption) -> ResolutionOptionResponse:
+        return cls(
+            type=option.type,
+            title=option.title,
+            implication=option.implication,
+            risk=option.risk,
+            justification=option.justification,
+            reformulated_description=option.reformulated_description,
+            safe_description=option.safe_description,
+            pending_note=option.pending_note,
+        )
+
+    def to_entity(self) -> ResolutionOption:
+        return ResolutionOption(
+            type=self.type,
+            title=self.title,
+            implication=self.implication,
+            risk=self.risk,
+            justification=self.justification,
+            reformulated_description=self.reformulated_description,
+            safe_description=self.safe_description,
+            pending_note=self.pending_note,
+        )
+
+
+class BlockResolutionResponse(BaseModel):
+    business_reason: str
+    options: list[ResolutionOptionResponse]
+
+    @classmethod
+    def from_entity(cls, resolution: BlockResolution) -> BlockResolutionResponse:
+        return cls(
+            business_reason=resolution.business_reason,
+            options=[ResolutionOptionResponse.from_entity(o) for o in resolution.options],
+        )
+
+
+class ApplyResolutionRequest(BaseModel):
+    """Aplica la opción de resolución que eligió el administrador."""
+
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+    project_hint: ProjectKey | None = None
+    option: ResolutionOptionResponse
+    options_offered: list[ResolutionOptionType] = []
+
+
+class AppliedResolutionResponse(BaseModel):
+    action: str
+    executable_plan: ExecutionPlanResponse | None
+    unblocked: bool
+    pending_note: str | None
+
+    @classmethod
+    def from_entity(cls, applied: AppliedResolution) -> AppliedResolutionResponse:
+        return cls(
+            action=applied.action.value,
+            executable_plan=(
+                None
+                if applied.executable_plan is None
+                else ExecutionPlanResponse.from_entity(applied.executable_plan)
+            ),
+            unblocked=applied.unblocked,
+            pending_note=applied.pending_note,
+        )
+
+
 # --- Ejecuciones -----------------------------------------------------------
 #
 # Igual que en workspaces: sin rutas, sin stderr, sin secretos. Y además sin la
@@ -436,6 +533,13 @@ class CreateExecutionRequest(BaseModel):
     plan_fingerprint: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=64, max_length=64)
     ]
+    # Desbloqueo por administrador (ADR 0016). Solo un administrador con permiso
+    # `unblock:plan` puede ponerlo a `true`; el endpoint lo comprueba y exige la
+    # justificación. Para el resto de ejecuciones es `false` y no cambia nada.
+    unblocked: bool = False
+    unblock_justification: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None
+    ) = None
 
 
 class ApproveExecutionRequest(BaseModel):

@@ -143,6 +143,7 @@ def create_app() -> FastAPI:
     app.state.pipeline_registry = state_backends.pipeline_registry
     app.state.ai_provider_registry = state_backends.ai_provider_registry
     app.state.ai_provider_audit_log = state_backends.ai_provider_audit_log
+    app.state.governance_audit_log = state_backends.governance_audit_log
 
     app.state.command_run_registry = JsonCommandRunRegistry(settings.command_run_state_path)
     app.state.command_lock = FileCommandLock(settings.command_lock_path)

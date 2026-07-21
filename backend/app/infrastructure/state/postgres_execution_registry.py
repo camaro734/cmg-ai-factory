@@ -106,6 +106,7 @@ def _to_model(record: ExecutionRecord) -> ExecutionModel:
         cancelled_by=record.cancelled_by,
         workspace_id=(record.workspace_id.value if record.workspace_id is not None else None),
         failure_reason=record.failure_reason,
+        unblocked=record.unblocked,
         record_version=RECORD_VERSION,
     )
 
@@ -141,6 +142,7 @@ def _to_entity(model: ExecutionModel) -> ExecutionRecord | None:
             cancelled_by=model.cancelled_by,
             workspace_id=(WorkspaceId(workspace_id) if workspace_id is not None else None),
             failure_reason=model.failure_reason,
+            unblocked=bool(model.unblocked),
         )
     except (DomainValidationError, KeyError, TypeError, ValueError) as exc:
         logger.warning(

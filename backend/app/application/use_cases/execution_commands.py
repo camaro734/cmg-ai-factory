@@ -114,6 +114,8 @@ class CreateExecution(_ExecutionCommand):
         project_hint: ProjectKey | None,
         plan_fingerprint: str,
         created_by: str,
+        *,
+        unblocked: bool = False,
     ) -> Execution:
         # WorkRequest valida id y descripción; lanza DomainValidationError (422).
         request = WorkRequest(
@@ -129,8 +131,11 @@ class CreateExecution(_ExecutionCommand):
         if self._registry.get(execution_id) is not None:
             raise ConflictError(DUPLICATE_MESSAGE)
 
-        # El plan lo produce el servidor, siempre. Determinista y sin LLM (ADR 0004).
-        plan = self._planner.execute(request)
+        # El plan lo produce el servidor, siempre. Determinista y sin LLM (ADR
+        # 0004). `unblocked` solo lo pone el desbloqueo por administrador (ADR
+        # 0016), gobernado por permiso arriba; un bloqueo de mutación de secretos
+        # sigue bloqueado aunque venga con la marca.
+        plan = self._planner.execute(request, unblocked=unblocked)
         calculada = execution_rules.plan_fingerprint(plan)
 
         if not _fingerprints_match(calculada, plan_fingerprint):
@@ -179,6 +184,7 @@ class CreateExecution(_ExecutionCommand):
             created_at=ahora,
             created_by=created_by,
             updated_at=ahora,
+            unblocked=unblocked,
         )
 
         try:

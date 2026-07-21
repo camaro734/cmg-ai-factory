@@ -144,6 +144,11 @@ class ExecutionRecord:
     cancelled_by: str | None = None
     workspace_id: WorkspaceId | None = None
     failure_reason: str | None = None
+    # Desbloqueo por administrador (ADR 0016): la ejecución nace de un plan que un
+    # administrador desbloqueó, con justificación y auditoría. El pipeline lo lee
+    # para reconstruir el plan sin volver a bloquearlo. Solo el caso de uso de
+    # desbloqueo lo pone a True; jamás llega desde el cliente.
+    unblocked: bool = False
 
     def __post_init__(self) -> None:
         if not self.work_request_id.strip():

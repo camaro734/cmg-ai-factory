@@ -124,6 +124,10 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
     "app/infrastructure/state/json_ai_provider_registry.py": (
         "Registro de proveedores: lee y escribe configuración no secreta en JSON."
     ),
+    "app/infrastructure/state/json_governance_audit_log.py": (
+        "Auditoría de gobernanza (ADR 0016): lee y escribe eventos de resolución "
+        "de bloqueos sin guardar la petición cruda ni ningún secreto."
+    ),
     ADAPTADOR: "Catálogo de proyectos: lee config/projects.yaml (ADR 0006).",
     ADAPTADOR_AGENTES: (
         "Catálogo de agentes: lee agents/<rol>/agent.yaml y agents/<rol>/prompt.md "

@@ -292,6 +292,116 @@ class SecurityVerdict:
         return self.decision is SecurityDecision.VETO
 
 
+# --- Resolución asistida de un plan bloqueado (ADR 0016) --------------------
+
+
+class ResolutionOptionType(StrEnum):
+    """Los cuatro tipos de opción con que el agente de seguridad resuelve un bloqueo.
+
+    - `unblock_as_is`: la petición es segura (solo referencia secretos, no los
+      muta); se desbloquea tal cual, con la justificación ya redactada. **Una
+      mutación de secretos (categoría a del ADR 0016) NUNCA puede ofrecer esta
+      opción**: la invariante lo vigila en construcción.
+    - `reformulate`: una versión modificada de la petición que logra el mismo
+      objetivo sin pisar la política; se replanifica con esa reformulación.
+    - `split`: se divide en una parte ejecutable ahora y otra documentada como
+      pendiente.
+    - `keep_blocked`: la tarea realmente pide crear/modificar/exponer secretos;
+      sin acción ejecutable, con la explicación de qué debería cambiar.
+    """
+
+    UNBLOCK_AS_IS = "unblock_as_is"
+    REFORMULATE = "reformulate"
+    SPLIT = "split"
+    KEEP_BLOCKED = "keep_blocked"
+
+
+@dataclass(frozen=True, slots=True)
+class ResolutionOption:
+    """Una opción de resolución concreta y accionable.
+
+    Cada tipo usa solo sus campos de acción; la coherencia se valida aquí, así que
+    una salida del modelo que mezcle campos (un `reformulate` sin descripción, un
+    `unblock_as_is` con reformulación) se rechaza y cuenta como respuesta inválida.
+    `title` e `implication` son texto de negocio, seguro de mostrar; `risk` es el
+    riesgo estimado de la opción.
+    """
+
+    type: ResolutionOptionType
+    title: str
+    implication: str
+    risk: RiskLevel
+    justification: str | None = None
+    reformulated_description: str | None = None
+    safe_description: str | None = None
+    pending_note: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.title.strip():
+            raise DomainValidationError("Una opción de resolución necesita un título.")
+        if not self.implication.strip():
+            raise DomainValidationError("Una opción de resolución debe explicar qué implica.")
+        if self.type is ResolutionOptionType.UNBLOCK_AS_IS:
+            if not (self.justification or "").strip():
+                raise DomainValidationError(
+                    "Desbloquear tal cual exige una justificación ya redactada."
+                )
+            if self.reformulated_description or self.safe_description or self.pending_note:
+                raise DomainValidationError(
+                    "Desbloquear tal cual no lleva reformulación ni troceo."
+                )
+        elif self.type is ResolutionOptionType.REFORMULATE:
+            if not (self.reformulated_description or "").strip():
+                raise DomainValidationError("Reformular exige una descripción nueva.")
+            if self.justification or self.safe_description or self.pending_note:
+                raise DomainValidationError("Reformular no lleva justificación ni troceo.")
+        elif self.type is ResolutionOptionType.SPLIT:
+            if not (self.safe_description or "").strip() or not (self.pending_note or "").strip():
+                raise DomainValidationError(
+                    "Trocear exige una parte ejecutable y una nota de lo pendiente."
+                )
+            if self.justification or self.reformulated_description:
+                raise DomainValidationError(
+                    "Trocear no lleva justificación ni reformulación única."
+                )
+        else:  # KEEP_BLOCKED
+            if (
+                self.justification
+                or self.reformulated_description
+                or self.safe_description
+                or self.pending_note
+            ):
+                raise DomainValidationError(
+                    "Mantener el bloqueo no lleva ninguna acción ejecutable."
+                )
+
+
+#: Tope de opciones que la fábrica ofrece de una vez: más de tres deja de ser una
+#: ayuda y se vuelve un menú abrumador para quien no sabe de código.
+MAX_RESOLUTION_OPTIONS = 3
+
+
+@dataclass(frozen=True, slots=True)
+class BlockResolution:
+    """Análisis de un plan bloqueado: el motivo en lenguaje de negocio + opciones.
+
+    Entre 1 y `MAX_RESOLUTION_OPTIONS` opciones. Es el dato tipado que devuelve el
+    agente de seguridad (ADR 0016): no ejecuta nada, solo propone; quien ejecuta
+    la opción elegida es un caso de uso determinista.
+    """
+
+    business_reason: str
+    options: tuple[ResolutionOption, ...]
+
+    def __post_init__(self) -> None:
+        if not self.business_reason.strip():
+            raise DomainValidationError("Una resolución debe explicar el bloqueo en claro.")
+        if not 1 <= len(self.options) <= MAX_RESOLUTION_OPTIONS:
+            raise DomainValidationError(
+                f"Una resolución debe ofrecer entre 1 y {MAX_RESOLUTION_OPTIONS} opciones."
+            )
+
+
 # --- Resultado del revisor: el informe markdown -----------------------------
 
 
@@ -362,3 +472,35 @@ class RequestRefiner(ABC):
         resumen ya seguro del proyecto elegido (stack, comandos, capacidades)
         para que las preguntas sean informadas; `None` si no se conoce.
         """
+
+
+@dataclass(frozen=True, slots=True)
+class BlockedPlanContext:
+    """Todo lo que el agente de seguridad ve de un plan bloqueado (ADR 0016).
+
+    Vocabulario cerrado y seguro salvo la descripción de la petición (que el
+    agente necesita para razonar). `secret_mutation` marca la categoría (a): el
+    agente NO debe ofrecer `unblock_as_is`, y el dominio lo impone además de
+    forma determinista.
+    """
+
+    request: WorkRequest
+    project: ProjectKey | None
+    classification_rule: str
+    unblock_condition: str
+    secret_mutation: bool
+    affected_areas: tuple[str, ...] = ()
+
+
+class BlockResolver(ABC):
+    """Analiza un plan bloqueado y propone cómo resolverlo (ver `BlockResolution`).
+
+    Como el resto de agentes de rol, es de **solo lectura**: lee el contexto del
+    bloqueo y devuelve datos tipados. No desbloquea, no replanifica y no ejecuta
+    nada; eso lo hace un caso de uso determinista con la opción que elija el
+    humano. Su única ventana al mundo es un `LLMProvider`.
+    """
+
+    @abstractmethod
+    async def resolve_block(self, context: BlockedPlanContext) -> BlockResolution:
+        """Devuelve el motivo en lenguaje de negocio y entre 1 y 3 opciones."""
