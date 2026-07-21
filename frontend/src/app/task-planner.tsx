@@ -4,7 +4,6 @@ import { FormEvent, useEffect, useState } from "react";
 
 import { ExecutionTracker } from "@/app/execution-tracker";
 import { PipelineView } from "@/app/pipeline-view";
-import { RecentExecutions } from "@/app/recent-executions";
 import type {
   ExecuteResult,
   ExecutionPlan,
@@ -607,13 +606,6 @@ export function TaskPlanner({ projects }: TaskPlannerProps) {
       {pipelineExecutionId ? <PipelineView executionId={pipelineExecutionId} /> : null}
 
       {activeExecutionId ? <ExecutionTracker executionId={activeExecutionId} /> : null}
-
-      <RecentExecutions
-        onOpen={(executionId) => {
-          setPipelineExecutionId(null);
-          setActiveExecutionId(executionId);
-        }}
-      />
     </>
   );
 }

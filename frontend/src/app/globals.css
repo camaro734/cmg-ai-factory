@@ -321,6 +321,69 @@ a:hover {
 }
 
 /* =========================================================================
+   Navegación por pestañas
+   ========================================================================= */
+
+.tab-nav {
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  box-shadow: var(--shadow-xs);
+}
+
+.tab-nav__inner {
+  max-width: 74rem;
+  margin: 0 auto;
+  padding: 0 var(--space-6);
+  display: flex;
+  gap: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab-nav__inner::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-nav__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-text-muted);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: var(--space-4) var(--space-5);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  position: relative;
+  top: 1px; /* Solapamos el borde inferior del contenedor */
+}
+
+.tab-nav__tab:hover:not(.tab-nav__tab--active) {
+  color: var(--color-text);
+  background: var(--color-surface-sunken);
+}
+
+.tab-nav__tab--active {
+  color: var(--color-accent-ink);
+  border-bottom-color: var(--color-accent);
+  font-weight: 600;
+}
+
+.tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+/* =========================================================================
    Contenido de página
    ========================================================================= */
 
@@ -1710,6 +1773,14 @@ a:hover {
 @media (max-width: 40rem) {
   .app-header__inner {
     padding: var(--space-5) var(--space-4);
+  }
+
+  .tab-nav__inner {
+    padding: 0 var(--space-4);
+  }
+
+  .tab-nav__tab {
+    padding: var(--space-3) var(--space-4);
   }
 
   .page-content {
