@@ -540,6 +540,7 @@ def get_run_pipeline(
         agent_timeout_seconds=settings.agent_timeout_seconds,
         agent_max_budget_usd=settings.agent_max_budget_usd,
         delivery_enabled=settings.delivery_enabled,
+        max_repairs=settings.pipeline_max_repairs,
     )
 
 

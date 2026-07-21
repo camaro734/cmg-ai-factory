@@ -23,7 +23,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -141,6 +141,11 @@ class PipelineRunModel(Base):
     report: Mapped[Any | None] = mapped_column(JSONB)
     pull_request: Mapped[Any | None] = mapped_column(JSONB)
     warnings: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    # Bucle de corrección automática (ADR 0015): rondas, en qué ronda se resolvió
+    # y coste acumulado. Nullable para leer sin fricción registros del ADR 0014.
+    repairs: Mapped[Any | None] = mapped_column(JSONB)
+    resolved_attempt: Mapped[int | None] = mapped_column(Integer)
+    budget_usd: Mapped[float | None] = mapped_column(Float)
     record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
 
 
