@@ -18,6 +18,7 @@ el valor real llegue a viajar al proveedor.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from app.domain.exceptions import DomainValidationError
@@ -238,9 +239,76 @@ def parse_reviewer_report(content: str) -> ReviewReport:
 # --- Compartido -------------------------------------------------------------
 
 
+_FENCE_PATTERN = re.compile(r"```[a-zA-Z0-9_-]*\s*\n?(.*?)```", re.DOTALL)
+
+
+def extract_json_object(content: str) -> str:
+    """Normaliza texto libre de un modelo a un candidato a objeto JSON.
+
+    Un LLM instruido para "responder solo JSON" a veces añade de más: bloques
+    de código markdown (```json ... ``` o ``` ... ```) o prosa antes o después
+    del objeto ("Aquí tienes el veredicto: {...}"). Esta función tolera ambos:
+    primero busca el contenido de un fence que contenga un objeto balanceado;
+    si no hay fence, busca el primer `{...}` balanceado en el texto entero.
+
+    Si no encuentra nada razonable, devuelve el texto recortado tal cual, para
+    que la validación posterior (JSON inválido o schema incorrecto) siga
+    fallando cerrado con su propio motivo — esta función solo extrae, nunca
+    decide si el resultado es válido.
+    """
+    texto = content.strip()
+
+    for candidato in _FENCE_PATTERN.findall(texto):
+        objeto = _balanced_json_object(candidato.strip())
+        if objeto is not None:
+            return objeto
+
+    objeto = _balanced_json_object(texto)
+    if objeto is not None:
+        return objeto
+
+    return texto
+
+
+def _balanced_json_object(text: str) -> str | None:
+    """Primer `{...}` con llaves balanceadas en `text`, o `None` si no hay.
+
+    Cuenta llaves fuera de cadenas —respeta comillas y el escape `\\"`— para no
+    confundir una llave literal dentro de un string con la estructura del
+    objeto.
+    """
+    inicio = text.find("{")
+    if inicio == -1:
+        return None
+
+    profundidad = 0
+    en_cadena = False
+    escapado = False
+    for indice in range(inicio, len(text)):
+        caracter = text[indice]
+        if en_cadena:
+            if escapado:
+                escapado = False
+            elif caracter == "\\":
+                escapado = True
+            elif caracter == '"':
+                en_cadena = False
+            continue
+        if caracter == '"':
+            en_cadena = True
+        elif caracter == "{":
+            profundidad += 1
+        elif caracter == "}":
+            profundidad -= 1
+            if profundidad == 0:
+                return text[inicio : indice + 1]
+    return None
+
+
 def _loads_object(content: str) -> dict[str, Any]:
+    candidato = extract_json_object(content)
     try:
-        datos = json.loads(content)
+        datos = json.loads(candidato)
     except json.JSONDecodeError as exc:
         raise RoleAgentParseError("La respuesta del modelo no es JSON válido.") from exc
     if not isinstance(datos, dict):

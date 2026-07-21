@@ -9,8 +9,10 @@ revisor antes de que un diff llegue al modelo o un informe llegue a `reports/`.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 import pytest
+from structlog.testing import capture_logs
 
 from app.application.role_agents.cto_agent import TaskDecomposerAgent
 from app.application.role_agents.reviewer_agent import ReportWriterAgent
@@ -175,6 +177,87 @@ async def test_seguridad_no_acepta_un_veto_sin_hallazgos() -> None:
 
     with pytest.raises(RoleAgentError):
         await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+
+@pytest.mark.parametrize(
+    "envolver",
+    [
+        pytest.param(lambda payload: f"```json\n{payload}\n```", id="fence_con_lenguaje"),
+        pytest.param(lambda payload: f"```\n{payload}\n```", id="fence_sin_lenguaje"),
+        pytest.param(lambda payload: f"Aquí tienes el veredicto:\n{payload}", id="prosa_antes"),
+        pytest.param(lambda payload: f"{payload}\n¿Necesitas algo más?", id="prosa_despues"),
+        pytest.param(
+            lambda payload: f"Veredicto:\n```json\n{payload}\n```\nFin.",
+            id="fence_con_prosa_a_ambos_lados",
+        ),
+    ],
+)
+async def test_seguridad_tolera_envoltorio_alrededor_del_json(
+    envolver: Callable[[str], str],
+) -> None:
+    payload = _verdict_payload("approve")
+    provider = FakeLLMProvider(envolver(payload))
+    agente = SecurityReviewerAgent(provider, model="claude-x", system_prompt=PROMPT)
+
+    verdict = await agente.run(_contexto(project=ProjectKey.FACTORY, diff="diff inofensivo"))
+
+    assert verdict.decision is SecurityDecision.APPROVE
+
+
+async def test_seguridad_sigue_fallando_cerrado_con_json_genuinamente_invalido() -> None:
+    # Ni fences ni extracción deben inventar un objeto donde no lo hay.
+    provider = FakeLLMProvider("esto no es json en absoluto, ni con llaves")
+    agente = SecurityReviewerAgent(provider, model="claude-x", system_prompt=PROMPT)
+
+    with pytest.raises(RoleAgentError):
+        await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+
+async def test_seguridad_sigue_fallando_cerrado_con_schema_invalido_bajo_fence() -> None:
+    # El objeto se extrae del fence, pero el schema (veto sin hallazgos) sigue
+    # siendo inválido: la tolerancia de extracción no relaja la validación.
+    payload = _verdict_payload("veto")
+    provider = FakeLLMProvider(f"```json\n{payload}\n```")
+    agente = SecurityReviewerAgent(provider, model="claude-x", system_prompt=PROMPT)
+
+    with pytest.raises(RoleAgentError):
+        await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+
+async def test_seguridad_registra_extracto_acotado_del_contenido_ilegible() -> None:
+    contenido = "prosa sin json " * 60  # bien por encima de 500 caracteres
+    provider = FakeLLMProvider(contenido)
+    agente = SecurityReviewerAgent(provider, model="claude-x", system_prompt=PROMPT)
+
+    with capture_logs() as logs, pytest.raises(RoleAgentError):
+        await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+    (entrada,) = [e for e in logs if e["event"] == "seguridad_veredicto_no_legible"]
+    assert entrada["contenido"] == contenido[:500]  # nunca el contenido completo
+    assert len(entrada["contenido"]) == 500
+
+
+async def test_seguridad_redacta_el_contenido_registrado_si_trae_un_secreto() -> None:
+    contenido = "no es json: API_KEY=sk-supersecretvalue1234567890"
+    provider = FakeLLMProvider(contenido)
+    agente = SecurityReviewerAgent(provider, model="claude-x", system_prompt=PROMPT)
+
+    with capture_logs() as logs, pytest.raises(RoleAgentError):
+        await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+    (entrada,) = [e for e in logs if e["event"] == "seguridad_veredicto_no_legible"]
+    assert "sk-supersecretvalue1234567890" not in entrada["contenido"]
+    assert "<redactado>" in entrada["contenido"]
+
+
+async def test_cto_tolera_json_envuelto_en_fence_de_markdown() -> None:
+    payload = f"```json\n{_cto_payload(_tarea())}\n```"
+    provider = FakeLLMProvider(payload)
+    agente = TaskDecomposerAgent(provider, model="claude-x", system_prompt=PROMPT)
+
+    breakdown = await agente.run(_contexto())
+
+    assert len(breakdown.tasks) == 1
 
 
 async def test_seguridad_redacta_el_diff_antes_de_enviarlo_al_modelo() -> None:
