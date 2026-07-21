@@ -33,8 +33,7 @@ from app.infrastructure.git.local_workspace_change_inspector import (
 )
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
 from app.infrastructure.git.stubs import GitHubProviderStub, GitPublisherStub
-from app.infrastructure.llm.openai_provider import OpenAIProvider
-from app.infrastructure.llm.stubs import OpenAIProviderStub
+from app.infrastructure.llm.resolver import build_provider_resolver
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.process.thread_background_runner import ThreadBackgroundRunner
@@ -188,11 +187,18 @@ def create_app() -> FastAPI:
     # genera ninguna revisión (ver `PublishExecution`).
     app.state.pr_review_registry = JsonPullRequestReviewRegistry(settings.pr_review_state_path)
     app.state.pr_diff_reader = LocalPullRequestDiffReader()
-    if settings.pr_review_enabled:
-        assert settings.openai_api_key is not None  # comprobado en Settings
-        app.state.llm_provider = OpenAIProvider(api_key=settings.openai_api_key.get_secret_value())
-    else:
-        app.state.llm_provider = OpenAIProviderStub()
+    # Resolución de proveedores de LLM por nombre (ADR: proveedor Anthropic).
+    # Sustituye al cableado único de un solo proveedor: cada nombre resuelve a su
+    # adaptador real si su credencial está declarada, o a su stub si no. Se monta
+    # siempre —ningún constructor toca la red ni exige nada—; lo que decide si se
+    # llega a hablar con un proveedor es la credencial y quién invoca `complete`.
+    app.state.llm_resolver = build_provider_resolver(settings)
+    # La revisión automática de Pull Requests habla con OpenAI (ver
+    # `openai_review_model`), así que su proveedor es el de OpenAI resuelto por
+    # nombre. Con `AFA_PR_REVIEW_ENABLED` activo, `AFA_OPENAI_API_KEY` está
+    # garantizada (Settings lo valida) y el resolver devuelve el adaptador real;
+    # sin clave, devuelve el stub, que falla ruidosamente al usarse.
+    app.state.llm_provider = app.state.llm_resolver.resolve("openai")
 
     # Proveedores de IA (administración). El registro y la auditoría se
     # construyen siempre —ninguno de los dos toca la red ni exige una clave—;

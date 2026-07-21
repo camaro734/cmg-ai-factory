@@ -70,6 +70,7 @@ from app.domain.ports.repository_inspector import RepositoryInspector
 from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
+from app.infrastructure.llm.resolver import ProviderResolver
 
 logger = get_logger(__name__)
 
@@ -465,6 +466,17 @@ def get_pr_diff_reader(request: Request) -> PullRequestDiffReader:
 
 def get_llm_provider(request: Request) -> LLMProvider:
     return request.app.state.llm_provider  # type: ignore[no-any-return]
+
+
+def get_llm_resolver(request: Request) -> ProviderResolver:
+    """Resuelve un proveedor de LLM por nombre ("anthropic", "openai", "kimi").
+
+    Se monta siempre en el arranque (ver `app/main.py`). El proveedor de OpenAI
+    que usa la revisión de Pull Requests sigue estando en `app.state.llm_provider`
+    para no romper su cableado; este resolver es la vía nueva para elegir
+    proveedor por nombre.
+    """
+    return request.app.state.llm_resolver  # type: ignore[no-any-return]
 
 
 def get_generate_pull_request_review(
