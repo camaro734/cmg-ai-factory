@@ -159,6 +159,16 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "seguimiento, recuperación y reintento sin volver a ejecutar el agente. "
         "No lee el catálogo ni ningún otro registro, y no importa yaml."
     ),
+    "app/infrastructure/state/json_pipeline_registry.py": (
+        "Registro de pipelines (ADR 0014): lee y escribe su estado en JSON para "
+        "que las fases del ciclo de vida completo se puedan consultar y para que "
+        "la reconciliación tras un reinicio lo deje en 'failed' limpio. No lee el "
+        "catálogo ni ningún otro registro, y no importa yaml."
+    ),
+    "app/infrastructure/state/file_report_store.py": (
+        "Almacén de informes del revisor (ADR 0014): escribe el markdown ya "
+        "redactado en reports/ y no lee nada del catálogo ni de otro registro."
+    ),
     "app/infrastructure/process/claude_code_executor.py": (
         "Ejecutor de Claude Code (ADR 0010): abre ficheros temporales para "
         "acotar stdout y stderr sin cargarlos en memoria. NO lee ningún fichero "

@@ -42,6 +42,16 @@ from app.domain.entities.execution import (
     ExecutionStep,
 )
 from app.domain.entities.execution_plan import PlanStepKind, RiskLevel
+from app.domain.entities.pipeline import (
+    PipelinePhaseName,
+    PipelinePhaseStatus,
+    PipelineRun,
+    PipelineStatus,
+    ReportArtifact,
+    SecurityFindingRecord,
+    SecurityOutcome,
+    VerificationRecord,
+)
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.workspace import WorkspaceId, WorkspaceRecord
 from app.domain.ports.agent_run_registry import AgentRunAlreadyExistsError
@@ -50,15 +60,20 @@ from app.domain.ports.ai_provider_audit_log import (
     AIProviderAuditEntry,
 )
 from app.domain.ports.execution_registry import ExecutionAlreadyExistsError
+from app.domain.ports.git_provider import PullRequest
+from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError
+from app.domain.services import pipeline_rules
 from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
 from app.infrastructure.state.json_ai_provider_audit_log import JsonAIProviderAuditLog
 from app.infrastructure.state.json_ai_provider_registry import JsonAIProviderRegistry
 from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
+from app.infrastructure.state.json_pipeline_registry import JsonPipelineRegistry
 from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 from app.infrastructure.state.postgres_agent_run_registry import PostgresAgentRunRegistry
 from app.infrastructure.state.postgres_ai_provider_audit_log import PostgresAIProviderAuditLog
 from app.infrastructure.state.postgres_ai_provider_registry import PostgresAIProviderRegistry
 from app.infrastructure.state.postgres_execution_registry import PostgresExecutionRegistry
+from app.infrastructure.state.postgres_pipeline_registry import PostgresPipelineRegistry
 from app.infrastructure.state.postgres_workspace_registry import PostgresWorkspaceRegistry
 
 # Reexporta las fixtures de Postgres (contenedor efímero).
@@ -232,6 +247,100 @@ def test_agent_run_update_replaces(agent_run_registry) -> None:  # type: ignore[
     assert fetched is not None
     assert fetched.status is AgentRunStatus.SUCCEEDED
     assert fetched.changes is not None
+
+
+# --- Pipelines --------------------------------------------------------------
+
+
+def _pipeline(status: PipelineStatus = PipelineStatus.RUNNING) -> PipelineRun:
+    phases = pipeline_rules.initial_phases()
+    if status is PipelineStatus.RUNNING:
+        return PipelineRun(
+            execution_id="exec--tarea-x--0123456789ab",
+            project_key=ProjectKey.ERP,
+            branch="ai/task/x",
+            status=PipelineStatus.RUNNING,
+            phases=phases,
+            started_at=FIXED,
+            updated_at=FIXED,
+            requested_by="test-admin",
+        )
+    # Un pipeline terminado con toda la salida tipada, para probar el round-trip
+    # completo de las columnas JSONB / del JSON.
+    for nombre in PipelinePhaseName:
+        phases = pipeline_rules.with_phase(
+            phases, nombre, PipelinePhaseStatus.SUCCEEDED, finished_at=FIXED
+        )
+    return PipelineRun(
+        execution_id="exec--tarea-x--0123456789ab",
+        project_key=ProjectKey.ERP,
+        branch="ai/task/x",
+        status=PipelineStatus.AWAITING_APPROVAL,
+        phases=phases,
+        started_at=FIXED,
+        updated_at=FIXED,
+        finished_at=FIXED,
+        requested_by="test-admin",
+        developer_agent_run_id="arun--claude--0123456789ab",
+        security=SecurityOutcome(
+            decision="approve",
+            findings=(SecurityFindingRecord(kind="exposed_secret", detail="aviso"),),
+        ),
+        verifications=(
+            VerificationRecord(name="lint", status="succeeded", exit_code=0),
+            VerificationRecord(name="typecheck", status="succeeded", exit_code=0),
+        ),
+        changes=WorkspaceChanges(files_created=1, lines_added=3, paths=("nuevo.py",)),
+        report=ReportArtifact(path="exec--tarea-x--0123456789ab.md", markdown="# Informe"),
+        pull_request=PullRequest(
+            number=7, url="https://example.invalid/pr/7", title="[AI] x", branch="ai/task/x"
+        ),
+        warnings=("un aviso",),
+    )
+
+
+@pytest.fixture(params=BACKENDS)
+def pipeline_registry(request: pytest.FixtureRequest, tmp_path: Path):  # type: ignore[no-untyped-def]
+    if request.param == "json":
+        return JsonPipelineRegistry(tmp_path / "pipelines")
+    return PostgresPipelineRegistry(_pg_factory(request))
+
+
+def test_pipeline_save_and_get_roundtrip(pipeline_registry) -> None:  # type: ignore[no-untyped-def]
+    record = _pipeline()
+    pipeline_registry.save_new(record)
+    assert pipeline_registry.get(record.execution_id) == record
+
+
+def test_pipeline_terminal_roundtrip(pipeline_registry) -> None:  # type: ignore[no-untyped-def]
+    record = _pipeline(status=PipelineStatus.AWAITING_APPROVAL)
+    pipeline_registry.save_new(record)
+    assert pipeline_registry.get(record.execution_id) == record
+
+
+def test_pipeline_get_missing_is_none(pipeline_registry) -> None:  # type: ignore[no-untyped-def]
+    assert pipeline_registry.get("exec--nada--000000000000") is None
+
+
+def test_pipeline_save_new_is_exclusive(pipeline_registry) -> None:  # type: ignore[no-untyped-def]
+    record = _pipeline()
+    pipeline_registry.save_new(record)
+    with pytest.raises(PipelineAlreadyExistsError):
+        pipeline_registry.save_new(record)
+
+
+def test_pipeline_update_replaces(pipeline_registry) -> None:  # type: ignore[no-untyped-def]
+    pipeline_registry.save_new(_pipeline())
+    pipeline_registry.update(_pipeline(status=PipelineStatus.AWAITING_APPROVAL))
+    fetched = pipeline_registry.get("exec--tarea-x--0123456789ab")
+    assert fetched is not None
+    assert fetched.status is PipelineStatus.AWAITING_APPROVAL
+    assert fetched.pull_request is not None
+
+
+def test_pipeline_list_after_save(pipeline_registry) -> None:  # type: ignore[no-untyped-def]
+    pipeline_registry.save_new(_pipeline())
+    assert len(pipeline_registry.list_all()) == 1
 
 
 # --- Workspaces -------------------------------------------------------------
