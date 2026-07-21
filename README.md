@@ -92,6 +92,12 @@ determinista, no un LLM— que evalúa esos resultados, y el agente de rol
 `awaiting_approval`: solo una persona puede fusionar el Pull Request. Detalle
 completo en [ADR 0014](docs/adr/0014-pipeline.md).
 
+Cuando las verificaciones salen en rojo, el pipeline **no muere**: entra un
+**bucle de corrección automática** (`AFA_PIPELINE_MAX_REPAIRS`, 2 por defecto)
+que reinvoca al developer con los fallos concretos y reintenta, hasta lograr el
+verde o agotar las rondas. Un veto de seguridad **nunca** entra al bucle: es una
+parada definitiva. Detalle en [ADR 0015](docs/adr/0015-bucle-de-correccion.md).
+
 ## Arranque rápido
 
 ```bash
