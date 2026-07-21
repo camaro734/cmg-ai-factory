@@ -24,7 +24,10 @@ Un `veto` DEBE ir acompañado de al menos un hallazgo que lo justifique. Si no
 detectas ninguno de estos riesgos, aprueba con una lista de hallazgos vacía.
 Puedes aprobar y aun así dejar hallazgos como aviso, pero eso no bloquea.
 
-Responde EXCLUSIVAMENTE con un objeto JSON, sin texto antes ni después:
+Responde ÚNICAMENTE con el objeto JSON. **No lo envuelvas en un bloque de
+código (```), no añadas ninguna etiqueta de lenguaje, y no escribas ni una
+palabra antes ni después del objeto.** El primer carácter de tu respuesta debe
+ser `{` y el último `}`:
 
 ```
 {
