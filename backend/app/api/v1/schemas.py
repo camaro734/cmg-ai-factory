@@ -32,6 +32,12 @@ from app.domain.entities.delivery import (
 )
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.execution_plan import ExecutionPlan, PlanStepKind, RiskLevel
+from app.domain.entities.pipeline import (
+    PipelinePhaseName,
+    PipelinePhaseStatus,
+    PipelineRun,
+    PipelineStatus,
+)
 from app.domain.entities.pr_review import PullRequestReview, PullRequestReviewVerdict
 from app.domain.entities.project_command import ProjectCommandSet
 from app.domain.entities.project_key import ProjectKey
@@ -904,3 +910,145 @@ class SetAIProviderCredentialRequest(BaseModel):
 
     def __repr__(self) -> str:  # pragma: no cover - defensa adicional
         return "SetAIProviderCredentialRequest(secret='<redactado>')"
+
+
+# --- Pipeline del ciclo de vida completo (ADR 0014) ------------------------
+#
+# El pipeline corre en segundo plano: el POST devuelve el registro en `running` y
+# las fases se consultan por GET. La respuesta lleva el estado de cada fase con
+# sus marcas de tiempo y la salida tipada de las que la producen (hallazgos de
+# seguridad, verificaciones, informe del revisor y Pull Request). Nunca lleva el
+# diff, ni el prompt, ni rutas absolutas.
+
+
+class RunPipelineRequest(BaseModel):
+    """Petición de lanzamiento del pipeline sobre una ejecución preparada.
+
+    Igual que `RunAgentRequest`, se acepta la `description` para construir el
+    prompt del developer, pero **no se confía en ella**: el servidor recalcula el
+    plan y exige que el digest y la huella coincidan con los de la ejecución. No
+    hace falta un identificador de petición: el pipeline es único por ejecución.
+
+    `requested_by` sale de la credencial autenticada, no del cuerpo.
+    """
+
+    description: Annotated[str, StringConstraints(min_length=1, max_length=8_000)]
+    plan_fingerprint: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+    ]
+    project_hint: ProjectKey | None = None
+
+
+class PipelinePhaseResponse(BaseModel):
+    name: PipelinePhaseName
+    status: PipelinePhaseStatus
+    detail: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class SecurityFindingResponse(BaseModel):
+    kind: str
+    detail: str
+
+
+class SecurityOutcomeResponse(BaseModel):
+    decision: str
+    findings: list[SecurityFindingResponse]
+
+
+class VerificationResponse(BaseModel):
+    name: str
+    status: str
+    exit_code: int | None
+
+
+class ReportArtifactResponse(BaseModel):
+    path: str
+    markdown: str
+
+
+class PipelineResponse(BaseModel):
+    execution_id: str
+    project_key: ProjectKey
+    branch: str
+    status: PipelineStatus
+    phases: list[PipelinePhaseResponse]
+    started_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+    requested_by: str
+    failure_reason: str | None
+    developer_agent_run_id: str | None
+    security: SecurityOutcomeResponse | None
+    verifications: list[VerificationResponse]
+    changes: WorkspaceChangesResponse | None
+    report: ReportArtifactResponse | None
+    pull_request: PullRequestResponse | None
+    warnings: list[str]
+
+    @classmethod
+    def from_entity(cls, record: PipelineRun) -> PipelineResponse:
+        return cls(
+            execution_id=record.execution_id,
+            project_key=record.project_key,
+            branch=record.branch,
+            status=record.status,
+            phases=[
+                PipelinePhaseResponse(
+                    name=phase.name,
+                    status=phase.status,
+                    detail=phase.detail,
+                    started_at=phase.started_at,
+                    finished_at=phase.finished_at,
+                )
+                for phase in record.phases
+            ],
+            started_at=record.started_at,
+            updated_at=record.updated_at,
+            finished_at=record.finished_at,
+            requested_by=record.requested_by,
+            failure_reason=record.failure_reason,
+            developer_agent_run_id=record.developer_agent_run_id,
+            security=(
+                None
+                if record.security is None
+                else SecurityOutcomeResponse(
+                    decision=record.security.decision,
+                    findings=[
+                        SecurityFindingResponse(kind=f.kind, detail=f.detail)
+                        for f in record.security.findings
+                    ],
+                )
+            ),
+            verifications=[
+                VerificationResponse(name=v.name, status=v.status, exit_code=v.exit_code)
+                for v in record.verifications
+            ],
+            changes=(
+                None
+                if record.changes is None
+                else WorkspaceChangesResponse(
+                    files_modified=record.changes.files_modified,
+                    files_created=record.changes.files_created,
+                    files_deleted=record.changes.files_deleted,
+                    lines_added=record.changes.lines_added,
+                    lines_removed=record.changes.lines_removed,
+                    paths=list(record.changes.paths),
+                    paths_truncated=record.changes.paths_truncated,
+                )
+            ),
+            report=(
+                None
+                if record.report is None
+                else ReportArtifactResponse(
+                    path=record.report.path, markdown=record.report.markdown
+                )
+            ),
+            pull_request=(
+                None
+                if record.pull_request is None
+                else PullRequestResponse.from_entity(record.pull_request)
+            ),
+            warnings=list(record.warnings),
+        )

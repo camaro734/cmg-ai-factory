@@ -74,7 +74,11 @@ def _phase_and_error(
     latest_delivery: Delivery | None,
     live_delivery_phase: DeliveryPhaseName | None,
 ) -> tuple[RunPhase, str | None]:
-    if execution.status in (ExecutionStatus.CANCELLED, ExecutionStatus.FAILED):
+    if execution.status in (
+        ExecutionStatus.CANCELLED,
+        ExecutionStatus.FAILED,
+        ExecutionStatus.SECURITY_VETOED,
+    ):
         return RunPhase.FAILED, execution.failure_reason
 
     if execution.status is ExecutionStatus.PENDING_APPROVAL:
@@ -85,6 +89,16 @@ def _phase_and_error(
 
     if execution.status is ExecutionStatus.PREPARING_WORKSPACE:
         return RunPhase.PREPARING_WORKSPACE, None
+
+    # El ciclo de vida completo (ADR 0014) tiene su propia vista detallada en
+    # `GET .../pipeline`; esta vista agregada lo resume de forma aproximada: un
+    # pipeline en curso se ve "ejecutando el agente", y uno completado —a la
+    # espera de que una persona fusione el Pull Request— como "completed".
+    if execution.status is ExecutionStatus.RUNNING_PIPELINE:
+        return RunPhase.RUNNING_AGENT, None
+
+    if execution.status is ExecutionStatus.AWAITING_APPROVAL:
+        return RunPhase.COMPLETED, None
 
     # A partir de aquí, execution.status es PREPARED.
     if latest_agent_run is None:

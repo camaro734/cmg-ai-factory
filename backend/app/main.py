@@ -32,6 +32,7 @@ from app.infrastructure.git.local_repository_inspector import LocalRepositoryIns
 from app.infrastructure.git.local_workspace_change_inspector import (
     LocalWorkspaceChangeInspector,
 )
+from app.infrastructure.git.local_workspace_diff_reader import LocalWorkspaceDiffReader
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
 from app.infrastructure.git.stubs import GitHubProviderStub, GitPublisherStub
 from app.infrastructure.llm.resolver import build_provider_resolver
@@ -44,6 +45,7 @@ from app.infrastructure.state.backends import build_state_backends
 from app.infrastructure.state.disabled_credential_vault import DisabledCredentialVault
 from app.infrastructure.state.encrypted_file_credential_vault import EncryptedFileCredentialVault
 from app.infrastructure.state.file_command_lock import FileCommandLock
+from app.infrastructure.state.file_report_store import FileReportStore
 from app.infrastructure.state.in_memory_delivery_progress import InMemoryDeliveryProgress
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_delivery_registry import JsonDeliveryRegistry
@@ -73,6 +75,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from app.infrastructure.db.readiness import verify_database_ready
 
         verify_database_ready(engine, frozenset(Base.metadata.tables))
+
+    # Reconciliación de pipelines interrumpidos (ADR 0014). Un proceso nuevo
+    # significa que cualquier pipeline que figurara en curso murió con el anterior:
+    # su hilo no sobrevive. Se deja la ejecución en `failed` limpio, con la última
+    # fase completada consultable. No se reanuda: la reanudación segura no es viable
+    # con este diseño (ver ADR 0014). La plataforma escucha solo en 127.0.0.1 y un
+    # bloqueo global impide más de un pipeline a la vez, así que al arrancar no hay
+    # ninguno vivo al que este barrido pudiera pisar.
+    from datetime import UTC, datetime
+
+    from app.application.use_cases.pipeline_commands import reconcile_interrupted_pipelines
+
+    reconcile_interrupted_pipelines(
+        app.state.execution_registry, app.state.pipeline_registry, datetime.now(UTC)
+    )
 
     logger.info(
         "aplicacion_iniciada",
@@ -123,6 +140,7 @@ def create_app() -> FastAPI:
     app.state.workspace_registry = state_backends.workspace_registry
     app.state.execution_registry = state_backends.execution_registry
     app.state.agent_run_registry = state_backends.agent_run_registry
+    app.state.pipeline_registry = state_backends.pipeline_registry
     app.state.ai_provider_registry = state_backends.ai_provider_registry
     app.state.ai_provider_audit_log = state_backends.ai_provider_audit_log
 
@@ -158,6 +176,14 @@ def create_app() -> FastAPI:
     )
     app.state.delivery_registry = JsonDeliveryRegistry(settings.delivery_state_path)
     app.state.delivery_progress = InMemoryDeliveryProgress()
+    # Pipeline del ciclo de vida completo (ADR 0014). El registro ya se seleccionó
+    # arriba (JSON o Postgres, según `AFA_DATABASE_URL`). El lector de diff del
+    # workspace y el almacén de informes se construyen siempre —ninguno toca la red
+    # ni exige una credencial, y crean su directorio al primer uso—: lo que decide
+    # si el pipeline puede operar son el binario de Claude y el interruptor de
+    # background (ver `get_run_pipeline`).
+    app.state.workspace_diff_reader = LocalWorkspaceDiffReader()
+    app.state.report_store = FileReportStore(settings.reports_path)
     # Entrega / Pull Request (ADR 0011). Con `delivery_enabled` desactivado (el
     # valor por defecto) se montan los STUBS: no hay integración real, ninguna
     # credencial de GitHub hace falta y el endpoint responde 409 antes de
