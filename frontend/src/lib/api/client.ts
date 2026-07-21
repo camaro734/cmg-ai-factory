@@ -15,6 +15,7 @@ import type {
   ProjectListResponse,
   RunAgentRequest,
   RunStatus,
+  SetAIProviderCredentialRequest,
   UpdateAIProviderSettingsRequest,
 } from "@/types/api";
 
@@ -112,6 +113,20 @@ async function put<T>(path: string, payload: unknown): Promise<T> {
   return (await response.json()) as T;
 }
 
+async function del<T>(path: string): Promise<T> {
+  const response = await fetch(`${BASE_URL}${path}`, {
+    method: "DELETE",
+    headers: headers(),
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw await errorFrom(response);
+  }
+
+  return (await response.json()) as T;
+}
+
 export const api = {
   health: () => get<HealthResponse>("/health"),
   me: () => get<Me>("/api/v1/me"),
@@ -154,14 +169,22 @@ export const api = {
   // GitHub nunca llega al navegador.
   deliverExecution: (executionId: string) =>
     post<Delivery>(`/api/v1/executions/${encodeURIComponent(executionId)}/delivery`, {}),
-  // Proveedores de IA (administración). Ningún método de aquí abajo acepta ni
-  // devuelve una credencial: eso queda fuera de esta fase (ver `AIProvider`).
+  // Proveedores de IA (administración). Ninguna respuesta lleva la credencial;
+  // `setAIProviderCredential` es el único método que ENVÍA un secreto, y lo hace
+  // desde el servidor: nunca vuelve al navegador (ver `AIProvider`).
   listAIProviders: () => get<AIProviderListResponse>("/api/v1/admin/ai-providers"),
   updateAIProviderSettings: (providerId: string, payload: UpdateAIProviderSettingsRequest) =>
     put<AIProvider>(
       `/api/v1/admin/ai-providers/${encodeURIComponent(providerId)}`,
       payload,
     ),
+  setAIProviderCredential: (providerId: string, payload: SetAIProviderCredentialRequest) =>
+    put<AIProvider>(
+      `/api/v1/admin/ai-providers/${encodeURIComponent(providerId)}/credential`,
+      payload,
+    ),
+  removeAIProviderCredential: (providerId: string) =>
+    del<AIProvider>(`/api/v1/admin/ai-providers/${encodeURIComponent(providerId)}/credential`),
   testAIProviderConnection: (providerId: string) =>
     post<AIProvider>(
       `/api/v1/admin/ai-providers/${encodeURIComponent(providerId)}/test`,

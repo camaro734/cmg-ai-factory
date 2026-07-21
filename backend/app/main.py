@@ -187,19 +187,6 @@ def create_app() -> FastAPI:
     # genera ninguna revisión (ver `PublishExecution`).
     app.state.pr_review_registry = JsonPullRequestReviewRegistry(settings.pr_review_state_path)
     app.state.pr_diff_reader = LocalPullRequestDiffReader()
-    # Resolución de proveedores de LLM por nombre (ADR: proveedor Anthropic).
-    # Sustituye al cableado único de un solo proveedor: cada nombre resuelve a su
-    # adaptador real si su credencial está declarada, o a su stub si no. Se monta
-    # siempre —ningún constructor toca la red ni exige nada—; lo que decide si se
-    # llega a hablar con un proveedor es la credencial y quién invoca `complete`.
-    app.state.llm_resolver = build_provider_resolver(settings)
-    # La revisión automática de Pull Requests habla con OpenAI (ver
-    # `openai_review_model`), así que su proveedor es el de OpenAI resuelto por
-    # nombre. Con `AFA_PR_REVIEW_ENABLED` activo, `AFA_OPENAI_API_KEY` está
-    # garantizada (Settings lo valida) y el resolver devuelve el adaptador real;
-    # sin clave, devuelve el stub, que falla ruidosamente al usarse.
-    app.state.llm_provider = app.state.llm_resolver.resolve("openai")
-
     # Proveedores de IA (administración). El registro y la auditoría se
     # construyen siempre —ninguno de los dos toca la red ni exige una clave—;
     # el cofre de credenciales solo se activa con AFA_CREDENTIALS_MASTER_KEY
@@ -217,6 +204,22 @@ def create_app() -> FastAPI:
         )
     else:
         app.state.credential_vault = DisabledCredentialVault()
+
+    # Resolución de proveedores de LLM por nombre. La credencial se resuelve de
+    # forma PEREZOSA con precedencia panel → entorno → stub: la vía normal es el
+    # cofre gestionado desde el panel de administración (registry + vault), y
+    # `AFA_*_API_KEY` queda como respaldo/bootstrap. Se monta DESPUÉS del cofre y
+    # del registro porque los consulta en cada uso; construirlo no toca la red.
+    app.state.llm_resolver = build_provider_resolver(
+        settings,
+        registry=app.state.ai_provider_registry,
+        vault=app.state.credential_vault,
+    )
+    # La revisión automática de Pull Requests habla con OpenAI. Guarda el PROXY
+    # perezoso del resolver, no un adaptador ya construido: así, activar o rotar
+    # la clave de OpenAI desde el panel surte efecto sin reiniciar. Sin credencial
+    # (ni panel ni entorno), el proxy resuelve al stub, que falla ruidosamente.
+    app.state.llm_provider = app.state.llm_resolver.resolve("openai")
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #

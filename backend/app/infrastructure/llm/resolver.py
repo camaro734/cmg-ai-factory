@@ -1,23 +1,50 @@
-"""Resolución de proveedores de LLM por nombre.
+"""Resolución de proveedores de LLM por nombre, con credencial desde el panel.
 
-Sustituye al cableado único `app.state.llm_provider` de un solo proveedor: dado
-un nombre ("anthropic", "openai", "kimi"), el resolver devuelve el adaptador
-correspondiente —el real si su credencial está configurada, o el stub si no—.
+Dado un nombre ("anthropic", "openai", "kimi"), el resolver decide qué adaptador
+atiende una llamada. La credencial se resuelve con esta **precedencia**:
 
-Un stub cubre siempre a un proveedor no configurado: no finge una respuesta,
-lanza `NotImplementedAdapterError` al usarse (falla ruidosamente). Así, pedir
-"anthropic" sin `AFA_ANTHROPIC_API_KEY` no rompe el arranque, pero cualquier
-intento de completar con él falla con un mensaje claro en lugar de en silencio.
+1. **Almacén cifrado del panel** (`CredentialVault`), si el proveedor está dado
+   de alta y **activo** en el registro (`AIProviderRegistry`) y tiene una
+   credencial guardada. Es la vía normal de gestión: se administra desde la UI
+   sin tocar `.env`.
+2. **Variable de entorno** (`AFA_OPENAI_API_KEY` / `AFA_ANTHROPIC_API_KEY`) como
+   **respaldo/bootstrap**, si el panel no aporta credencial.
+3. **Stub ruidoso** si no hay ninguna de las dos: no finge una respuesta, lanza
+   `NotImplementedAdapterError` al usarse.
+
+## Perezoso a propósito
+
+`resolve(name)` no devuelve un adaptador ya construido, sino un **proxy** que
+vuelve a resolver la credencial **en cada `complete()`**. Así, dar de alta,
+rotar, activar o desactivar una clave desde el panel surte efecto en la
+siguiente llamada, **sin reiniciar el backend**. Ese proxy es lo que se cablea
+en `app.state.llm_provider`: quien lo tenga guardado no se queda con una clave
+vieja.
+
+## Sobre la credencial
+
+La credencial en claro solo existe dentro de `active_provider`, el tiempo justo
+de construir el adaptador con ella. Nunca se registra ni viaja en una excepción:
+un cofre ilegible se trata como "sin credencial del panel" y se cae al respaldo,
+igual que haría el propio `CredentialVault`.
 
 Pedir un proveedor **desconocido** (un nombre que no es ninguno de los tres) es
-distinto: es un error de programación, y se rechaza de inmediato con
-`LLMProviderError`, sin llegar a construir ni invocar nada.
+un error de programación y se rechaza de inmediato con `LLMProviderError`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pydantic import SecretStr
+
 from app.core.config import Settings
-from app.domain.ports.llm_provider import LLMProvider, LLMProviderError
+from app.core.logging import get_logger
+from app.domain.entities.ai_provider import AIProviderId
+from app.domain.ports.ai_provider_registry import AIProviderRegistry
+from app.domain.ports.credential_vault import CredentialVault, CredentialVaultError
+from app.domain.ports.llm_provider import CompletionResult, LLMProvider, LLMProviderError, Message
 from app.infrastructure.llm.anthropic_provider import AnthropicProvider
 from app.infrastructure.llm.openai_provider import OpenAIProvider
 from app.infrastructure.llm.stubs import (
@@ -26,54 +53,153 @@ from app.infrastructure.llm.stubs import (
     OpenAIProviderStub,
 )
 
+logger = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _ProviderWiring:
+    """Cómo se construye un proveedor y de dónde salen sus credenciales.
+
+    `provider_id` enlaza el nombre del resolver con la entrada del panel; `None`
+    cuando el proveedor no se gestiona desde el panel. `factory` construye el
+    adaptador real a partir de una clave; `None` cuando no hay integración real
+    (Kimi), y entonces solo cabe el stub. `env_credential` es el respaldo por
+    entorno. `stub_factory` es el último recurso, que falla ruidosamente.
+    """
+
+    provider_id: AIProviderId | None
+    factory: Callable[[str], LLMProvider] | None
+    env_credential: SecretStr | None
+    stub_factory: Callable[[], LLMProvider]
+
+
+class _LazyResolvedProvider(LLMProvider):
+    """Proxy que re-resuelve el adaptador activo en cada `complete()`.
+
+    Es lo que devuelve `resolve`: guardar esta instancia (por ejemplo en
+    `app.state.llm_provider`) no congela ninguna credencial, porque cada llamada
+    vuelve a preguntar al resolver cuál es la clave vigente.
+    """
+
+    def __init__(self, name: str, resolver: ProviderResolver) -> None:
+        self.name = name
+        self._resolver = resolver
+
+    async def complete(
+        self,
+        messages: list[Message],
+        *,
+        model: str,
+        max_tokens: int = 4096,
+    ) -> CompletionResult:
+        provider = self._resolver.active_provider(self.name)
+        return await provider.complete(messages, model=model, max_tokens=max_tokens)
+
 
 class ProviderResolver:
-    """Mapa inmutable de nombre de proveedor a su adaptador (real o stub)."""
+    """Resuelve proveedores de LLM por nombre con la precedencia del módulo."""
 
-    def __init__(self, providers: dict[str, LLMProvider]) -> None:
-        self._providers = providers
+    def __init__(
+        self,
+        wirings: dict[str, _ProviderWiring],
+        *,
+        registry: AIProviderRegistry,
+        vault: CredentialVault,
+    ) -> None:
+        self._wirings = wirings
+        self._registry = registry
+        self._vault = vault
 
     def resolve(self, name: str) -> LLMProvider:
-        """Devuelve el adaptador del proveedor `name`.
+        """Devuelve un proxy perezoso para el proveedor `name`.
 
-        Un proveedor conocido pero sin credencial devuelve su stub (que falla
-        ruidosamente al usarse). Un nombre desconocido lanza `LLMProviderError`.
+        No resuelve la credencial ahora: lo hace en cada `complete()` (ver
+        `active_provider`). Un nombre desconocido lanza `LLMProviderError`.
         """
+        self._require_known(name)
+        return _LazyResolvedProvider(name, self)
+
+    def active_provider(self, name: str) -> LLMProvider:
+        """Adaptador que atendería una llamada **ahora mismo**, según la
+        precedencia panel → entorno → stub. Se recalcula en cada invocación."""
+        wiring = self._require_known(name)
+
+        panel_credential = self._panel_credential(wiring)
+        if panel_credential is not None and wiring.factory is not None:
+            return wiring.factory(panel_credential)
+
+        if wiring.factory is not None and wiring.env_credential is not None:
+            return wiring.factory(wiring.env_credential.get_secret_value())
+
+        return wiring.stub_factory()
+
+    # --- Interno ------------------------------------------------------------
+
+    def _require_known(self, name: str) -> _ProviderWiring:
         try:
-            return self._providers[name]
+            return self._wirings[name]
         except KeyError:
-            conocidos = ", ".join(sorted(self._providers))
+            conocidos = ", ".join(sorted(self._wirings))
             raise LLMProviderError(
                 f"Proveedor de LLM desconocido: '{name}'. Conocidos: {conocidos}."
             ) from None
 
+    def _panel_credential(self, wiring: _ProviderWiring) -> str | None:
+        """Credencial del panel si el proveedor está dado de alta y activo.
 
-def build_provider_resolver(settings: Settings) -> ProviderResolver:
-    """Construye el resolver a partir de la configuración validada al arrancar.
+        Devuelve `None` —y el resolver cae al respaldo— si el proveedor no se
+        gestiona desde el panel, no está activo, no tiene credencial guardada, o
+        el cofre no puede leerla. Nunca deja escapar la excepción del cofre.
+        """
+        if wiring.provider_id is None or wiring.factory is None:
+            return None
 
-    Cada proveedor arranca real solo si su credencial está declarada; si no, su
-    stub. Kimi es siempre stub: todavía no tiene integración real. Ninguna
-    credencial se lee del entorno de este proceso: llega ya validada en
-    `settings`, enmascarada como `SecretStr`.
+        entry = self._registry.get(wiring.provider_id)
+        if entry is None or not entry.enabled:
+            return None
+
+        if not self._vault.metadata(wiring.provider_id).has_credential:
+            return None
+
+        try:
+            secret = self._vault.read(wiring.provider_id)
+        except CredentialVaultError:
+            logger.warning("credencial_de_panel_ilegible", provider_id=wiring.provider_id.value)
+            return None
+
+        return secret or None
+
+
+def build_provider_resolver(
+    settings: Settings,
+    *,
+    registry: AIProviderRegistry,
+    vault: CredentialVault,
+) -> ProviderResolver:
+    """Construye el resolver con el cableado real de los tres proveedores.
+
+    El respaldo por entorno sale de `settings` (enmascarado como `SecretStr`);
+    la vía normal es el panel, a través de `registry` + `vault`. Kimi no tiene
+    integración real: no se gestiona desde el panel ni por entorno, siempre stub.
     """
-    if settings.anthropic_api_key is not None:
-        anthropic_provider: LLMProvider = AnthropicProvider(
-            api_key=settings.anthropic_api_key.get_secret_value()
-        )
-    else:
-        anthropic_provider = AnthropicProviderStub()
-
-    if settings.openai_api_key is not None:
-        openai_provider: LLMProvider = OpenAIProvider(
-            api_key=settings.openai_api_key.get_secret_value()
-        )
-    else:
-        openai_provider = OpenAIProviderStub()
-
-    return ProviderResolver(
-        {
-            "anthropic": anthropic_provider,
-            "openai": openai_provider,
-            "kimi": KimiProviderStub(),
-        }
-    )
+    wirings: dict[str, _ProviderWiring] = {
+        "openai": _ProviderWiring(
+            provider_id=AIProviderId.OPENAI,
+            factory=lambda key: OpenAIProvider(api_key=key),
+            env_credential=settings.openai_api_key,
+            stub_factory=OpenAIProviderStub,
+        ),
+        "anthropic": _ProviderWiring(
+            provider_id=AIProviderId.ANTHROPIC,
+            factory=lambda key: AnthropicProvider(api_key=key),
+            env_credential=settings.anthropic_api_key,
+            stub_factory=AnthropicProviderStub,
+        ),
+        "kimi": _ProviderWiring(
+            provider_id=AIProviderId.MOONSHOT_KIMI,
+            factory=None,
+            env_credential=None,
+            stub_factory=KimiProviderStub,
+        ),
+    }
+    return ProviderResolver(wirings, registry=registry, vault=vault)

@@ -264,6 +264,11 @@ class AIProviderSettings:
     last_test: ProviderConnectionTestResult | None
     updated_at: datetime
     updated_by: str
+    # Pista NO sensible de la credencial (sus últimos caracteres), aportada por
+    # `CredentialVault` igual que `has_credential`. Campo con valor por defecto
+    # para no obligar a nombrarlo al reconstruir desde el registro, que nunca lo
+    # conoce: lo refresca `apply_credential_metadata`.
+    credential_hint: str | None = None
 
     def __post_init__(self) -> None:
         definition = get_definition(self.provider_id)
