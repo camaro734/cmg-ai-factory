@@ -1434,6 +1434,28 @@ a:hover {
   position: relative;
 }
 
+/* Aprobación de un clic y despliegue (ADR 0017). */
+.approval-panel {
+  border: 1px solid var(--color-accent, var(--color-border));
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  margin-top: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.deploy-log {
+  background: var(--color-surface-alt, var(--color-surface));
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-x: auto;
+  max-height: 20rem;
+}
+
 /* Resolución de bloqueos (ADR 0016). */
 .plan-result__blocked {
   display: flex;

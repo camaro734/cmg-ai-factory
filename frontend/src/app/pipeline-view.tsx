@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { DeployView } from "@/app/deploy-view";
 import { formatDuration } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
 import type {
@@ -137,6 +138,8 @@ interface PipelineViewProps {
   onRetryAsNew?: () => void;
   retryingAsNew?: boolean;
   retryError?: string | null;
+  /** Solo un administrador aprueba o rechaza la entrega (ADR 0017). */
+  isAdmin?: boolean;
 }
 
 /**
@@ -156,9 +159,12 @@ export function PipelineView({
   onRetryAsNew,
   retryingAsNew = false,
   retryError = null,
+  isAdmin = false,
 }: PipelineViewProps) {
   const [pipeline, setPipeline] = useState<Pipeline | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [deployId, setDeployId] = useState<string | null>(null);
+  const [decisionMade, setDecisionMade] = useState(false);
 
   const fetchPipeline = useCallback(async (): Promise<Pipeline | null> => {
     try {
@@ -190,6 +196,8 @@ export function PipelineView({
   useEffect(() => {
     setPipeline(null);
     setFetchError(null);
+    setDeployId(null);
+    setDecisionMade(false);
 
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -244,6 +252,7 @@ export function PipelineView({
   });
 
   return (
+    <>
     <section className="panel" aria-labelledby="pipeline-heading">
       <div className="panel__header">
         <div className="panel__title-group">
@@ -338,6 +347,20 @@ export function PipelineView({
         </p>
       ) : null}
 
+      {pipeline.status === "awaiting_approval" && pipeline.pull_request && !decisionMade ? (
+        <ApprovalPanel
+          executionId={executionId}
+          report={pipeline.report}
+          isAdmin={isAdmin}
+          onDecided={(startedDeployId) => {
+            setDecisionMade(true);
+            if (startedDeployId) {
+              setDeployId(startedDeployId);
+            }
+          }}
+        />
+      ) : null}
+
       {pipeline.warnings.length > 0 ? (
         <div className="agent-result__section">
           <h5 className="agent-result__subtitle">Avisos</h5>
@@ -349,6 +372,138 @@ export function PipelineView({
         </div>
       ) : null}
     </section>
+    {deployId ? <DeployView deployId={deployId} /> : null}
+    </>
+  );
+}
+
+/** Panel de aprobación de un clic (ADR 0017): el informe del revisor en primer
+ * plano (prosa, no diff) y dos botones. Solo un administrador aprueba o rechaza. */
+function ApprovalPanel({
+  executionId,
+  report,
+  isAdmin,
+  onDecided,
+}: {
+  executionId: string;
+  report: Pipeline["report"];
+  isAdmin: boolean;
+  onDecided: (deployId: string | null) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
+
+  async function approve() {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/executions/${encodeURIComponent(executionId)}/approve-delivery`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      const result = (await response.json()) as
+        | { outcome: string; deploy_id: string | null }
+        | { error: string };
+      if (!response.ok) {
+        throw new Error("error" in result ? result.error : "No se ha podido aprobar.");
+      }
+      onDecided((result as { deploy_id: string | null }).deploy_id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Error al aprobar.");
+      setBusy(false);
+    }
+  }
+
+  async function reject() {
+    if (!reason.trim()) {
+      setError("Escribe un motivo para rechazar.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/executions/${encodeURIComponent(executionId)}/reject-delivery`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: reason.trim() }),
+        },
+      );
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        throw new Error(result.error ?? "No se ha podido rechazar.");
+      }
+      onDecided(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Error al rechazar.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="approval-panel">
+      <h5 className="agent-result__subtitle">Informe del revisor</h5>
+      {report ? (
+        <div className="pipeline-report">{renderMarkdown(report.markdown)}</div>
+      ) : (
+        <p className="project-card__empty">El revisor no dejó informe.</p>
+      )}
+
+      {!isAdmin ? (
+        <div className="alert" role="note">
+          Un administrador debe revisar el informe y decidir si se publica.
+        </div>
+      ) : rejecting ? (
+        <div className="agent-result__section">
+          <div className="form-field">
+            <label htmlFor="reject-reason">Motivo del rechazo</label>
+            <textarea
+              id="reject-reason"
+              rows={3}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder="Por qué no se publica este cambio."
+            />
+          </div>
+          <div className="form-actions">
+            <button type="button" className="button" onClick={reject} disabled={busy}>
+              {busy ? "Rechazando…" : "Confirmar rechazo"}
+            </button>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => setRejecting(false)}
+              disabled={busy}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="form-actions">
+          <button type="button" className="button button--accent" onClick={approve} disabled={busy}>
+            {busy ? "Publicando…" : "Aprobar y publicar"}
+          </button>
+          <button
+            type="button"
+            className="button button--secondary"
+            onClick={() => setRejecting(true)}
+            disabled={busy}
+          >
+            Rechazar con motivo
+          </button>
+        </div>
+      )}
+
+      {error ? (
+        <div className="alert alert--error alert--spaced" role="alert">
+          {error}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
