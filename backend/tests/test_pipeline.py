@@ -684,6 +684,43 @@ def test_un_timeout_del_developer_termina_en_failed(entorno: dict[str, object]) 
     assert registro.phase(PipelinePhaseName.SECURITY).status is PipelinePhaseStatus.SKIPPED
 
 
+def test_un_limite_de_uso_del_developer_da_desenlace_honesto(
+    entorno: dict[str, object],
+) -> None:
+    """Un 429 de Claude Code no es un fallo del cambio: mensaje propio, no genérico."""
+    from app.application.use_cases.pipeline_commands import (
+        DEVELOPER_FAILED,
+        DEVELOPER_USAGE_LIMIT,
+    )
+
+    fabricar = entorno["fabricar"]
+    limitado = EjecutorAgenteFalso(
+        resultado=RawAgentResult(
+            exit_code=1,
+            timed_out=False,
+            stdout=(
+                '{"type":"result","subtype":"success","is_error":true,'
+                '"api_error_status":429,"result":"You\'ve hit your session limit"}'
+            ),
+            stderr="",
+            duration_ms=1422,
+        )
+    )
+    seguridad = AgenteSeguridadFalso()
+    pipeline = fabricar(agente=limitado, seguridad=seguridad)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.FAILED
+    detalle = registro.phase(PipelinePhaseName.DEVELOPER).detail
+    assert detalle == DEVELOPER_USAGE_LIMIT
+    assert detalle != DEVELOPER_FAILED
+    assert registro.failure_reason == DEVELOPER_USAGE_LIMIT
+    # No se llegó a seguridad: el pipeline paró en el developer.
+    assert seguridad.llamado is False
+
+
 # --- Reanudación / interrupción ---------------------------------------------
 
 

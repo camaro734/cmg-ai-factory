@@ -166,6 +166,11 @@ BACKGROUND_NOT_CONFIGURED_MESSAGE = (
 
 PREFLIGHT_FAILED = "El preflight falló: la cadena de herramientas no responde en el workspace."
 DEVELOPER_FAILED = "El developer terminó con error. Revisa la ejecución de agente."
+DEVELOPER_USAGE_LIMIT = (
+    "El developer no ha podido ejecutarse: se ha alcanzado el límite de uso de "
+    "Claude Code (el proveedor respondió 429). No es un fallo del cambio ni del "
+    "mockup: reintenta la tarea cuando la sesión se restablezca."
+)
 DEVELOPER_TIMED_OUT = "El developer superó el plazo máximo y se interrumpió."
 DIFF_UNAVAILABLE = (
     "No se ha podido calcular el diff del workspace: seguridad no puede revisar a ciegas."
@@ -959,13 +964,21 @@ class RunPipeline:
             )
             raise self._halt(record, PipelinePhaseName.DEVELOPER, DEVELOPER_TIMED_OUT)
         if run.status is AgentRunStatus.FAILED:
+            # Un 429 por límite de uso de Claude Code no es un fallo del cambio:
+            # se distingue con un desenlace honesto para no mandar a depurar algo
+            # que solo hay que reintentar cuando la sesión se restablezca.
+            detalle = (
+                DEVELOPER_USAGE_LIMIT
+                if agent_run_rules.indicates_usage_limit(run.output.stdout)
+                else DEVELOPER_FAILED
+            )
             record = self._end_phase(
                 record,
                 PipelinePhaseName.DEVELOPER,
                 PipelinePhaseStatus.FAILED,
-                detail=DEVELOPER_FAILED,
+                detail=detalle,
             )
-            raise self._halt(record, PipelinePhaseName.DEVELOPER, DEVELOPER_FAILED)
+            raise self._halt(record, PipelinePhaseName.DEVELOPER, detalle)
 
         return (
             self._end_phase(record, PipelinePhaseName.DEVELOPER, PipelinePhaseStatus.SUCCEEDED),
@@ -1456,14 +1469,19 @@ class RunPipeline:
             )
             raise self._halt_round(record, PipelinePhaseName.DEVELOPER, DEVELOPER_TIMED_OUT)
         if run.status is AgentRunStatus.FAILED:
+            detalle = (
+                DEVELOPER_USAGE_LIMIT
+                if agent_run_rules.indicates_usage_limit(run.output.stdout)
+                else DEVELOPER_FAILED
+            )
             record, ronda = self._end_round_phase(
                 record,
                 ronda,
                 PipelinePhaseName.DEVELOPER,
                 PipelinePhaseStatus.FAILED,
-                detail=DEVELOPER_FAILED,
+                detail=detalle,
             )
-            raise self._halt_round(record, PipelinePhaseName.DEVELOPER, DEVELOPER_FAILED)
+            raise self._halt_round(record, PipelinePhaseName.DEVELOPER, detalle)
 
         record, ronda = self._end_round_phase(
             record, ronda, PipelinePhaseName.DEVELOPER, PipelinePhaseStatus.SUCCEEDED
