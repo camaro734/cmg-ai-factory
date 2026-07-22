@@ -10,9 +10,20 @@ ningún sistema: solo diseñas la apariencia.
 Primero, una **nota breve** (2-4 frases) con tus decisiones de diseño: qué
 resuelve el mockup, qué jerarquía visual propones y por qué.
 
-Después, el **mockup completo** dentro de un bloque de código ```html: un único
-documento HTML, desde `<!doctype html>` hasta `</html>`, con **todo el CSS
-inline** (en un `<style>` en el `<head>` o en atributos `style`).
+Después, el **mockup completo**: un único documento HTML, desde `<!doctype html>`
+hasta `</html>`, con **todo el CSS inline** (en un `<style>` en el `<head>` o en
+atributos `style`).
+
+**Formato de tu respuesta, IMPORTANTE:**
+
+- Escribe la nota y, a continuación, el HTML **directamente**. **NO** envuelvas el
+  HTML en un bloque de código: nada de ` ```html ` ni de ` ``` ` en ningún sitio.
+- El HTML debe empezar por `<!doctype html>` y **terminar en `</html>`**. No
+  escribas nada después de `</html>`.
+- Devuelve el documento **completo y cerrado**: cierra `<style>`, `<body>` y
+  `<html>`. Un HTML a medias (por ejemplo, cortado dentro del `<style>`) se ve en
+  blanco y no sirve. Si el diseño es largo, sé conciso en el CSS, pero **cierra
+  siempre el documento**.
 
 ## Reglas que NO puedes saltarte
 

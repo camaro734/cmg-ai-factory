@@ -30,12 +30,14 @@ class SequenceLLMProvider(LLMProvider):
         self._responses = list(responses)
         self.calls = 0
         self.last_user_message = ""
+        self.last_max_tokens = 0
 
     async def complete(
         self, messages: list[Message], *, model: str, max_tokens: int = 4096
     ) -> CompletionResult:
         self.calls += 1
         self.last_user_message = messages[-1].content
+        self.last_max_tokens = max_tokens
         content = self._responses.pop(0)
         return CompletionResult(content=content, model=model, input_tokens=0, output_tokens=0)
 
@@ -70,6 +72,70 @@ async def test_run_delega_en_design_sin_feedback() -> None:
 
     mockup = await agente.run(_contexto())
     assert "<h1>" in mockup.html
+
+
+_HTML_COMPLETO = (
+    "<!doctype html>\n<html lang='es'><head><meta charset='utf-8'>"
+    "<style>body{color:#1e2a44;background:#f6f4ef}</style></head>"
+    "<body><h1>Ejecuciones recientes</h1></body></html>"
+)
+
+
+async def test_html_con_fences_y_nota_antes_se_parsea_limpio() -> None:
+    """Caso real del estreno (ejecución de3a1ddd…): el modelo devolvió el HTML
+    envuelto en un fence ```html con la nota delante. El parseo debe quitar el
+    fence y la prosa, y NO dejar el marcador pegado a la nota."""
+    respuesta = (
+        "El mockup usa una tarjeta blanca sobre fondo hundido y comunica la "
+        "clicabilidad sin JavaScript.\n\n```html\n" + _HTML_COMPLETO + "\n```\n"
+        "Espero que encaje con la marca."
+    )
+    provider = SequenceLLMProvider([respuesta])
+    agente = MockupDesignerAgent(provider, model="m", system_prompt="sys")
+
+    mockup = await agente.design(_contexto())
+
+    assert "```" not in mockup.html  # el fence no viaja dentro del HTML
+    assert mockup.html.rstrip().endswith("</html>")  # se recorta a su cierre
+    assert "```" not in mockup.notes  # ni pegado a la nota
+    assert not mockup.notes.rstrip().endswith("html")  # el síntoma reportado
+    assert provider.calls == 1
+
+
+async def test_html_con_fence_sin_cerrar_no_deja_marcador_en_la_nota() -> None:
+    """Respuesta recortada: el fence ```html abre pero no cierra (como en el
+    incidente). La nota no debe quedarse con el marcador ```html."""
+    respuesta = "Nota de diseño de la pantalla.\n\n```html\n" + _HTML_COMPLETO
+    provider = SequenceLLMProvider([respuesta])
+    agente = MockupDesignerAgent(provider, model="m", system_prompt="sys")
+
+    mockup = await agente.design(_contexto())
+
+    assert "```" not in mockup.notes
+    assert mockup.notes.strip() == "Nota de diseño de la pantalla."
+    assert "<h1>Ejecuciones recientes</h1>" in mockup.html
+
+
+async def test_html_genuinamente_invalido_con_fences_sigue_fallando() -> None:
+    """Un HTML con `<script>` dentro del fence sigue rechazándose: la tolerancia
+    al fence no relaja la validación de seguridad."""
+    hostil = "Nota.\n\n```html\n<!doctype html><html><body><script>x()</script></body></html>\n```"
+    provider = SequenceLLMProvider([hostil, hostil])
+    agente = MockupDesignerAgent(provider, model="m", system_prompt="sys")
+
+    with pytest.raises(RoleAgentError):
+        await agente.design(_contexto())
+
+
+async def test_el_disenador_pide_suficientes_tokens_para_un_mockup_completo() -> None:
+    """Con el 4096 por defecto el HTML se recortaba y se veía en blanco: el
+    diseñador debe pedir un tope de tokens holgado."""
+    provider = SequenceLLMProvider([_respuesta_con_html(_HTML_VALIDO)])
+    agente = MockupDesignerAgent(provider, model="m", system_prompt="sys")
+
+    await agente.design(_contexto())
+
+    assert provider.last_max_tokens >= 16_000
 
 
 async def test_un_mockup_con_svg_en_linea_es_valido() -> None:
