@@ -1809,6 +1809,28 @@ a:hover {
   font-weight: 700;
 }
 
+/* Edición en sitio de un rol (ADR 0018), solo para administración. */
+.team-card__edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.team-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  justify-content: flex-end;
+  padding-top: var(--space-2);
+}
+
+.team-card__hint {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
 /* =========================================================================
    Utilidades
    ========================================================================= */

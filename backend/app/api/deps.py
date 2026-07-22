@@ -50,9 +50,12 @@ from app.application.use_cases.project_queries import (
     GetRepositoryStatus,
     ListProjects,
 )
+from app.application.use_cases.provider_model_queries import ListProviderModels
 from app.application.use_cases.refine_request import RefineRequest
 from app.application.use_cases.resolve_block import ApplyResolution, ResolveBlock
 from app.application.use_cases.run_status_queries import GetExecutionRunStatus
+from app.application.use_cases.team_commands import ReassignTeamMember
+from app.application.use_cases.team_queries import ListTeam
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
 from app.core.config import Settings
@@ -81,15 +84,19 @@ from app.domain.ports.pipeline_registry import PipelineRegistry
 from app.domain.ports.pr_diff_reader import PullRequestDiffReader
 from app.domain.ports.pr_review_registry import PullRequestReviewRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
+from app.domain.ports.provider_model_catalog import ProviderModelCatalog
 from app.domain.ports.report_store import ReportStore
 from app.domain.ports.repository_inspector import RepositoryInspector
+from app.domain.ports.team_roster import TeamRoster
 from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
+from app.infrastructure.config_files.yaml_agent_catalog import YamlAgentCatalog
+from app.infrastructure.config_files.yaml_team_roster import YamlTeamRoster
 from app.infrastructure.deploy.adapters import SystemctlDeployTrigger
 from app.infrastructure.llm.resolver import ProviderResolver
-from app.infrastructure.llm.role_agent_factory import RoleAgents
+from app.infrastructure.llm.role_agent_factory import RoleAgents, build_role_agents
 
 logger = get_logger(__name__)
 
@@ -822,3 +829,57 @@ def get_deploy_queries(
     deploys: Annotated[DeployRegistry, Depends(get_deploy_registry)],
 ) -> GetDeploy:
     return GetDeploy(deploys)
+
+
+# --- Plantilla de equipo editable (ADR 0018) --------------------------------
+
+
+def get_agent_catalog(request: Request) -> YamlAgentCatalog:
+    return request.app.state.agent_catalog  # type: ignore[no-any-return]
+
+
+def _rebuild_role_agents(app: FastAPI) -> Callable[[], None]:
+    """Reconstruye los agentes de rol tras recargar el catálogo (ADR 0018).
+
+    Captura `app`, no la petición: la reasignación vive con la aplicación. Los
+    agentes de rol sobre LLM (CTO, seguridad, revisor) se rehacen desde el
+    catálogo ya recargado, con el mismo resolver perezoso, así que un cambio de
+    proveedor/modelo surte efecto sin reiniciar.
+    """
+
+    def reload() -> None:
+        app.state.role_agents = build_role_agents(app.state.agent_catalog, app.state.llm_resolver)
+
+    return reload
+
+
+def get_team_roster(request: Request) -> TeamRoster:
+    app = request.app
+    return YamlTeamRoster(app.state.agent_catalog, _rebuild_role_agents(app))
+
+
+def get_list_team(
+    roster: Annotated[TeamRoster, Depends(get_team_roster)],
+) -> ListTeam:
+    return ListTeam(roster)
+
+
+def get_reassign_team_member(
+    roster: Annotated[TeamRoster, Depends(get_team_roster)],
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+    audit: Annotated[GovernanceAuditLog, Depends(get_governance_audit_log)],
+) -> ReassignTeamMember:
+    return ReassignTeamMember(roster, registry, vault, audit, lambda: datetime.now(UTC))
+
+
+def get_provider_model_catalog(request: Request) -> ProviderModelCatalog:
+    return request.app.state.provider_model_catalog  # type: ignore[no-any-return]
+
+
+def get_list_provider_models(
+    catalog: Annotated[ProviderModelCatalog, Depends(get_provider_model_catalog)],
+    registry: Annotated[AIProviderRegistry, Depends(get_ai_provider_registry)],
+    vault: Annotated[CredentialVault, Depends(get_credential_vault)],
+) -> ListProviderModels:
+    return ListProviderModels(catalog, registry, vault)

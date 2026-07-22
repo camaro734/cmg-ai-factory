@@ -21,7 +21,9 @@ from app.api.v1 import health
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging, get_logger
+from app.infrastructure.ai_providers.cached_model_catalog import CachedProviderModelCatalog
 from app.infrastructure.ai_providers.http_connection_tester import HttpConnectionTester
+from app.infrastructure.ai_providers.http_model_catalog import HttpProviderModelCatalog
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_agent_catalog import YamlAgentCatalog
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
@@ -227,6 +229,11 @@ def create_app() -> FastAPI:
     # cofre de credenciales son independientes del backend de persistencia: el
     # cofre siempre cifra en ficheros, nunca en base de datos (ver ADR 0012).
     app.state.ai_provider_connection_tester = HttpConnectionTester()
+    # Selector de modelos vivo (ADR 0018). Lista los modelos de un proveedor
+    # llamando a su API real con la credencial del cofre, con una caché en memoria
+    # de unos minutos para no golpear las APIs en cada apertura del selector.
+    # Construirlo no toca la red: la primera llamada la dispara el endpoint.
+    app.state.provider_model_catalog = CachedProviderModelCatalog(HttpProviderModelCatalog())
     if settings.credentials_master_key is not None:
         app.state.credential_vault = EncryptedFileCredentialVault(
             settings.ai_provider_credentials_path,

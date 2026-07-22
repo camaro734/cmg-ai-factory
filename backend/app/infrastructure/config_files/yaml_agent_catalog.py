@@ -59,21 +59,37 @@ class AgentDefinition:
     """Un agente cargado desde su yaml, ya validado.
 
     `agent` es la entidad del dominio (nombre, rol, proveedor, modelo,
-    capacidades). `prompt` es el texto de `prompt.md` para los agentes
+    capacidades). `description` es el texto descriptivo del rol (seguro de mostrar
+    en la interfaz). `prompt` es el texto de `prompt.md` para los agentes
     `llm_provider`, y `None` para los `claude_code_adapter`, que no tienen uno.
     """
 
     agent: Agent
     execution: AgentExecution
+    description: str
     restrictions: tuple[str, ...]
     prompt: str | None
 
 
 class YamlAgentCatalog:
-    """Todos los agentes declarados bajo un directorio `agents/`."""
+    """Todos los agentes declarados bajo un directorio `agents/`.
+
+    Recargable en caliente (ADR 0018): `reload()` vuelve a leer y validar el
+    directorio y sustituye el catálogo en bloque, de forma que una recarga fallida
+    no deja el catálogo a medias (se valida entero antes de sustituir).
+    """
 
     def __init__(self, agents_dir: Path) -> None:
-        self._by_role = _load(agents_dir)
+        self._agents_dir = agents_dir
+        self._by_role: dict[AgentRole, AgentDefinition] = {}
+        self._path_by_role: dict[AgentRole, Path] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        """Re-lee y valida el directorio, sustituyendo el catálogo en bloque."""
+        by_role, path_by_role = _load(self._agents_dir)
+        self._by_role = by_role
+        self._path_by_role = path_by_role
 
     def definitions(self) -> tuple[AgentDefinition, ...]:
         return tuple(self._by_role[role] for role in sorted(self._by_role, key=lambda r: r.value))
@@ -81,12 +97,21 @@ class YamlAgentCatalog:
     def get(self, role: AgentRole) -> AgentDefinition | None:
         return self._by_role.get(role)
 
+    @property
+    def agents_dir(self) -> Path:
+        return self._agents_dir
 
-def _load(agents_dir: Path) -> dict[AgentRole, AgentDefinition]:
+    def path_for(self, role: AgentRole) -> Path | None:
+        """Ruta del `agent.yaml` que declara `role`, o `None` si no está declarado."""
+        return self._path_by_role.get(role)
+
+
+def _load(agents_dir: Path) -> tuple[dict[AgentRole, AgentDefinition], dict[AgentRole, Path]]:
     if not agents_dir.is_dir():
         raise ConfigurationError(f"No existe el directorio de agentes: {agents_dir}.")
 
     definiciones: dict[AgentRole, AgentDefinition] = {}
+    rutas: dict[AgentRole, Path] = {}
     for yaml_path in sorted(agents_dir.glob("*/agent.yaml")):
         definicion = _parse_agent(yaml_path)
         if definicion.agent.role in definiciones:
@@ -94,11 +119,12 @@ def _load(agents_dir: Path) -> dict[AgentRole, AgentDefinition]:
                 f"El rol '{definicion.agent.role.value}' está declarado por más de un agente."
             )
         definiciones[definicion.agent.role] = definicion
+        rutas[definicion.agent.role] = yaml_path
 
     if not definiciones:
         raise ConfigurationError(f"{agents_dir} no declara ningún agente.")
 
-    return definiciones
+    return definiciones, rutas
 
 
 def _parse_agent(yaml_path: Path) -> AgentDefinition:
@@ -133,11 +159,24 @@ def _parse_agent(yaml_path: Path) -> AgentDefinition:
         capabilities=_string_tuple(raw.get("capabilities"), "capabilities", yaml_path),
     )
     restrictions = _string_tuple(raw.get("restrictions"), "restrictions", yaml_path)
+    description = _optional_str(raw.get("description"))
 
     prompt = _load_prompt(yaml_path.parent, execution)
     return AgentDefinition(
-        agent=agent, execution=execution, restrictions=restrictions, prompt=prompt
+        agent=agent,
+        execution=execution,
+        description=description,
+        restrictions=restrictions,
+        prompt=prompt,
     )
+
+
+def _optional_str(value: Any) -> str:
+    """Cadena descriptiva ya recortada, o "" si no viene. El escalar plegado de
+    YAML (`>`) llega con un salto final; se normaliza el espacio en blanco."""
+    if value is None:
+        return ""
+    return " ".join(str(value).split())
 
 
 def _load_prompt(agent_dir: Path, execution: AgentExecution) -> str | None:

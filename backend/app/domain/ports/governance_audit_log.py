@@ -31,6 +31,10 @@ class GovernanceAction(StrEnum):
     DELIVERY_APPROVED = "delivery_approved"
     DELIVERY_REJECTED = "delivery_rejected"
     DEPLOY_STARTED = "deploy_started"
+    # Plantilla de equipo editable (ADR 0018): un admin reasignó el proveedor y/o
+    # el modelo de un rol. Se registra el rol y la asignación elegida
+    # (proveedor/modelo), nunca una credencial.
+    ROSTER_UPDATED = "roster_updated"
 
 
 @dataclass(frozen=True, slots=True)

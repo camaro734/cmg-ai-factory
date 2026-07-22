@@ -490,3 +490,40 @@ export interface UpdateAIProviderSettingsRequest {
 export interface SetAIProviderCredentialRequest {
   secret: string;
 }
+
+// --- Plantilla de equipo editable (ADR 0018) --------------------------------
+
+/** Un rol tal y como lo devuelve `GET /api/v1/team`: el catálogo realmente
+ * cargado. Nunca lleva credenciales. */
+export interface TeamRoleModel {
+  role: string;
+  name: string;
+  description: string;
+  provider: string;
+  model: string;
+  /** "llm_provider" | "claude_code_adapter". */
+  execution: string;
+  provider_locked: boolean;
+}
+
+export interface TeamListResponse {
+  roles: TeamRoleModel[];
+}
+
+/** Cuerpo de `PUT /api/v1/team/{rol}`. */
+export interface UpdateTeamMemberRequest {
+  provider: string;
+  model: string;
+}
+
+export interface ProviderModel {
+  id: string;
+  display_name: string | null;
+}
+
+/** `GET /api/v1/providers/{id}/models`. `available=false` cuando no se pudo
+ * listar: el selector cae a texto libre. */
+export interface ProviderModelsResponse {
+  available: boolean;
+  models: ProviderModel[];
+}

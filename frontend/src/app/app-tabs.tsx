@@ -116,7 +116,7 @@ export function AppTabs({
             aria-labelledby="tab-team"
             className="tab-panel"
           >
-            <TeamPanel />
+            <TeamPanel isAdmin={isAdmin} providers={aiProviders} />
           </div>
         )}
 

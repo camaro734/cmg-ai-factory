@@ -12,6 +12,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.application.use_cases.deploy_commands import DeliveryDecision
+from app.application.use_cases.provider_model_queries import ProviderModelsView
 from app.application.use_cases.resolve_block import AppliedResolution
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus, WorkspaceChanges
@@ -63,6 +64,7 @@ from app.domain.ports.role_agent import (
     ResolutionOption,
     ResolutionOptionType,
 )
+from app.domain.ports.team_roster import TeamMember
 from app.domain.services import execution_rules
 
 
@@ -1351,4 +1353,68 @@ class DeployRunResponse(BaseModel):
                 )
                 for p in record.phases
             ],
+        )
+
+
+# --- Plantilla de equipo editable (ADR 0018) --------------------------------
+
+
+class TeamMemberResponse(BaseModel):
+    """Un rol de la plantilla, tal y como está cargado ahora mismo. Nunca lleva
+    credenciales (el catálogo no las conoce) ni el prompt de sistema."""
+
+    role: AgentRole
+    name: str
+    description: str
+    provider: str
+    model: str
+    # "llm_provider" | "claude_code_adapter": la interfaz lo usa para explicar si
+    # el proveedor se resuelve de verdad o es informativo.
+    execution: str
+    # True cuando el proveedor del rol no puede cambiarse (developer).
+    provider_locked: bool
+
+    @classmethod
+    def from_entity(cls, member: TeamMember) -> TeamMemberResponse:
+        return cls(
+            role=member.role,
+            name=member.name,
+            description=member.description,
+            provider=member.provider,
+            model=member.model,
+            execution=member.execution,
+            provider_locked=member.provider_locked,
+        )
+
+
+class TeamListResponse(BaseModel):
+    roles: list[TeamMemberResponse]
+
+
+class UpdateTeamMemberRequest(BaseModel):
+    """Reasignación de un rol: proveedor y modelo. Ambos obligatorios; el dominio
+    impone las reglas duras (developer con proveedor fijo, proveedor activo con
+    credencial)."""
+
+    provider: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class ModelResponse(BaseModel):
+    id: str
+    display_name: str | None = None
+
+
+class ProviderModelsResponse(BaseModel):
+    """Modelos que ofrece un proveedor. `available=False` cuando no se pudo
+    listar (el frontend cae a texto libre). Nunca lleva la credencial."""
+
+    available: bool
+    models: list[ModelResponse]
+
+    @classmethod
+    def from_view(cls, view: ProviderModelsView) -> ProviderModelsResponse:
+        return cls(
+            available=view.available,
+            models=[ModelResponse(id=m.id, display_name=m.display_name) for m in view.models],
         )

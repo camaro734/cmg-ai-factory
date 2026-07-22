@@ -23,7 +23,9 @@ from app.api.v1 import (
     pipeline,
     pr_review,
     projects,
+    providers,
     status,
+    team,
     workspaces,
 )
 
@@ -43,3 +45,5 @@ api_v1_router.include_router(delivery.router)
 api_v1_router.include_router(deploys.router)
 api_v1_router.include_router(pr_review.router)
 api_v1_router.include_router(ai_providers.router)
+api_v1_router.include_router(team.router)
+api_v1_router.include_router(providers.router)
