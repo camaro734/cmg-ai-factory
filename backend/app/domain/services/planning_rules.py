@@ -242,6 +242,41 @@ REVIEW_SIGNALS: tuple[str, ...] = (
 )
 PLANNING_SIGNALS: tuple[str, ...] = ("planificar", "estrategia", "roadmap", "priorizar", "decidir")
 
+# Señales de tarea VISUAL (interfaz/apariencia, ADR 0019): un cambio de cómo se
+# ve algo, no solo de qué hace. Detectan que conviene generar un mockup aprobable
+# antes del developer. Se comprueban siempre (negadas o no): igual que un tema
+# sensible, mencionar la interfaz basta para ofrecer la fase de diseño. Es una
+# heurística; el usuario puede forzarla con el toggle "Tarea visual".
+VISUAL_SIGNALS: tuple[str, ...] = (
+    "ui",
+    "interfaz",
+    "pantalla",
+    "vista",
+    "pagina",
+    "maquetar",
+    "maqueta",
+    "mockup",
+    "diseno",
+    "rediseno",
+    "estilo",
+    "estilos",
+    "css",
+    "layout",
+    "componente",
+    "boton",
+    "botones",
+    "formulario",
+    "landing",
+    "color",
+    "colores",
+    "tipografia",
+    "responsive",
+    "apariencia",
+    "aspecto",
+    "visual",
+    "frontend",
+)
+
 # Negación simple, en español e inglés: marcan que el verbo que sigue no se
 # está solicitando, sino descartando o describiendo como una restricción.
 NEGATION_MARKERS: tuple[str, ...] = (
@@ -290,6 +325,9 @@ PROVIDER_BY_ROLE: dict[AgentRole, tuple[str, str]] = {
     AgentRole.REVIEWER: ("anthropic", "claude-opus-4-8"),
     AgentRole.DEVELOPER: ("anthropic", "claude-sonnet-5"),
     AgentRole.QA: ("anthropic", "claude-sonnet-5"),
+    # El planner determinista nunca selecciona al Diseñador (su fase la decide
+    # `visual`, ADR 0019), pero todo rol declara proveedor y modelo por invariante.
+    AgentRole.DESIGNER: ("anthropic", "claude-sonnet-4-6"),
 }
 
 
@@ -422,6 +460,9 @@ class Assessment:
     # en una ventana de confirmación y de guardar en auditoría.
     affected_areas: tuple[str, ...] = ()
     required_security_measures: tuple[str, ...] = ()
+    # La tarea es visual (interfaz/apariencia): el pipeline ofrecerá la fase de
+    # diseño aprobable antes del developer (ADR 0019). Heurística, informativa.
+    visual: bool = False
 
 
 def normalize(text: str) -> str:
@@ -591,6 +632,7 @@ def assess(
     project_hint: ProjectKey | None = None,
     *,
     unblocked: bool = False,
+    visual_override: bool | None = None,
 ) -> Assessment:
     """Clasifica una petición. Función pura y determinista.
 
@@ -600,6 +642,10 @@ def assess(
     desbloquea jamás, tenga o no `unblocked=True`. Nadie fuera del caso de uso de
     desbloqueo (con permiso de administrador, justificación y auditoría) debe
     pasar `unblocked=True`.
+
+    `visual_override` es la preferencia del usuario (ADR 0019): `None` deja
+    decidir a la heurística (`VISUAL_SIGNALS`); `True`/`False` la fuerza. El
+    resultado es siempre determinista dados los mismos argumentos.
     """
     text = normalize(description)
     rationale: list[str] = []
@@ -756,6 +802,15 @@ def assess(
     credentials = _matches(text, CREDENTIALS_TERMS)
     data = tuple(term for term in sensitive_objects if term in DATA_TERMS)
 
+    # Visual: la heurística por defecto, salvo que el usuario la fuerce. Un plan
+    # bloqueado nunca es visual (no propone pasos, ADR 0019).
+    if risk is RiskLevel.BLOCKED:
+        visual = False
+    elif visual_override is not None:
+        visual = visual_override
+    else:
+        visual = bool(_matches(text, VISUAL_SIGNALS))
+
     return Assessment(
         project=project,
         agent=agent,
@@ -778,6 +833,7 @@ def assess(
         required_security_measures=_required_security_measures(
             risk, touches_credentials=bool(credentials), touches_production=bool(production)
         ),
+        visual=visual,
     )
 
 

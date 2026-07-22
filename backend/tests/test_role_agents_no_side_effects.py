@@ -30,6 +30,7 @@ MODULOS_DE_AGENTE_DE_ROL = (
     "backend/app/application/role_agents/cto_agent.py",
     "backend/app/application/role_agents/security_agent.py",
     "backend/app/application/role_agents/reviewer_agent.py",
+    "backend/app/application/role_agents/designer_agent.py",
 )
 
 #: Lo que un agente de rol no puede importar ni nombrar. Cada entrada es una

@@ -13,6 +13,11 @@ class WorkRequest:
     id: str
     description: str
     project_hint: ProjectKey | None = None
+    # Preferencia del usuario sobre si la tarea es visual (ADR 0019). `None` deja
+    # decidir a la heurística de `planning_rules`; `True`/`False` la fuerza. Es una
+    # preferencia, no un dato de confianza: el valor autoritativo lo calcula
+    # siempre el servidor al planificar.
+    visual_override: bool | None = None
 
     def __post_init__(self) -> None:
         if not self.id:

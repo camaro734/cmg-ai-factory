@@ -53,7 +53,10 @@ class PlanWorkRequest:
 
     def execute(self, request: WorkRequest, *, unblocked: bool = False) -> ExecutionPlan:
         assessment = planning_rules.assess(
-            request.description, request.project_hint, unblocked=unblocked
+            request.description,
+            request.project_hint,
+            unblocked=unblocked,
+            visual_override=request.visual_override,
         )
         rationale = list(assessment.rationale)
 
@@ -86,6 +89,7 @@ class PlanWorkRequest:
             required_security_measures=assessment.required_security_measures,
             classification_rule=assessment.classification_rule,
             block_category=block_category,
+            visual=assessment.visual,
         )
 
 

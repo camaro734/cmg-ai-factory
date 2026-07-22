@@ -52,7 +52,11 @@ def test_violacion_de_invariante_de_execution_plan_no_produce_500(
     """
 
     def _dictamen_incoherente(
-        description: str, project_hint: object = None, *, unblocked: bool = False
+        description: str,
+        project_hint: object = None,
+        *,
+        unblocked: bool = False,
+        visual_override: bool | None = None,
     ) -> Assessment:
         return Assessment(
             project=planning_rules.ProjectKey.FACTORY,
@@ -76,7 +80,11 @@ def test_el_mensaje_de_invariante_describe_la_regla_sin_filtrar_estado(
     raw_operator_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def _sin_justificacion(
-        description: str, project_hint: object = None, *, unblocked: bool = False
+        description: str,
+        project_hint: object = None,
+        *,
+        unblocked: bool = False,
+        visual_override: bool | None = None,
     ) -> Assessment:
         return Assessment(
             project=planning_rules.ProjectKey.FACTORY,

@@ -91,6 +91,7 @@ def test_construye_los_tres_agentes_con_el_resolver_stub() -> None:
     assert agentes.cto.role is AgentRole.CTO
     assert agentes.security.role is AgentRole.SECURITY
     assert agentes.reviewer.role is AgentRole.REVIEWER
+    assert agentes.designer.role is AgentRole.DESIGNER
 
 
 async def test_con_el_resolver_stub_los_agentes_fallan_ruidosamente_al_usarse() -> None:

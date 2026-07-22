@@ -15,6 +15,9 @@ class AgentRole(StrEnum):
     DEVELOPER = "developer"
     REVIEWER = "reviewer"
     QA = "qa"
+    # Produce el mockup HTML de una tarea visual antes del developer (ADR 0019).
+    # Es un agente de rol sobre LLM: solo lee su contexto y devuelve datos.
+    DESIGNER = "designer"
 
 
 @dataclass(frozen=True, slots=True)
