@@ -355,9 +355,17 @@ MAX_MOCKUP_NOTES_CHARS = 1_500
 #: recortar lo esencial de un mockup autocontenido.
 MAX_PREVIOUS_HTML_CHARS = 24_000
 
-#: `<!doctype html>` o `<html ...>`: el arranque de un documento sin fence, para
-#: separar la nota del HTML cuando el modelo no envolvió el mockup en un bloque.
+#: `<!doctype html>` o `<html ...>`: el arranque del documento; y `</html>`, su
+#: cierre. Sirven para extraer el HTML esté como esté: envuelto en un fence
+#: markdown, con una nota delante y/o prosa detrás.
 _HTML_START = re.compile(r"<!doctype\s+html|<\s*html\b", re.IGNORECASE)
+_HTML_END = re.compile(r"</\s*html\s*>", re.IGNORECASE)
+
+#: Marcador de fence markdown (```html, ```HTML, ``` a secas...). Se elimina de la
+#: nota y del principio/fin del HTML: un modelo suele envolver el mockup en un
+#: bloque de código aunque se le pida que no, y un fence sin cerrar (respuesta
+#: recortada) dejaba el marcador pegado a la nota y descuadraba el HTML.
+_FENCE_MARKER = re.compile(r"```[a-zA-Z0-9_-]*")
 
 
 def build_designer_messages(
@@ -444,24 +452,44 @@ def parse_designer_mockup(content: str) -> HtmlMockup:
 
 
 def _split_notes_and_html(content: str) -> tuple[str | None, str]:
-    """Separa el HTML de la nota. Devuelve `(html | None, nota)`.
+    """Separa el HTML de la nota, tolerante a fences y prosa. `(html | None, nota)`.
 
-    Prefiere un bloque con fence (```html ... ```); si no lo hay, corta en el
-    arranque del documento (`<!doctype html>` o `<html>`). El HTML es `None` si no
-    se reconoce ninguno de los dos, para que el llamador lo trate como respuesta
-    inválida.
+    Al estilo de `extract_json_object` pero para HTML: localiza el **arranque** del
+    documento (`<!doctype html>` o `<html>`) y lo extrae hasta su **cierre**
+    (`</html>`), descartando lo que venga antes (la nota, un ```html) y después
+    (un ``` de cierre, prosa). Si el modelo no cerró el documento —una respuesta
+    recortada—, toma hasta el final quitando un fence final suelto. Solo si no hay
+    ningún arranque de documento cae a un bloque con fence, y si tampoco, devuelve
+    `None` para que el llamador lo trate como respuesta inválida.
     """
-    fence = _FENCE_PATTERN.search(content)
-    if fence is not None and "<" in fence.group(1):
-        html = fence.group(1)
-        nota = (content[: fence.start()] + " " + content[fence.end() :]).strip()
-        return html, nota
-
     inicio = _HTML_START.search(content)
     if inicio is not None:
-        return content[inicio.start() :], content[: inicio.start()].strip()
+        return _trim_html(content[inicio.start() :]), _strip_fences(content[: inicio.start()])
+
+    # Sin `<!doctype`/`<html>`: quizá el HTML vino como un fragmento dentro de un
+    # bloque con fence (raro, pero se tolera).
+    fence = _FENCE_PATTERN.search(content)
+    if fence is not None and "<" in fence.group(1):
+        return fence.group(1).strip(), _strip_fences(content[: fence.start()])
 
     return None, ""
+
+
+def _trim_html(html: str) -> str:
+    """Recorta el HTML hasta su cierre `</html>`, o quita un fence final si no cierra.
+
+    Con `</html>` se descarta lo que venga después (un ``` de cierre, prosa). Sin
+    él —una respuesta recortada— solo se limpia un fence final suelto.
+    """
+    cierre = _HTML_END.search(html)
+    if cierre is not None:
+        return html[: cierre.end()]
+    return re.sub(r"\s*```\s*$", "", html)
+
+
+def _strip_fences(text: str) -> str:
+    """Quita los marcadores de fence markdown (```html, ```...) y recorta."""
+    return _FENCE_MARKER.sub("", text).strip()
 
 
 # --- Compartido -------------------------------------------------------------

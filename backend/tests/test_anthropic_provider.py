@@ -18,9 +18,11 @@ from anthropic.types import TextBlock
 
 from app.domain.ports.llm_provider import LLMProviderError, Message
 from app.infrastructure.llm.anthropic_provider import (
+    REQUEST_TIMEOUT_SECONDS,
     START_FAILURE_MESSAGE,
     UNEXPECTED_RESPONSE_MESSAGE,
     AnthropicProvider,
+    request_timeout_seconds,
 )
 
 SECRETO = "sk-ant-secreto-que-no-debe-filtrarse-jamas"
@@ -46,6 +48,12 @@ class _FakeAnthropic:
 
     def __init__(self, mensajes: _FakeMessages, **_: Any) -> None:
         self.messages = mensajes
+        self.timeouts: list[float] = []
+
+    def with_options(self, *, timeout: float, **_: Any) -> _FakeAnthropic:
+        """Registra el timeout por petición y devuelve el mismo cliente falso."""
+        self.timeouts.append(timeout)
+        return self
 
 
 def _respuesta(texto: str = "Todo correcto.", *, entrada: int = 11, salida: int = 7) -> Any:
@@ -65,6 +73,37 @@ def _proveedor_con(monkeypatch: pytest.MonkeyPatch, mensajes: _FakeMessages) -> 
         lambda **kwargs: _FakeAnthropic(mensajes, **kwargs),
     )
     return AnthropicProvider(api_key=SECRETO)
+
+
+def test_el_timeout_es_el_base_para_peticiones_pequenas() -> None:
+    # Una petición ≤ 4096 tokens (CTO, JSON corto) mantiene el timeout de siempre.
+    assert request_timeout_seconds(4096) == REQUEST_TIMEOUT_SECONDS
+    assert request_timeout_seconds(1000) == REQUEST_TIMEOUT_SECONDS
+
+
+def test_el_timeout_crece_con_max_tokens() -> None:
+    # Una respuesta grande (el mockup del Diseñador) necesita más que 60 s: el
+    # timeout escala con los tokens extra, sin cortar la generación.
+    grande = request_timeout_seconds(12_000)
+    assert grande > REQUEST_TIMEOUT_SECONDS
+    # 60 + ceil((12000-4096)/40) = 60 + 198 = 258.
+    assert grande == 258
+
+
+async def test_una_peticion_grande_usa_un_timeout_mayor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mensajes = _FakeMessages(respuesta=_respuesta())
+    proveedor = _proveedor_con(monkeypatch, mensajes)
+    cliente = proveedor._client  # el cliente falso registra los timeouts por petición
+
+    await proveedor.complete(
+        [Message(role="user", content="Diseña una pantalla.")],
+        model="claude-sonnet-4-6",
+        max_tokens=12_000,
+    )
+
+    assert cliente.timeouts == [258]  # type: ignore[attr-defined]
 
 
 async def test_complete_devuelve_contenido_y_tokens_reales(
