@@ -67,6 +67,14 @@ class Permission(StrEnum):
     # es un acto de administración: abre una vía, estrecha y auditada, por la que
     # una tarea antes bloqueada llega a ejecutarse. Reservado a administración.
     UNBLOCK_PLAN = "unblock:plan"
+    # Plantilla de equipo editable (ADR 0018). Leer la plantilla —qué rol usa qué
+    # proveedor y modelo— no es lo mismo que reasignarla: lo primero solo consulta
+    # el catálogo cargado, lo segundo reescribe un agent.yaml, recarga el catálogo
+    # en caliente y queda auditado. Por eso son dos permisos. Gestionar es
+    # exclusivo de administración; leer lo tienen operador y administración (el
+    # viewer se mantiene mínimo: solo proyectos).
+    READ_TEAM = "read:team"
+    MANAGE_TEAM = "manage:team"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -94,6 +102,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # Consultar la revisión automática de un Pull Request sí: es de
             # solo lectura y no publica nada en GitHub.
             Permission.READ_PR_REVIEWS,
+            # Consultar la plantilla del equipo (solo lectura).
+            Permission.READ_TEAM,
         }
     ),
     Role.ADMIN: frozenset(
@@ -124,6 +134,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.MANAGE_AI_PROVIDERS,
             # Gobernanza de bloqueos: resolver y desbloquear planes (ADR 0016).
             Permission.UNBLOCK_PLAN,
+            # Plantilla de equipo (ADR 0018): leer y reasignar roles.
+            Permission.READ_TEAM,
+            Permission.MANAGE_TEAM,
         }
     ),
 }

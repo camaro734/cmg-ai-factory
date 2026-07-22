@@ -197,6 +197,16 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "la localiza el propio Claude Code a través de CLAUDE_CONFIG_DIR, así "
         "que este módulo nunca toca un secreto."
     ),
+    "app/infrastructure/config_files/yaml_team_roster.py": (
+        "Plantilla de equipo editable (ADR 0018): lee y reescribe el agent.yaml "
+        "de un rol para reasignar su proveedor/modelo, preservando comentarios. "
+        "No toca credenciales ni otro estado."
+    ),
+    "app/infrastructure/ai_providers/http_model_catalog.py": (
+        "Selector de modelos vivo (ADR 0018): lee exclusivamente la respuesta "
+        "HTTP del proveedor (urllib.request.urlopen), no ficheros del proyecto "
+        "ni credenciales persistidas."
+    ),
 }
 
 
