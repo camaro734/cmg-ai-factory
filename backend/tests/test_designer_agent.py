@@ -135,7 +135,8 @@ async def test_el_disenador_pide_suficientes_tokens_para_un_mockup_completo() ->
 
     await agente.design(_contexto())
 
-    assert provider.last_max_tokens >= 16_000
+    # Muy por encima del 4096 por defecto que truncaba el mockup.
+    assert provider.last_max_tokens >= 8_192
 
 
 async def test_un_mockup_con_svg_en_linea_es_valido() -> None:

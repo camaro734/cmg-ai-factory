@@ -26,6 +26,7 @@ nombre de la clase de la excepción.
 from __future__ import annotations
 
 import asyncio
+import math
 from typing import Literal
 
 import anthropic
@@ -38,6 +39,31 @@ from app.domain.ports.llm_provider import CompletionResult, LLMProvider, LLMProv
 logger = get_logger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 60
+
+#: A partir de este tope de salida el timeout deja de ser fijo y crece con el
+#: tamaño pedido: una respuesta grande —el mockup del Diseñador (ADR 0019), miles
+#: de tokens de HTML— tarda más que un JSON corto del CTO, y un timeout fijo de 60
+#: s la cortaba a media generación (APITimeoutError). Por debajo de este tope, el
+#: timeout es el base (una petición pequeña no gana margen que no necesita).
+_BASELINE_MAX_TOKENS = 4096
+
+#: Ritmo de generación (tokens/s) con el que se DIMENSIONA el timeout. Deliberadamente
+#: conservador (el real es más alto): así el margen sobra y no se corta una
+#: generación legítima. No mide nada; solo acota cuánto esperar.
+_GEN_TOKENS_PER_SECOND = 40
+
+
+def request_timeout_seconds(max_tokens: int, *, base: int = REQUEST_TIMEOUT_SECONDS) -> float:
+    """Timeout para una petición de `max_tokens`. Función pura.
+
+    El base para peticiones pequeñas (≤ `_BASELINE_MAX_TOKENS`); por encima, suma
+    tiempo proporcional a los tokens extra. Así el CTO (JSON corto) mantiene su
+    timeout de siempre y el Diseñador (HTML grande) obtiene el que necesita, sin
+    inflar el de nadie más ni tocar el resolver.
+    """
+    extra = max(0, max_tokens - _BASELINE_MAX_TOKENS)
+    return base + math.ceil(extra / _GEN_TOKENS_PER_SECOND)
+
 
 START_FAILURE_MESSAGE = "No se ha podido hablar con la API de Anthropic."
 UNEXPECTED_RESPONSE_MESSAGE = "La API de Anthropic no ha devuelto una respuesta reconocible."
@@ -56,6 +82,8 @@ class AnthropicProvider(LLMProvider):
     def __init__(self, *, api_key: str, timeout_seconds: int = REQUEST_TIMEOUT_SECONDS) -> None:
         # El cliente guarda la clave; esta clase no conserva una copia aparte.
         self._client = anthropic.Anthropic(api_key=api_key, timeout=timeout_seconds)
+        # Base para dimensionar el timeout por petición según `max_tokens`.
+        self._base_timeout = timeout_seconds
 
     def __repr__(self) -> str:  # pragma: no cover - defensa adicional
         return "AnthropicProvider(api_key='<redactado>')"
@@ -92,8 +120,12 @@ class AnthropicProvider(LLMProvider):
     ) -> AnthropicMessage:
         try:
             # `system` es opcional: si no había ningún mensaje "system", se omite
-            # (`anthropic.omit`) en lugar de mandar una cadena vacía.
-            return self._client.messages.create(
+            # (`anthropic.omit`) en lugar de mandar una cadena vacía. El timeout se
+            # ajusta al tamaño pedido: una respuesta grande necesita más que 60 s.
+            cliente = self._client.with_options(
+                timeout=request_timeout_seconds(max_tokens, base=self._base_timeout)
+            )
+            return cliente.messages.create(
                 model=model,
                 max_tokens=max_tokens,
                 system=system if system is not None else anthropic.omit,
