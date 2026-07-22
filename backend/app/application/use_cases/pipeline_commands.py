@@ -878,7 +878,10 @@ class RunPipeline:
                     record.phases, after=PipelinePhaseName.PREFLIGHT
                 ),
             )
-            record = self._finalize(record, PipelineStatus.FAILED, reason=DESIGN_FAILED)
+            # El motivo fino (qué rechazó el mockup) viaja en el error del agente:
+            # se persiste como razón, como hace la fase de seguridad, para que la
+            # fase de diseño fallida sea diagnosticable sin volver a reproducirla.
+            record = self._finalize(record, PipelineStatus.FAILED, reason=str(exc) or DESIGN_FAILED)
             raise _Halt(record, ExecutionStatus.FAILED) from exc
 
         ronda = DesignRound(

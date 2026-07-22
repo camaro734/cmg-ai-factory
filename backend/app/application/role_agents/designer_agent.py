@@ -23,7 +23,7 @@ from app.domain.ports.role_agent import (
     RoleAgentContext,
     RoleAgentError,
 )
-from app.domain.services import role_agent_rules
+from app.domain.services import output_safety, role_agent_rules
 from app.domain.services.role_agent_rules import RoleAgentParseError
 
 logger = get_logger(__name__)
@@ -72,28 +72,42 @@ class MockupDesignerAgent(RoleAgent[HtmlMockup], MockupDesigner):
             project_briefing=project_briefing,
         )
 
-        mockup = await self._try_design(mensajes)
+        mockup, motivo = await self._try_design(mensajes, context.request.id)
         if mockup is not None:
             return mockup
 
         # Un único reintento, recordándole el formato y las prohibiciones.
-        logger.info("disenador_reintento", work_request_id=context.request.id)
+        logger.info("disenador_reintento", work_request_id=context.request.id, motivo=motivo)
         reintento = [*mensajes, Message(role="user", content=_CORRECCION)]
-        mockup = await self._try_design(reintento)
+        mockup, motivo = await self._try_design(reintento, context.request.id)
         if mockup is not None:
             return mockup
 
-        raise RoleAgentError("El diseñador no ha devuelto un mockup válido tras el reintento.")
+        # El motivo fino (qué regla rechazó el HTML, o que no había HTML) viaja en
+        # el error, para que la fase lo persista y sea diagnosticable sin repro.
+        raise RoleAgentError(
+            f"El diseñador no ha producido un mockup válido tras el reintento: {motivo}"
+        )
 
-    async def _try_design(self, mensajes: list[Message]) -> HtmlMockup | None:
-        """Pide un mockup y lo valida; `None` si la respuesta no es utilizable.
+    async def _try_design(
+        self, mensajes: list[Message], work_request_id: str
+    ) -> tuple[HtmlMockup | None, str | None]:
+        """Pide un mockup y lo valida; `(None, motivo)` si no es utilizable.
 
         Un HTML que no pasa `mockup_safety` (un `<script>`, un recurso externo)
         cuenta como respuesta inválida, igual que un JSON mal formado en el CTO:
-        se reintenta o se rinde, nunca se acepta.
+        se reintenta o se rinde, nunca se acepta. El motivo fino y un extracto ya
+        redactado y acotado del contenido se registran, como hace seguridad con un
+        veredicto ilegible: sin esto, una fase de diseño fallida es opaca.
         """
         resultado = await self._provider.complete(mensajes, model=self._model)
         try:
-            return role_agent_rules.parse_designer_mockup(resultado.content)
-        except RoleAgentParseError:
-            return None
+            return role_agent_rules.parse_designer_mockup(resultado.content), None
+        except RoleAgentParseError as exc:
+            logger.info(
+                "disenador_mockup_no_valido",
+                work_request_id=work_request_id,
+                motivo=str(exc),
+                extracto=output_safety.redact(resultado.content)[:500],
+            )
+            return None, str(exc)
