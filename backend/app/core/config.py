@@ -337,6 +337,41 @@ class Settings(BaseSettings):
     # o la tabla `governance_audit` con `AFA_DATABASE_URL`.
     governance_audit_log_path: Path = Path("/opt/cmg-ai-factory/state/governance_audit")
 
+    # --- Aprobación de un clic y autodespliegue (ADR 0017) ------------------
+
+    # Registro de despliegues (uno por autodespliegue). JSON por defecto, o la
+    # tabla `deploy_runs` con AFA_DATABASE_URL.
+    deploy_state_path: Path = Path("/opt/cmg-ai-factory/state/deploys")
+
+    # Método con que la fábrica fusiona un Pull Request al aprobarlo. La convención
+    # de este repo son commits de merge; se puede cambiar a 'squash' o 'rebase'.
+    delivery_merge_method: str = "merge"
+
+    # Checkout de producción y binarios que usa el runner de despliegue. Rutas
+    # absolutas y fijas: el despliegue nunca ejecuta un comando libre (ADR 0017).
+    deploy_repo_path: Path = Path("/opt/cmg-ai-factory/platform")
+    deploy_git_binary: str = "/usr/bin/git"
+    deploy_uv_binary: str = "/home/aifactory/.local/bin/uv"
+    deploy_npm_binary: str = "/home/aifactory/.nvm/versions/node/v24.18.0/bin/npm"
+    deploy_default_branch: str = "main"
+
+    # Privilegio mínimo: los reinicios y el arranque del propio proceso de
+    # despliegue pasan por `sudo` con reglas de sudoers que solo permiten estos
+    # comandos exactos (ver infra/afa-deploy.sudoers y el ADR 0017).
+    deploy_sudo_binary: str = "/usr/bin/sudo"
+    deploy_systemctl_binary: str = "/usr/bin/systemctl"
+    deploy_service_units: list[str] = Field(default_factory=lambda: ["afa-backend", "afa-frontend"])
+    deploy_trigger_unit: str = "afa-deploy.service"
+
+    # Healthcheck tras desplegar: /health es público; /api/v1/status necesita una
+    # API key, que el runner toma de AFA_API_KEYS (la primera declarada).
+    deploy_health_urls: list[str] = Field(
+        default_factory=lambda: [
+            "http://127.0.0.1:8000/health",
+            "http://127.0.0.1:8000/api/v1/status",
+        ]
+    )
+
     # Clave maestra que cifra las credenciales de proveedores. SecretStr: no
     # aparece en logs, en el repr de Settings ni al serializar. Vive fuera del
     # repositorio, en la variable de entorno del servidor

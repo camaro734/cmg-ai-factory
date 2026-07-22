@@ -19,6 +19,7 @@ from app.core.logging import get_logger
 from app.domain.ports.agent_run_registry import AgentRunRegistry
 from app.domain.ports.ai_provider_audit_log import AIProviderAuditLog
 from app.domain.ports.ai_provider_registry import AIProviderRegistry
+from app.domain.ports.deploy_registry import DeployRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.governance_audit_log import GovernanceAuditLog
 from app.domain.ports.pipeline_registry import PipelineRegistry
@@ -26,6 +27,7 @@ from app.domain.ports.workspace_registry import WorkspaceRegistry
 from app.infrastructure.state.json_agent_run_registry import JsonAgentRunRegistry
 from app.infrastructure.state.json_ai_provider_audit_log import JsonAIProviderAuditLog
 from app.infrastructure.state.json_ai_provider_registry import JsonAIProviderRegistry
+from app.infrastructure.state.json_deploy_registry import JsonDeployRegistry
 from app.infrastructure.state.json_execution_registry import JsonExecutionRegistry
 from app.infrastructure.state.json_governance_audit_log import JsonGovernanceAuditLog
 from app.infrastructure.state.json_pipeline_registry import JsonPipelineRegistry
@@ -55,6 +57,7 @@ class StateBackends:
     ai_provider_registry: AIProviderRegistry
     ai_provider_audit_log: AIProviderAuditLog
     governance_audit_log: GovernanceAuditLog
+    deploy_registry: DeployRegistry
     engine: Engine | None
 
 
@@ -75,6 +78,7 @@ def build_state_backends(settings: Settings) -> StateBackends:
             ai_provider_registry=JsonAIProviderRegistry(settings.ai_provider_state_path),
             ai_provider_audit_log=JsonAIProviderAuditLog(settings.ai_provider_audit_log_path),
             governance_audit_log=JsonGovernanceAuditLog(settings.governance_audit_log_path),
+            deploy_registry=JsonDeployRegistry(settings.deploy_state_path),
             engine=None,
         )
 
@@ -87,6 +91,7 @@ def build_state_backends(settings: Settings) -> StateBackends:
     from app.infrastructure.state.postgres_ai_provider_registry import (
         PostgresAIProviderRegistry,
     )
+    from app.infrastructure.state.postgres_deploy_registry import PostgresDeployRegistry
     from app.infrastructure.state.postgres_execution_registry import PostgresExecutionRegistry
     from app.infrastructure.state.postgres_governance_audit_log import PostgresGovernanceAuditLog
     from app.infrastructure.state.postgres_pipeline_registry import PostgresPipelineRegistry
@@ -105,5 +110,6 @@ def build_state_backends(settings: Settings) -> StateBackends:
         ai_provider_registry=PostgresAIProviderRegistry(session_factory),
         ai_provider_audit_log=PostgresAIProviderAuditLog(session_factory),
         governance_audit_log=PostgresGovernanceAuditLog(session_factory),
+        deploy_registry=PostgresDeployRegistry(session_factory),
         engine=engine,
     )

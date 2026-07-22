@@ -214,6 +214,13 @@ TRANSICIONES_PERMITIDAS = {
     (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.AWAITING_APPROVAL),
     (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.SECURITY_VETOED),
     (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.FAILED),
+    # Aprobación de un clic y autodespliegue (ADR 0017): un admin aprueba o
+    # rechaza, y la fábrica se autodespliega tras una aprobación.
+    (ExecutionStatus.AWAITING_APPROVAL, ExecutionStatus.MERGED),
+    (ExecutionStatus.AWAITING_APPROVAL, ExecutionStatus.DEPLOYING),
+    (ExecutionStatus.AWAITING_APPROVAL, ExecutionStatus.REJECTED),
+    (ExecutionStatus.DEPLOYING, ExecutionStatus.DEPLOYED),
+    (ExecutionStatus.DEPLOYING, ExecutionStatus.DEPLOY_FAILED),
 }
 
 
@@ -230,12 +237,16 @@ def test_solo_las_transiciones_declaradas_estan_permitidas(
 
 
 def test_los_estados_terminales_no_tienen_salida() -> None:
-    """`awaiting_approval` y `security_vetoed` también son terminales (ADR 0014)."""
+    """`awaiting_approval` deja de ser terminal (ADR 0017): un admin lo aprueba o
+    rechaza. Los nuevos desenlaces (merged/rejected/deployed/deploy_failed) sí."""
     for terminal in (
         ExecutionStatus.CANCELLED,
         ExecutionStatus.FAILED,
         ExecutionStatus.SECURITY_VETOED,
-        ExecutionStatus.AWAITING_APPROVAL,
+        ExecutionStatus.MERGED,
+        ExecutionStatus.REJECTED,
+        ExecutionStatus.DEPLOYED,
+        ExecutionStatus.DEPLOY_FAILED,
     ):
         assert execution_rules.ALLOWED_TRANSITIONS[terminal] == frozenset()
 

@@ -1,0 +1,17 @@
+# Privilegio MÍNIMO para el autodespliegue de la fábrica (ADR 0017).
+#
+# Permite a `aifactory` ejecutar EXACTAMENTE dos comandos como root, y nada más:
+#   - arrancar la unidad de despliegue (el backend la dispara),
+#   - reiniciar los dos servicios de la fábrica (lo hace el runner de despliegue).
+# Todo lo demás del despliegue (git, uv, alembic, npm) corre como `aifactory`, sin
+# privilegio. No se concede `ALL`: eso sería una escalada total. Ver el ADR 0017.
+#
+# Instalación (valida la sintaxis antes de instalar, o dejas el sudo roto):
+#   sudo visudo -c -f infra/afa-deploy.sudoers
+#   sudo install -m 0440 infra/afa-deploy.sudoers /etc/sudoers.d/afa-deploy
+#
+# Las rutas de `systemctl` y los nombres de unidad deben coincidir con
+# AFA_DEPLOY_SYSTEMCTL_BINARY, AFA_DEPLOY_TRIGGER_UNIT y AFA_DEPLOY_SERVICE_UNITS.
+
+aifactory ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block afa-deploy.service
+aifactory ALL=(root) NOPASSWD: /usr/bin/systemctl restart afa-backend afa-frontend

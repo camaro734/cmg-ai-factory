@@ -214,6 +214,12 @@ class ForjaFalsa(GitProvider):
         self.abiertos.append(branch)
         return PullRequest(number=7, url="https://example.invalid/pr/7", title=title, branch=branch)
 
+    async def merge_pull_request(self, repository: str, *, number: int, method: str) -> None:
+        pass
+
+    async def close_pull_request(self, repository: str, *, number: int, comment: str) -> None:
+        pass
+
 
 class RunnerSincrono(BackgroundRunner):
     """Corre el trabajo en el acto: al volver de `start()` ya se puede consultar."""

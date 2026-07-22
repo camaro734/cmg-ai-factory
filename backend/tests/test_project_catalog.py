@@ -128,6 +128,15 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Auditoría de gobernanza (ADR 0016): lee y escribe eventos de resolución "
         "de bloqueos sin guardar la petición cruda ni ningún secreto."
     ),
+    "app/infrastructure/state/json_deploy_registry.py": (
+        "Registro de despliegues (ADR 0017): lee y escribe el estado del "
+        "autodespliegue (fases, log redactado), sin secretos."
+    ),
+    "app/infrastructure/deploy/adapters.py": (
+        "Adaptadores del autodespliegue (ADR 0017): lanzan git/uv/alembic/npm y "
+        "consultan el healthcheck HTTP; corren en el proceso afa-deploy, no en el "
+        "backend. Con argv fijo y salida redactada."
+    ),
     ADAPTADOR: "Catálogo de proyectos: lee config/projects.yaml (ADR 0006).",
     ADAPTADOR_AGENTES: (
         "Catálogo de agentes: lee agents/<rol>/agent.yaml y agents/<rol>/prompt.md "

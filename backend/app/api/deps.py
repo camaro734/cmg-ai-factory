@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
@@ -25,6 +26,12 @@ from app.application.use_cases.ai_provider_queries import GetAIProvider, ListAIP
 from app.application.use_cases.command_run_commands import RunCommand
 from app.application.use_cases.command_run_queries import GetCommandRun, ListCommandRuns
 from app.application.use_cases.delivery_commands import PublishExecution
+from app.application.use_cases.deploy_commands import (
+    ApproveDelivery,
+    RejectDelivery,
+    StartDeploy,
+)
+from app.application.use_cases.deploy_queries import GetDeploy
 from app.application.use_cases.execution_commands import (
     ApproveExecution,
     CancelExecution,
@@ -63,6 +70,8 @@ from app.domain.ports.command_run_registry import CommandRunRegistry
 from app.domain.ports.credential_vault import CredentialVault
 from app.domain.ports.delivery_progress import DeliveryProgress
 from app.domain.ports.delivery_registry import DeliveryRegistry
+from app.domain.ports.deploy_ports import DeployTrigger
+from app.domain.ports.deploy_registry import DeployRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher
@@ -78,6 +87,7 @@ from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
+from app.infrastructure.deploy.adapters import SystemctlDeployTrigger
 from app.infrastructure.llm.resolver import ProviderResolver
 from app.infrastructure.llm.role_agent_factory import RoleAgents
 
@@ -746,3 +756,69 @@ def get_test_ai_provider_connection(
     audit_log: Annotated[AIProviderAuditLog, Depends(get_ai_provider_audit_log)],
 ) -> TestAIProviderConnection:
     return TestAIProviderConnection(registry, vault, tester, audit_log)
+
+
+# --- Aprobación de un clic y autodespliegue (ADR 0017) ----------------------
+
+
+def get_deploy_registry(request: Request) -> DeployRegistry:
+    return request.app.state.deploy_registry  # type: ignore[no-any-return]
+
+
+def get_deploy_trigger(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DeployTrigger:
+    return SystemctlDeployTrigger(
+        sudo_binary=settings.deploy_sudo_binary,
+        systemctl_binary=settings.deploy_systemctl_binary,
+        unit=settings.deploy_trigger_unit,
+    )
+
+
+def get_approve_delivery(
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    pipelines: Annotated[PipelineRegistry, Depends(get_pipeline_registry)],
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    provider: Annotated[GitProvider, Depends(get_git_provider)],
+    audit: Annotated[GovernanceAuditLog, Depends(get_governance_audit_log)],
+    deploys: Annotated[DeployRegistry, Depends(get_deploy_registry)],
+    trigger: Annotated[DeployTrigger, Depends(get_deploy_trigger)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ApproveDelivery:
+    return ApproveDelivery(
+        executions,
+        pipelines,
+        catalog,
+        provider,
+        audit,
+        deploys,
+        trigger,
+        lambda: datetime.now(UTC),
+        merge_method=settings.delivery_merge_method,
+    )
+
+
+def get_reject_delivery(
+    executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    pipelines: Annotated[PipelineRegistry, Depends(get_pipeline_registry)],
+    catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
+    provider: Annotated[GitProvider, Depends(get_git_provider)],
+    audit: Annotated[GovernanceAuditLog, Depends(get_governance_audit_log)],
+) -> RejectDelivery:
+    return RejectDelivery(
+        executions, pipelines, catalog, provider, audit, lambda: datetime.now(UTC)
+    )
+
+
+def get_start_deploy(
+    deploys: Annotated[DeployRegistry, Depends(get_deploy_registry)],
+    trigger: Annotated[DeployTrigger, Depends(get_deploy_trigger)],
+    audit: Annotated[GovernanceAuditLog, Depends(get_governance_audit_log)],
+) -> StartDeploy:
+    return StartDeploy(deploys, trigger, audit, lambda: datetime.now(UTC))
+
+
+def get_deploy_queries(
+    deploys: Annotated[DeployRegistry, Depends(get_deploy_registry)],
+) -> GetDeploy:
+    return GetDeploy(deploys)

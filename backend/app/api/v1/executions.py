@@ -18,6 +18,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 
 from app.api.deps import (
+    get_approve_delivery,
     get_approve_execution,
     get_cancel_execution,
     get_create_execution,
@@ -25,15 +26,19 @@ from app.api.deps import (
     get_execution_run_status,
     get_list_executions,
     get_prepare_execution,
+    get_reject_delivery,
 )
 from app.api.security import require_permission
 from app.api.v1.schemas import (
     ApproveExecutionRequest,
     CreateExecutionRequest,
+    DeliveryDecisionResponse,
     ExecutionListResponse,
     ExecutionResponse,
+    RejectDeliveryRequest,
     RunStatusResponse,
 )
+from app.application.use_cases.deploy_commands import ApproveDelivery, RejectDelivery
 from app.application.use_cases.execution_commands import (
     ApproveExecution,
     CancelExecution,
@@ -213,3 +218,40 @@ def cancel_execution(
     return ExecutionResponse.from_entity(
         use_case.execute(execution_id, cancelled_by=principal.principal_id)
     )
+
+
+@router.post("/{execution_id}/approve-delivery", response_model=DeliveryDecisionResponse)
+async def approve_delivery(
+    execution_id: str,
+    use_case: Annotated[ApproveDelivery, Depends(get_approve_delivery)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.RUN_DELIVERY))
+    ],
+) -> DeliveryDecisionResponse:
+    """Aprobación de un clic (ADR 0017): fusiona el Pull Request y, si es la fábrica,
+    encadena el autodespliegue.
+
+    Solo administración (`run:delivery`). La ejecución debe estar
+    `awaiting_approval` con un Pull Request abierto; si no, 409.
+    """
+    decision = await use_case.execute(execution_id, approved_by=principal.principal_id)
+    return DeliveryDecisionResponse.from_decision(decision)
+
+
+@router.post("/{execution_id}/reject-delivery", response_model=ExecutionResponse)
+async def reject_delivery(
+    execution_id: str,
+    payload: RejectDeliveryRequest,
+    use_case: Annotated[RejectDelivery, Depends(get_reject_delivery)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.RUN_DELIVERY))
+    ],
+) -> ExecutionResponse:
+    """Rechazo con motivo (ADR 0017): cierra el Pull Request con el motivo como
+    comentario y marca la ejecución rechazada. Solo administración."""
+    from app.domain.entities.execution import Execution
+
+    record = await use_case.execute(
+        execution_id, reason=payload.reason, rejected_by=principal.principal_id
+    )
+    return ExecutionResponse.from_entity(Execution(record=record))

@@ -52,10 +52,23 @@ class ExecutionStatus(StrEnum):
     # Un veto de seguridad detiene el pipeline: es terminal para la máquina y los
     # hallazgos quedan persistidos en el registro del pipeline (ADR 0014).
     SECURITY_VETOED = "security_vetoed"
-    # Fin feliz del pipeline: el Pull Request está abierto (o la entrega está
-    # desactivada) y **solo una persona** puede sacar la ejecución de aquí,
-    # fusionando el Pull Request. Terminal para la máquina.
+    # Fin del pipeline: el Pull Request está abierto y espera la ÚNICA
+    # intervención humana entre aprobar el plan y producción (ADR 0017): un
+    # administrador lee el informe del revisor y aprueba o rechaza de un clic.
     AWAITING_APPROVAL = "awaiting_approval"
+    # Aprobación de un clic (ADR 0017): la fábrica fusionó el Pull Request. Para
+    # un proyecto que no se autodespliega, es terminal; para la propia fábrica,
+    # encadena el autodespliegue (`deploying`).
+    MERGED = "merged"
+    # Rechazo con motivo: el Pull Request se cerró con el motivo como comentario.
+    REJECTED = "rejected"
+    # Autodespliegue de la fábrica (ADR 0017), en curso fuera de este proceso.
+    DEPLOYING = "deploying"
+    # El autodespliegue terminó sano (healthcheck verde).
+    DEPLOYED = "deployed"
+    # El autodespliegue falló y se revirtió al commit anterior; el servicio sigue
+    # en pie. El log completo queda visible en la UI.
+    DEPLOY_FAILED = "deploy_failed"
     CANCELLED = "cancelled"
     FAILED = "failed"
 
@@ -67,7 +80,12 @@ class ExecutionStatus(StrEnum):
 TERMINAL_STATUSES: frozenset[ExecutionStatus] = frozenset(
     {
         ExecutionStatus.SECURITY_VETOED,
-        ExecutionStatus.AWAITING_APPROVAL,
+        # `awaiting_approval` deja de ser terminal (ADR 0017): un administrador
+        # aprueba o rechaza, y esa es la única puerta que la saca de aquí.
+        ExecutionStatus.MERGED,
+        ExecutionStatus.REJECTED,
+        ExecutionStatus.DEPLOYED,
+        ExecutionStatus.DEPLOY_FAILED,
         ExecutionStatus.CANCELLED,
         ExecutionStatus.FAILED,
     }

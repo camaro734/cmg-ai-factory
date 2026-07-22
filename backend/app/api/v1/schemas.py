@@ -11,6 +11,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from app.application.use_cases.deploy_commands import DeliveryDecision
 from app.application.use_cases.resolve_block import AppliedResolution
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus, WorkspaceChanges
@@ -31,6 +32,7 @@ from app.domain.entities.delivery import (
     DeliveryPhaseStatus,
     DeliveryStatus,
 )
+from app.domain.entities.deploy import DeployPhaseName, DeployPhaseStatus, DeployRun, DeployStatus
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.execution_plan import (
     BlockCategory,
@@ -1274,3 +1276,79 @@ def _changes_response(changes: WorkspaceChanges | None) -> WorkspaceChangesRespo
         paths=list(changes.paths),
         paths_truncated=changes.paths_truncated,
     )
+
+
+# --- Aprobación de un clic y autodespliegue (ADR 0017) ----------------------
+
+
+class RejectDeliveryRequest(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class DeliveryDecisionResponse(BaseModel):
+    execution_id: str
+    execution_status: str
+    outcome: str
+    deploy_id: str | None
+
+    @classmethod
+    def from_decision(cls, decision: DeliveryDecision) -> DeliveryDecisionResponse:
+        return cls(
+            execution_id=decision.execution.execution_id.value,
+            execution_status=decision.execution.status.value,
+            outcome=decision.outcome.value,
+            deploy_id=decision.deploy_id,
+        )
+
+
+class DeployPhaseResponse(BaseModel):
+    name: DeployPhaseName
+    status: DeployPhaseStatus
+    detail: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class DeployRunResponse(BaseModel):
+    deploy_id: str
+    status: DeployStatus
+    trigger: str
+    triggered_by: str
+    execution_id: str | None
+    from_commit: str | None
+    to_commit: str | None
+    started_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+    failure_reason: str | None
+    rolled_back: bool
+    log: list[str]
+    phases: list[DeployPhaseResponse]
+
+    @classmethod
+    def from_entity(cls, record: DeployRun) -> DeployRunResponse:
+        return cls(
+            deploy_id=record.deploy_id,
+            status=record.status,
+            trigger=record.trigger.value,
+            triggered_by=record.triggered_by,
+            execution_id=record.execution_id,
+            from_commit=record.from_commit,
+            to_commit=record.to_commit,
+            started_at=record.started_at,
+            updated_at=record.updated_at,
+            finished_at=record.finished_at,
+            failure_reason=record.failure_reason,
+            rolled_back=record.rolled_back,
+            log=list(record.log),
+            phases=[
+                DeployPhaseResponse(
+                    name=p.name,
+                    status=p.status,
+                    detail=p.detail,
+                    started_at=p.started_at,
+                    finished_at=p.finished_at,
+                )
+                for p in record.phases
+            ],
+        )

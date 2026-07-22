@@ -19,13 +19,18 @@ from app.domain.exceptions import DomainValidationError
 
 
 class GovernanceAction(StrEnum):
-    """Qué hizo la gobernanza con un plan bloqueado. Conjunto cerrado."""
+    """Qué hizo la gobernanza. Conjunto cerrado (ADR 0016, ampliado por el 0017)."""
 
     RESOLUTION_OFFERED = "resolution_offered"
     UNBLOCKED = "unblocked"
     REFORMULATED = "reformulated"
     SPLIT = "split"
     KEPT_BLOCKED = "kept_blocked"
+    # Aprobación de un clic (ADR 0017): fusionar o rechazar un Pull Request, y el
+    # autodespliegue que un admin dispara a mano.
+    DELIVERY_APPROVED = "delivery_approved"
+    DELIVERY_REJECTED = "delivery_rejected"
+    DEPLOY_STARTED = "deploy_started"
 
 
 @dataclass(frozen=True, slots=True)

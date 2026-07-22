@@ -38,6 +38,12 @@ class GitHubProviderStub(GitProvider):
     ) -> PullRequest:
         raise NotImplementedAdapterError("El adaptador de GitHub es un stub.")
 
+    async def merge_pull_request(self, repository: str, *, number: int, method: str) -> None:
+        raise NotImplementedAdapterError("El adaptador de GitHub es un stub.")
+
+    async def close_pull_request(self, repository: str, *, number: int, comment: str) -> None:
+        raise NotImplementedAdapterError("El adaptador de GitHub es un stub.")
+
 
 class GitPublisherStub(GitPublisher):
     """TODO: implementar `git add`/`commit`/`push` reales contra el remoto."""

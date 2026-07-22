@@ -2,9 +2,10 @@
 
 Abre Pull Requests reales, con `gh pr create`, hablando con la API de GitHub
 **desde el servidor**: el navegador nunca ve un token ni habla con la forja
-(ver ADR 0011). No fusiona nada: el puerto `GitProvider` ni siquiera expone una
-operación de merge (ver `domain/ports/git_provider.py`), y este adaptador no
-añade una por su cuenta.
+(ver ADR 0011). Desde el ADR 0017 también **fusiona** (`gh pr merge`) y **cierra**
+(`gh pr comment` + `gh pr close`) un Pull Request, pero solo cuando lo dispara la
+aprobación —o el rechazo— explícita de un administrador desde la UI: la fábrica
+ejecuta el clic de la persona, nunca decide por ella (ver ADR 0017).
 
 ### Sobre la credencial
 
@@ -54,6 +55,19 @@ START_FAILURE_MESSAGE = (
 PULL_REQUEST_FAILED_MESSAGE = "No se ha podido abrir el Pull Request."
 UNEXPECTED_OUTPUT_MESSAGE = "GitHub no ha devuelto un Pull Request reconocible."
 CREATE_BRANCH_FAILED_MESSAGE = "No se ha podido crear la rama en el remoto."
+MERGE_FAILED_MESSAGE = (
+    "No se ha podido fusionar el Pull Request. Puede tener conflictos, checks en "
+    "rojo o faltar permisos; revísalo en GitHub."
+)
+CLOSE_FAILED_MESSAGE = "No se ha podido cerrar el Pull Request."
+
+#: Métodos de fusión que acepta `gh pr merge`. Un valor fuera de aquí no se
+#: reenvía al binario: se rechaza antes de construir el argv.
+MERGE_METHODS: dict[str, str] = {
+    "merge": "--merge",
+    "squash": "--squash",
+    "rebase": "--rebase",
+}
 
 
 class GitHubCliProvider(GitProvider):
@@ -132,6 +146,26 @@ class GitHubCliProvider(GitProvider):
         pull_request = self._parse_pull_request(salida, title=title, branch=branch)
         logger.info("pull_request_abierto", branch=branch, number=pull_request.number)
         return pull_request
+
+    async def merge_pull_request(self, repository: str, *, number: int, method: str) -> None:
+        owner_repo = self._owner_repo(repository)
+        flag = MERGE_METHODS.get(method)
+        if flag is None:
+            raise GitPublishError(MERGE_FAILED_MESSAGE)
+        resultado = await self._run("pr", "merge", str(number), "--repo", owner_repo, flag)
+        if resultado is None:
+            raise GitPublishError(MERGE_FAILED_MESSAGE)
+        logger.info("pull_request_fusionado", number=number, method=method)
+
+    async def close_pull_request(self, repository: str, *, number: int, comment: str) -> None:
+        owner_repo = self._owner_repo(repository)
+        # El motivo va como comentario ANTES de cerrar, para que quede en el hilo
+        # aunque el cierre falle a medias.
+        await self._run("pr", "comment", str(number), "--repo", owner_repo, "--body", comment)
+        resultado = await self._run("pr", "close", str(number), "--repo", owner_repo)
+        if resultado is None:
+            raise GitPublishError(CLOSE_FAILED_MESSAGE)
+        logger.info("pull_request_cerrado", number=number)
 
     # --- Interno ----------------------------------------------------------
 
