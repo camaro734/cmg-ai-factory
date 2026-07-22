@@ -52,14 +52,10 @@ class _FakeUrlOpen:
         return _FakeResponse(self._cuerpo)
 
 
-def _respuesta_bytes(
-    texto: str = "Respuesta.", *, entrada: int = 10, salida: int = 5
-) -> bytes:
+def _respuesta_bytes(texto: str = "Respuesta.", *, entrada: int = 10, salida: int = 5) -> bytes:
     return json.dumps(
         {
-            "candidates": [
-                {"content": {"parts": [{"text": texto}], "role": "model"}}
-            ],
+            "candidates": [{"content": {"parts": [{"text": texto}], "role": "model"}}],
             "usageMetadata": {
                 "promptTokenCount": entrada,
                 "candidatesTokenCount": salida,
@@ -99,9 +95,7 @@ async def test_modelo_sale_del_campo_model_version(
     fake = _FakeUrlOpen(cuerpo=_respuesta_bytes())
     proveedor = _proveedor_con(monkeypatch, fake)
 
-    resultado = await proveedor.complete(
-        [Message(role="user", content="Hola.")], model="gemini-m"
-    )
+    resultado = await proveedor.complete([Message(role="user", content="Hola.")], model="gemini-m")
 
     assert resultado.model == "gemini-2.0-flash-001"
 

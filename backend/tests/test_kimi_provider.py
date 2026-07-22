@@ -54,9 +54,7 @@ class _FakeUrlOpen:
         return _FakeResponse(self._cuerpo)
 
 
-def _respuesta_bytes(
-    texto: str = "Respuesta.", *, entrada: int = 10, salida: int = 5
-) -> bytes:
+def _respuesta_bytes(texto: str = "Respuesta.", *, entrada: int = 10, salida: int = 5) -> bytes:
     return json.dumps(
         {
             "choices": [{"message": {"role": "assistant", "content": texto}}],
@@ -99,9 +97,7 @@ async def test_modelo_sale_de_la_respuesta(
     fake = _FakeUrlOpen(cuerpo=_respuesta_bytes())
     proveedor = _proveedor_con(monkeypatch, fake)
 
-    resultado = await proveedor.complete(
-        [Message(role="user", content="Hola.")], model="kimi-k2.5"
-    )
+    resultado = await proveedor.complete([Message(role="user", content="Hola.")], model="kimi-k2.5")
 
     assert resultado.model == "kimi-k2.5"
 
