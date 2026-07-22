@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-import app.infrastructure.git.github_cli_provider as github_cli_provider_module
 from app.domain.ports.git_provider import PullRequest
 from app.domain.ports.git_publisher import GitPublishError
 from app.infrastructure.git.github_cli_provider import GitHubCliProvider
@@ -201,7 +200,45 @@ def test_create_branch_falla_si_no_se_puede_resolver_la_base(tmp_path: Path, gh_
 # --- Nunca fusiona -----------------------------------------------------------
 
 
-def test_el_proveedor_no_expone_ninguna_operacion_de_merge() -> None:
-    codigo = Path(github_cli_provider_module.__file__).read_text(encoding="utf-8")
-    assert "pr merge" not in codigo
-    assert "def merge" not in codigo
+def test_fusionar_llama_a_gh_pr_merge_con_el_metodo(tmp_path: Path, gh_home: Path) -> None:
+    """La fusión la dispara la aprobación de un admin (ADR 0017), vía `gh pr merge`."""
+    script = _script_ejecutable(
+        tmp_path / "gh",
+        """
+import sys
+argv = sys.argv[1:]
+assert argv[:2] == ["pr", "merge"], argv
+assert "7" in argv
+assert "--merge" in argv
+print("ok")
+""",
+    )
+    proveedor = GitHubCliProvider(binary_path=script, home=gh_home, path="/usr/bin:/bin")
+    asyncio.run(proveedor.merge_pull_request(REPOSITORIO, number=7, method="merge"))
+
+
+def test_fusionar_con_metodo_desconocido_no_llama_al_binario(tmp_path: Path, gh_home: Path) -> None:
+    proveedor = GitHubCliProvider(
+        binary_path=tmp_path / "no-existe-gh", home=gh_home, path="/usr/bin:/bin"
+    )
+    with pytest.raises(GitPublishError):
+        asyncio.run(proveedor.merge_pull_request(REPOSITORIO, number=7, method="octopus"))
+
+
+def test_cerrar_comenta_el_motivo_y_cierra(tmp_path: Path, gh_home: Path) -> None:
+    script = _script_ejecutable(
+        tmp_path / "gh",
+        """
+import sys
+argv = sys.argv[1:]
+if argv[:2] == ["pr", "comment"]:
+    assert "--body" in argv
+    sys.exit(0)
+if argv[:2] == ["pr", "close"]:
+    print("cerrado")
+    sys.exit(0)
+sys.exit(1)
+""",
+    )
+    proveedor = GitHubCliProvider(binary_path=script, home=gh_home, path="/usr/bin:/bin")
+    asyncio.run(proveedor.close_pull_request(REPOSITORIO, number=7, comment="No procede"))

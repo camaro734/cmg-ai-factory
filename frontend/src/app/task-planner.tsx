@@ -708,6 +708,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           onRetryAsNew={handleRetryAsNewExecution}
           retryingAsNew={retryingPipeline}
           retryError={retryPipelineError}
+          isAdmin={isAdmin}
         />
       ) : null}
 

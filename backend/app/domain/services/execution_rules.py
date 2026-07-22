@@ -55,9 +55,22 @@ ALLOWED_TRANSITIONS: dict[ExecutionStatus, frozenset[ExecutionStatus]] = {
             ExecutionStatus.FAILED,
         }
     ),
-    # Terminal para la máquina: solo una persona saca de aquí la ejecución, y lo
-    # hace fusionando el Pull Request, fuera de esta tabla.
-    ExecutionStatus.AWAITING_APPROVAL: frozenset(),
+    # La ÚNICA intervención humana entre aprobar el plan y producción (ADR 0017):
+    # un administrador aprueba (fusiona → `merged`, y si es la fábrica encadena
+    # `deploying`) o rechaza (`rejected`). La máquina no sale sola de aquí.
+    ExecutionStatus.AWAITING_APPROVAL: frozenset(
+        {
+            ExecutionStatus.MERGED,
+            ExecutionStatus.DEPLOYING,
+            ExecutionStatus.REJECTED,
+        }
+    ),
+    # Autodespliegue de la fábrica (ADR 0017): acaba sano o revertido.
+    ExecutionStatus.DEPLOYING: frozenset({ExecutionStatus.DEPLOYED, ExecutionStatus.DEPLOY_FAILED}),
+    ExecutionStatus.MERGED: frozenset(),
+    ExecutionStatus.REJECTED: frozenset(),
+    ExecutionStatus.DEPLOYED: frozenset(),
+    ExecutionStatus.DEPLOY_FAILED: frozenset(),
     ExecutionStatus.SECURITY_VETOED: frozenset(),
     ExecutionStatus.CANCELLED: frozenset(),
     ExecutionStatus.FAILED: frozenset(),

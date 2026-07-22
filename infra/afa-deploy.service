@@ -1,0 +1,31 @@
+# Unidad de despliegue de la fábrica (ADR 0017).
+#
+# Oneshot que corre FUERA de afa-backend: el despliegue reinicia afa-backend, y un
+# servicio no puede reiniciarse a sí mismo desde dentro. La dispara el backend con
+#   sudo systemctl start --no-block afa-deploy.service
+# (ver infra/afa-deploy.sudoers). Corre como `aifactory`, sin privilegio: git, uv,
+# alembic y npm no necesitan root; solo el reinicio de los servicios pasa por sudo.
+#
+# Instalación:
+#   sudo cp infra/afa-deploy.service /etc/systemd/system/afa-deploy.service
+#   sudo systemctl daemon-reload
+# No se habilita (`enable`): no arranca al boot; solo se lanza bajo demanda.
+
+[Unit]
+Description=CMG AI Factory self-deploy runner
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=aifactory
+WorkingDirectory=/opt/cmg-ai-factory/platform/backend
+EnvironmentFile=/opt/cmg-ai-factory/platform/infra/.env
+# PATH con git, uv, node/npm: el runner los invoca por ruta absoluta (config),
+# pero uv/npm resuelven sus propias herramientas por PATH.
+Environment=PATH=/home/aifactory/.nvm/versions/node/v24.18.0/bin:/home/aifactory/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/aifactory/.local/bin/uv run python -m app.infrastructure.deploy.runner
+# El despliegue puede tardar (uv sync + npm build): sin límite corto.
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=multi-user.target

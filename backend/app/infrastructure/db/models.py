@@ -216,3 +216,28 @@ class GovernanceAuditEntryModel(Base):
     options_offered: Mapped[Any] = mapped_column(JSONB, nullable=False)
     chosen_option: Mapped[str | None] = mapped_column(String(32))
     outcome: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class DeployRunModel(Base):
+    """Espejo de `state/deploys/*.json` (autodespliegue, ADR 0017).
+
+    Uno por despliegue: `deploy_id` es la clave primaria. Fases y log en JSONB.
+    Nunca la salida cruda de un proceso ni un secreto: el log ya viene redactado.
+    """
+
+    __tablename__ = "deploy_runs"
+
+    deploy_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    triggered_by: Mapped[str] = mapped_column(Text, nullable=False)
+    execution_id: Mapped[str | None] = mapped_column(String(255), index=True)
+    from_commit: Mapped[str | None] = mapped_column(String(64))
+    to_commit: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    rolled_back: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    log: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    phases: Mapped[Any] = mapped_column(JSONB, nullable=False)

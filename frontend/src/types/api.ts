@@ -71,6 +71,52 @@ export interface AppliedResolution {
   pending_note: string | null;
 }
 
+// --- Aprobación de un clic y autodespliegue (ADR 0017) ---------------------
+
+export interface DeliveryDecision {
+  execution_id: string;
+  execution_status: string;
+  outcome: string;
+  deploy_id: string | null;
+}
+
+export type DeployPhaseName =
+  | "drain"
+  | "pull"
+  | "dependencies"
+  | "migrations"
+  | "frontend_build"
+  | "restart"
+  | "healthcheck"
+  | "rollback";
+
+export type DeployStatus = "running" | "succeeded" | "rolled_back" | "failed";
+
+export interface DeployPhase {
+  name: DeployPhaseName;
+  status: string;
+  detail: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface DeployRun {
+  deploy_id: string;
+  status: DeployStatus;
+  trigger: string;
+  triggered_by: string;
+  execution_id: string | null;
+  from_commit: string | null;
+  to_commit: string | null;
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+  failure_reason: string | null;
+  rolled_back: boolean;
+  log: string[];
+  phases: DeployPhase[];
+}
+
 export interface Me {
   principal_id: string;
   role: string;

@@ -173,13 +173,39 @@ describe("PipelineView", () => {
     render(<PipelineView executionId="exec-1" />);
 
     // El markdown del informe se renderiza (título y punto de lista), no en crudo.
+    // Aparece al menos una vez; en awaiting_approval, el panel de aprobación lo
+    // muestra en primer plano además de la fase del revisor (ADR 0017).
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Informe" })).toBeInTheDocument(),
+      expect(screen.getAllByRole("heading", { name: "Informe" }).length).toBeGreaterThan(0),
     );
-    expect(screen.getByText("Todo correcto")).toBeInTheDocument();
+    expect(screen.getAllByText("Todo correcto").length).toBeGreaterThan(0);
 
     const link = screen.getByRole("link", { name: "Cambio propuesto" });
     expect(link).toHaveAttribute("href", "https://github.com/example/repo/pull/5");
+  });
+
+  it("ofrece aprobar y rechazar cuando espera aprobación y el usuario es admin", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(buildPipeline()));
+
+    render(<PipelineView executionId="exec-1" isAdmin={true} />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Aprobar y publicar" })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Rechazar con motivo" })).toBeInTheDocument();
+  });
+
+  it("un no-admin ve el informe pero no los botones de decisión", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(buildPipeline()));
+
+    render(<PipelineView executionId="exec-1" isAdmin={false} />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/Un administrador debe revisar/)).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Aprobar y publicar" }),
+    ).not.toBeInTheDocument();
   });
 
   it("muestra el motivo cuando el pipeline falla", async () => {

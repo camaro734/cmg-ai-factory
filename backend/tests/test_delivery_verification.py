@@ -102,6 +102,12 @@ class ForjaFalsa(GitProvider):
         self.pull_requests.append(branch)
         return PullRequest(number=1, url="https://example.invalid/pr/1", title=title, branch=branch)
 
+    async def merge_pull_request(self, repository: str, *, number: int, method: str) -> None:
+        raise AssertionError("La entrega no fusiona: eso es la aprobación de un clic (ADR 0017).")
+
+    async def close_pull_request(self, repository: str, *, number: int, comment: str) -> None:
+        raise AssertionError("La entrega no cierra Pull Requests.")
+
 
 def _comando_lint() -> ProjectCommand:
     return ProjectCommand(name=CommandName.LINT, argv=("python3", "verificar.py"), workdir=".")

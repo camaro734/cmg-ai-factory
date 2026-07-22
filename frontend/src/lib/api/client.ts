@@ -9,6 +9,8 @@ import type {
   BlockResolution,
   CreateExecutionRequest,
   Delivery,
+  DeliveryDecision,
+  DeployRun,
   Execution,
   ExecutionListResponse,
   ExecutionPlan,
@@ -186,6 +188,20 @@ export const api = {
   // pipeline en segundo plano sobre una ejecución preparada: responde 202 con el
   // registro en `running`. `getPipeline` consulta su estado y sus fases (para
   // sondearlo). Ninguna respuesta lleva la descripción, el prompt ni el diff.
+  // Aprobación de un clic y autodespliegue (ADR 0017). Solo administración.
+  approveDelivery: (executionId: string) =>
+    post<DeliveryDecision>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/approve-delivery`,
+      {},
+    ),
+  rejectDelivery: (executionId: string, reason: string) =>
+    post<Execution>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/reject-delivery`,
+      { reason },
+    ),
+  startDeploy: () => post<DeployRun>("/api/v1/deploys", {}),
+  getDeploy: (deployId: string) =>
+    get<DeployRun>(`/api/v1/deploys/${encodeURIComponent(deployId)}`),
   startPipeline: (executionId: string, payload: StartPipelineRequest) =>
     post<Pipeline>(
       `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline`,

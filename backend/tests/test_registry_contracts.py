@@ -580,3 +580,80 @@ def test_governance_ordered_by_occurred_at(governance_audit_log) -> None:  # typ
     governance_audit_log.record(_governance_entry(GovernanceAction.RESOLUTION_OFFERED, later))
     governance_audit_log.record(_governance_entry(GovernanceAction.UNBLOCKED, FIXED))
     assert [e.occurred_at for e in governance_audit_log.list_all()] == [FIXED, later]
+
+
+# --- Despliegues (ADR 0017) -------------------------------------------------
+
+from app.domain.entities.deploy import (  # noqa: E402
+    DeployRun,
+    DeployStatus,
+    DeployTriggerKind,
+)
+from app.domain.services import deploy_rules  # noqa: E402
+from app.infrastructure.state.json_deploy_registry import JsonDeployRegistry  # noqa: E402
+from app.infrastructure.state.postgres_deploy_registry import (  # noqa: E402
+    PostgresDeployRegistry,
+)
+
+
+def _deploy(status: DeployStatus = DeployStatus.RUNNING) -> DeployRun:
+    if status is DeployStatus.RUNNING:
+        return DeployRun(
+            deploy_id="deploy--abc123",
+            status=DeployStatus.RUNNING,
+            trigger=DeployTriggerKind.MANUAL,
+            triggered_by="admin",
+            phases=deploy_rules.initial_phases(),
+            started_at=FIXED,
+            updated_at=FIXED,
+        )
+    from app.domain.entities.deploy import DeployPhaseStatus
+
+    phases = deploy_rules.initial_phases()
+    for fase in list(phases):
+        phases = deploy_rules.with_phase(
+            phases, fase.name, DeployPhaseStatus.SUCCEEDED, finished_at=FIXED
+        )
+    return DeployRun(
+        deploy_id="deploy--abc123",
+        status=DeployStatus.SUCCEEDED,
+        trigger=DeployTriggerKind.APPROVAL,
+        triggered_by="admin",
+        execution_id="exec--x--0123456789ab",
+        from_commit="sha-old",
+        to_commit="sha-new",
+        phases=phases,
+        started_at=FIXED,
+        updated_at=FIXED,
+        finished_at=FIXED,
+        log=("Actualizado a sha-new.",),
+    )
+
+
+@pytest.fixture(params=BACKENDS)
+def deploy_registry(request: pytest.FixtureRequest, tmp_path: Path):  # type: ignore[no-untyped-def]
+    if request.param == "json":
+        return JsonDeployRegistry(tmp_path / "deploys")
+    return PostgresDeployRegistry(_pg_factory(request))
+
+
+def test_deploy_save_and_get_roundtrip(deploy_registry) -> None:  # type: ignore[no-untyped-def]
+    record = _deploy(DeployStatus.SUCCEEDED)
+    deploy_registry.save_new(record)
+    assert deploy_registry.get(record.deploy_id) == record
+
+
+def test_deploy_save_new_is_exclusive(deploy_registry) -> None:  # type: ignore[no-untyped-def]
+    from app.domain.ports.deploy_registry import DeployAlreadyExistsError
+
+    record = _deploy()
+    deploy_registry.save_new(record)
+    with pytest.raises(DeployAlreadyExistsError):
+        deploy_registry.save_new(record)
+
+
+def test_deploy_update_replaces(deploy_registry) -> None:  # type: ignore[no-untyped-def]
+    deploy_registry.save_new(_deploy())
+    deploy_registry.update(_deploy(DeployStatus.SUCCEEDED))
+    fetched = deploy_registry.get("deploy--abc123")
+    assert fetched is not None and fetched.status is DeployStatus.SUCCEEDED
