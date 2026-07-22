@@ -18,6 +18,9 @@ export interface TeamPresentation {
 
 export const TEAM_PRESENTATION: Record<string, TeamPresentation> = {
   cto: { title: "Planificación", phase: null, writesCode: false },
+  // El Diseñador (ADR 0019) actúa antes del developer, en su fase de diseño, que
+  // no forma parte de PIPELINE_PHASE_ORDER: por eso su `phase` es null.
+  designer: { title: "Diseño de interfaz", phase: null, writesCode: false },
   developer: { title: "Implementación", phase: "developer", writesCode: true },
   security: { title: "Revisión de seguridad", phase: "security", writesCode: false },
   qa: { title: "Pruebas y cobertura", phase: "qa", writesCode: false },

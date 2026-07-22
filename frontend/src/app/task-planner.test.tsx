@@ -24,6 +24,7 @@ function buildPlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan {
     required_security_measures: [],
     classification_rule: "Tarea rutinaria sobre código o documentación.",
     block_category: null,
+    visual: false,
     plan_fingerprint: "fp-1",
     ...overrides,
   };

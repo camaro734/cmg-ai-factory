@@ -81,6 +81,7 @@ function buildPipeline(overrides: Partial<Pipeline> = {}): Pipeline {
     repairs: [],
     resolved_attempt: 0,
     budget_usd: 5,
+    design: null,
     ...overrides,
   };
 }
@@ -281,6 +282,92 @@ describe("PipelineView", () => {
     await waitFor(() => expect(screen.getByText("Developer")).toBeInTheDocument());
     expect(
       screen.queryByRole("button", { name: "Reintentar como ejecución nueva" }),
+    ).not.toBeInTheDocument();
+  });
+
+  const DESIGN_CONTEXT = {
+    description: "Rediseña la pantalla",
+    planFingerprint: "fp-1",
+    projectHint: "demo",
+  };
+
+  function designPipeline(): Pipeline {
+    return buildPipeline({
+      status: "awaiting_design_approval",
+      finished_at: null,
+      phases: PHASE_ORDER.map((name) =>
+        phase(name, name === "prepare_workspace" || name === "preflight" ? "succeeded" : "pending"),
+      ),
+      report: null,
+      pull_request: null,
+      design: {
+        status: "awaiting_approval",
+        approved_round: null,
+        started_at: "2026-07-20T10:00:00Z",
+        finished_at: null,
+        rounds: [
+          {
+            round: 1,
+            mockup_html: "<!doctype html><html><body><h1>Mockup</h1></body></html>",
+            notes: "Jerarquía clara.",
+            feedback: null,
+            created_at: "2026-07-20T10:00:03Z",
+          },
+        ],
+      },
+    });
+  }
+
+  it("muestra el mockup en un iframe sandbox y los botones de diseño para un admin", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(designPipeline()));
+
+    render(
+      <PipelineView executionId="exec-1" isAdmin designPlanContext={DESIGN_CONTEXT} />,
+    );
+
+    const frame = (await screen.findByTitle("Mockup del diseño")) as HTMLIFrameElement;
+    // Aislamiento estricto: sandbox vacío (sin scripts) y el HTML por srcDoc.
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).toContain("<h1>Mockup</h1>");
+    expect(screen.getByRole("button", { name: "Aprobar diseño" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Saltar diseño" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pedir cambios" })).toBeInTheDocument();
+  });
+
+  it("aprobar el diseño llama al endpoint de aprobación", async () => {
+    const fetchMock = global.fetch as ReturnType<typeof vi.fn>;
+    fetchMock.mockImplementation((url: string, options?: { method?: string }) => {
+      if (options?.method === "POST") {
+        return jsonResponse(buildPipeline({ status: "running", finished_at: null }));
+      }
+      return jsonResponse(designPipeline());
+    });
+
+    render(
+      <PipelineView executionId="exec-1" isAdmin designPlanContext={DESIGN_CONTEXT} />,
+    );
+
+    const button = await screen.findByRole("button", { name: "Aprobar diseño" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/executions/exec-1/pipeline/design/approve",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+  });
+
+  it("sin contexto del plan, un admin no puede aprobar el diseño desde aquí", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(designPipeline()));
+
+    render(<PipelineView executionId="exec-1" isAdmin designPlanContext={null} />);
+
+    await screen.findByTitle("Mockup del diseño");
+    expect(
+      screen.queryByRole("button", { name: "Aprobar diseño" }),
     ).not.toBeInTheDocument();
   });
 });

@@ -33,6 +33,7 @@ export async function POST(request: Request) {
     confirmation_phrase?: string;
     unblocked?: boolean;
     unblock_justification?: string;
+    visual?: boolean | null;
   };
 
   try {
@@ -74,6 +75,9 @@ export async function POST(request: Request) {
       // justificación; si no llega marcado, es una ejecución normal.
       unblocked: body.unblocked === true,
       unblock_justification: body.unblock_justification,
+      // Tarea visual (ADR 0019): preferencia del usuario; el servidor recalcula
+      // el valor autoritativo y lo persiste en la ejecución.
+      visual: body.visual ?? null,
     });
 
     let approvedExecution = execution;
