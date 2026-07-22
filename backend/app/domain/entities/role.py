@@ -62,6 +62,11 @@ class Permission(StrEnum):
     # proveedor externo, el segundo sí.
     READ_AI_PROVIDERS = "read:ai_providers"
     MANAGE_AI_PROVIDERS = "manage:ai_providers"
+    # Gobernanza de bloqueos (ADR 0016). Resolver un plan bloqueado —ver las
+    # opciones de resolución y desbloquear un caso frontera con justificación—
+    # es un acto de administración: abre una vía, estrecha y auditada, por la que
+    # una tarea antes bloqueada llega a ejecutarse. Reservado a administración.
+    UNBLOCK_PLAN = "unblock:plan"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -117,6 +122,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # Proveedores de IA: exclusivo de administración, lectura y escritura.
             Permission.READ_AI_PROVIDERS,
             Permission.MANAGE_AI_PROVIDERS,
+            # Gobernanza de bloqueos: resolver y desbloquear planes (ADR 0016).
+            Permission.UNBLOCK_PLAN,
         }
     ),
 }

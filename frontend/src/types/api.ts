@@ -34,7 +34,41 @@ export interface ExecutionPlan {
   unblock_condition: string | null;
   affected_areas: string[];
   required_security_measures: string[];
+  /** Regla que clasificó el plan, en lenguaje claro (ADR 0016, punto 3). */
+  classification_rule: string;
+  /** Categoría del bloqueo si el plan está bloqueado; null si no (ADR 0016). */
+  block_category: "secret_mutation" | "frontier" | null;
   plan_fingerprint: string;
+}
+
+/** Tipos de opción de resolución de un bloqueo (ADR 0016). */
+export type ResolutionOptionType =
+  | "unblock_as_is"
+  | "reformulate"
+  | "split"
+  | "keep_blocked";
+
+export interface ResolutionOption {
+  type: ResolutionOptionType;
+  title: string;
+  implication: string;
+  risk: string;
+  justification: string | null;
+  reformulated_description: string | null;
+  safe_description: string | null;
+  pending_note: string | null;
+}
+
+export interface BlockResolution {
+  business_reason: string;
+  options: ResolutionOption[];
+}
+
+export interface AppliedResolution {
+  action: string;
+  executable_plan: ExecutionPlan | null;
+  unblocked: boolean;
+  pending_note: string | null;
 }
 
 export interface Me {
@@ -90,6 +124,21 @@ export interface CreateExecutionRequest {
   description: string;
   project_hint: string;
   plan_fingerprint: string;
+  /** Desbloqueo por administrador (ADR 0016). Requiere permiso y justificación. */
+  unblocked?: boolean;
+  unblock_justification?: string;
+}
+
+export interface ResolveBlockBody {
+  description: string;
+  project_hint?: string;
+}
+
+export interface ApplyResolutionBody {
+  description: string;
+  project_hint?: string;
+  option: ResolutionOption;
+  options_offered: ResolutionOptionType[];
 }
 
 export interface ExecutionStep {

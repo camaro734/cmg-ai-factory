@@ -31,6 +31,8 @@ export async function POST(request: Request) {
     risk?: string;
     confirmed?: boolean;
     confirmation_phrase?: string;
+    unblocked?: boolean;
+    unblock_justification?: string;
   };
 
   try {
@@ -68,6 +70,10 @@ export async function POST(request: Request) {
       description,
       project_hint: projectHint,
       plan_fingerprint: planFingerprint,
+      // Desbloqueo por administrador (ADR 0016): el backend exige permiso y
+      // justificación; si no llega marcado, es una ejecución normal.
+      unblocked: body.unblocked === true,
+      unblock_justification: body.unblock_justification,
     });
 
     let approvedExecution = execution;

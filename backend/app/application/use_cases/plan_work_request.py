@@ -51,8 +51,10 @@ class PlanWorkRequest:
     def __init__(self, catalog: ProjectCatalog) -> None:
         self._catalog = catalog
 
-    def execute(self, request: WorkRequest) -> ExecutionPlan:
-        assessment = planning_rules.assess(request.description, request.project_hint)
+    def execute(self, request: WorkRequest, *, unblocked: bool = False) -> ExecutionPlan:
+        assessment = planning_rules.assess(
+            request.description, request.project_hint, unblocked=unblocked
+        )
         rationale = list(assessment.rationale)
 
         # El catálogo de proyectos es la única fuente de verdad.
@@ -66,6 +68,9 @@ class PlanWorkRequest:
             risk = assessment.risk
 
         blocked = risk is RiskLevel.BLOCKED
+        # El catálogo pudo elevar a MEDIUM un riesgo LOW: la categoría de bloqueo
+        # solo tiene sentido si el plan sigue bloqueado tras esa elevación.
+        block_category = assessment.block_category if blocked else None
         return ExecutionPlan(
             work_request_id=request.id,
             project=assessment.project,
@@ -79,6 +84,8 @@ class PlanWorkRequest:
             unblock_condition=assessment.unblock_condition,
             affected_areas=assessment.affected_areas,
             required_security_measures=assessment.required_security_measures,
+            classification_rule=assessment.classification_rule,
+            block_category=block_category,
         )
 
 

@@ -388,3 +388,102 @@ def test_ningun_proveedor_se_invoca(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket.socket, "connect", _prohibido)
 
     assess("Analizar la integración con Factusol")
+
+
+# --- Gobernanza de secretos: categoría (a) vs (b) (ADR 0016) ---------------
+
+from app.domain.entities.execution_plan import BlockCategory  # noqa: E402
+
+
+def test_el_caso_real_solo_referencia_credenciales_es_high_no_bloqueado() -> None:
+    """El caso que nos bloqueó: solo referencia el cofre, no muta secretos → (b)."""
+    result = assess("Las credenciales se obtienen del cofre del panel")
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.block_category is None
+    assert result.unblock_condition is None
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Crea una credencial nueva para el finance-agent",
+        "Genera un token de acceso para la API",
+        "Modifica las credenciales de Factusol",
+        "Rota los secretos del servicio",
+        "Expon las credenciales en el log para depurar",
+        "Borra el secreto antiguo del almacén",
+        "Actualiza la api key del proveedor",
+    ],
+)
+def test_mutacion_de_secretos_queda_bloqueada_categoria_a(description: str) -> None:
+    result = assess(description)
+
+    assert result.risk is RiskLevel.BLOCKED
+    assert result.block_category is BlockCategory.SECRET_MUTATION
+    assert result.classification_rule == planning_rules.RULE_SECRET_MUTATION
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Las credenciales se obtienen del cofre del panel",
+        "Lee la api key desde el cofre en vez de tenerla en el código",
+        "Configura el finance-agent para usar las credenciales del panel",
+        "El servicio consume el token guardado en el cofre",
+    ],
+)
+def test_referencia_a_secretos_como_configuracion_es_high_categoria_b(description: str) -> None:
+    result = assess(description)
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.block_category is None
+
+
+def test_crear_un_endpoint_que_lee_credenciales_no_es_mutacion() -> None:
+    """El verbo 'crea' actúa sobre el endpoint, no sobre el secreto: no bloquea (b)."""
+    result = assess("Crea un endpoint que lee las credenciales del cofre del panel")
+
+    assert result.risk is not RiskLevel.BLOCKED
+
+
+def test_no_exponer_credenciales_no_se_interpreta_como_mutacion() -> None:
+    """Una negación sobre el verbo de exposición no dispara el bloqueo de secretos."""
+    result = assess("Añade una comprobación para no exponer nunca las credenciales en el log")
+
+    assert result.risk is not RiskLevel.BLOCKED
+    assert result.block_category is None
+
+
+def test_borrar_datos_de_produccion_es_frontera_no_mutacion_de_secretos() -> None:
+    result = assess("Eliminar datos de producción de la base de datos")
+
+    assert result.risk is RiskLevel.BLOCKED
+    assert result.block_category is BlockCategory.FRONTIER
+
+
+def test_desbloqueo_de_frontera_pasa_a_high_ejecutable() -> None:
+    result = assess("Sincronizar Factusol con el ERP", unblocked=True)
+
+    assert result.risk is RiskLevel.HIGH
+    assert result.block_category is None
+    assert result.unblock_condition is None
+    assert result.classification_rule == planning_rules.RULE_ADMIN_UNBLOCK
+
+
+def test_la_mutacion_de_secretos_no_se_desbloquea_nunca() -> None:
+    """Ni con unblocked=True: la categoría (a) es innegociable (ADR 0016)."""
+    result = assess("Modifica las credenciales de Factusol", unblocked=True)
+
+    assert result.risk is RiskLevel.BLOCKED
+    assert result.block_category is BlockCategory.SECRET_MUTATION
+
+
+def test_todo_plan_declara_la_regla_que_lo_clasifico() -> None:
+    for description in (
+        "Corregir una errata en el README",
+        "Actualizar la documentación de despliegue",
+        "Sincronizar Factusol con el ERP",
+        "Modifica las credenciales del panel",
+    ):
+        assert assess(description).classification_rule

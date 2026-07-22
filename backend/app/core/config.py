@@ -333,6 +333,10 @@ class Settings(BaseSettings):
     # Auditoría de cambios (quién, qué acción, cuándo). Nunca valores.
     ai_provider_audit_log_path: Path = Path("/opt/cmg-ai-factory/state/ai_provider_audit")
 
+    # Auditoría de gobernanza de bloqueos (ADR 0016). Fichero JSONL append-only,
+    # o la tabla `governance_audit` con `AFA_DATABASE_URL`.
+    governance_audit_log_path: Path = Path("/opt/cmg-ai-factory/state/governance_audit")
+
     # Clave maestra que cifra las credenciales de proveedores. SecretStr: no
     # aparece en logs, en el repr de Settings ni al serializar. Vive fuera del
     # repositorio, en la variable de entorno del servidor

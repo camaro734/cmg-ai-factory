@@ -528,3 +528,55 @@ def test_audit_filter_by_provider(ai_provider_audit_log) -> None:  # type: ignor
     other = ai_provider_audit_log.list_all(AIProviderId.ANTHROPIC)
     assert len(same) == 1
     assert other == ()
+
+
+# --- Auditoría de gobernanza (ADR 0016) -------------------------------------
+
+from app.domain.ports.governance_audit_log import (  # noqa: E402
+    GovernanceAction,
+    GovernanceAuditEntry,
+)
+from app.infrastructure.state.json_governance_audit_log import (  # noqa: E402
+    JsonGovernanceAuditLog,
+)
+from app.infrastructure.state.postgres_governance_audit_log import (  # noqa: E402
+    PostgresGovernanceAuditLog,
+)
+
+
+def _governance_entry(action: GovernanceAction, occurred_at: datetime) -> GovernanceAuditEntry:
+    return GovernanceAuditEntry(
+        occurred_at=occurred_at,
+        actor="admin",
+        action=action,
+        description_digest="d" * 64,
+        classification_rule="Tema sensible",
+        block_category="frontier",
+        options_offered=("unblock_as_is", "keep_blocked"),
+        chosen_option="unblock_as_is",
+        outcome="executed",
+    )
+
+
+@pytest.fixture(params=BACKENDS)
+def governance_audit_log(request: pytest.FixtureRequest, tmp_path: Path):  # type: ignore[no-untyped-def]
+    if request.param == "json":
+        return JsonGovernanceAuditLog(tmp_path / "governance_audit")
+    return PostgresGovernanceAuditLog(_pg_factory(request))
+
+
+def test_governance_record_and_list(governance_audit_log) -> None:  # type: ignore[no-untyped-def]
+    entry = _governance_entry(GovernanceAction.UNBLOCKED, FIXED)
+    governance_audit_log.record(entry)
+    assert governance_audit_log.list_all() == (entry,)
+
+
+def test_governance_list_empty(governance_audit_log) -> None:  # type: ignore[no-untyped-def]
+    assert governance_audit_log.list_all() == ()
+
+
+def test_governance_ordered_by_occurred_at(governance_audit_log) -> None:  # type: ignore[no-untyped-def]
+    later = datetime(2026, 7, 20, 13, 0, tzinfo=UTC)
+    governance_audit_log.record(_governance_entry(GovernanceAction.RESOLUTION_OFFERED, later))
+    governance_audit_log.record(_governance_entry(GovernanceAction.UNBLOCKED, FIXED))
+    assert [e.occurred_at for e in governance_audit_log.list_all()] == [FIXED, later]

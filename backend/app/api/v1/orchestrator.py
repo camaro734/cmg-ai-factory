@@ -17,18 +17,29 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import get_plan_work_request, get_refine_request
+from app.api.deps import (
+    get_apply_resolution,
+    get_plan_work_request,
+    get_refine_request,
+    get_resolve_block,
+)
 from app.api.security import require_permission
 from app.api.v1.schemas import (
+    AppliedResolutionResponse,
+    ApplyResolutionRequest,
+    BlockResolutionResponse,
     ExecutionPlanResponse,
     PlanRequest,
     RefineRequestSchema,
     RefineResponse,
+    ResolveBlockRequest,
 )
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.application.use_cases.refine_request import RefineRequest
+from app.application.use_cases.resolve_block import ApplyResolution, ResolveBlock
 from app.core.exceptions import NotImplementedAdapterError
 from app.core.logging import get_logger
+from app.domain.entities.authenticated_principal import AuthenticatedPrincipal
 from app.domain.entities.role import Permission
 from app.domain.entities.work_request import WorkRequest
 from app.domain.ports.role_agent import RefinementAnswer
@@ -90,3 +101,63 @@ async def refine(
         return RefineResponse.unavailable()
 
     return RefineResponse.from_refinement(refinement)
+
+
+@router.post(
+    "/resolve-block",
+    response_model=BlockResolutionResponse,
+)
+async def resolve_block(
+    payload: ResolveBlockRequest,
+    use_case: Annotated[ResolveBlock, Depends(get_resolve_block)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.UNBLOCK_PLAN))
+    ],
+) -> BlockResolutionResponse:
+    """Resolución asistida de un plan bloqueado (ADR 0016). Solo administración.
+
+    - 409 si la petición no está bloqueada (no hay nada que resolver).
+    - 200 con el motivo en lenguaje de negocio y entre 1 y 3 opciones. Una
+      mutación de secretos nunca ofrece 'desbloquear tal cual', lo proponga o no
+      el agente: el dominio lo impone. Si el agente no está disponible, se degrada
+      a una resolución determinista para no dejar al administrador sin salida.
+    """
+    request = WorkRequest(
+        id=str(uuid.uuid4()),
+        description=payload.description,
+        project_hint=payload.project_hint,
+    )
+    resolution = await use_case.execute(request, actor=principal.principal_id)
+    return BlockResolutionResponse.from_entity(resolution)
+
+
+@router.post(
+    "/resolve-block/apply",
+    response_model=AppliedResolutionResponse,
+)
+def apply_resolution(
+    payload: ApplyResolutionRequest,
+    use_case: Annotated[ApplyResolution, Depends(get_apply_resolution)],
+    principal: Annotated[
+        AuthenticatedPrincipal, Depends(require_permission(Permission.UNBLOCK_PLAN))
+    ],
+) -> AppliedResolutionResponse:
+    """Aplica la opción elegida: desbloqueo, reformulación o troceo (ADR 0016).
+
+    Devuelve el plan ejecutable resultante (o ninguno, si se mantiene el bloqueo)
+    y lo audita. No lanza el pipeline: el flujo de ejecución de siempre lo arranca
+    con el plan devuelto. Una mutación de secretos con opción 'desbloquear tal
+    cual' se rechaza con 409: la categoría (a) es innegociable.
+    """
+    request = WorkRequest(
+        id=str(uuid.uuid4()),
+        description=payload.description,
+        project_hint=payload.project_hint,
+    )
+    applied = use_case.execute(
+        request,
+        payload.option.to_entity(),
+        actor=principal.principal_id,
+        options_offered=tuple(o.value for o in payload.options_offered),
+    )
+    return AppliedResolutionResponse.from_entity(applied)

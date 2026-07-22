@@ -44,6 +44,7 @@ from app.application.use_cases.execution_queries import GetExecution, ListExecut
 from app.application.use_cases.run_status_queries import GetExecutionRunStatus
 from app.domain.entities.authenticated_principal import AuthenticatedPrincipal
 from app.domain.entities.role import Permission
+from app.domain.exceptions import AuthorizationError, DomainValidationError
 
 router = APIRouter(prefix="/executions", tags=["executions"])
 
@@ -69,7 +70,19 @@ def create_execution(
       una ejecución para esa petición.
     - La ejecución nace en `pending_approval` si el plan exige aprobación humana,
       y en `ready` si no.
+    - `unblocked=true` (desbloqueo por administrador, ADR 0016) exige el permiso
+      `unblock:plan` y una justificación escrita; sin ambos, 403/422.
     """
+    if payload.unblocked:
+        if not principal.has(Permission.UNBLOCK_PLAN):
+            raise AuthorizationError(
+                "Desbloquear un plan es un acto de administración: requiere 'unblock:plan'."
+            )
+        if not (payload.unblock_justification or "").strip():
+            raise DomainValidationError(
+                "Un desbloqueo por administrador exige una justificación escrita."
+            )
+
     execution = use_case.execute(
         work_request_id=payload.work_request_id,
         description=payload.description,
@@ -77,6 +90,7 @@ def create_execution(
         plan_fingerprint=payload.plan_fingerprint,
         # La autoría sale de la credencial, no del cuerpo de la petición.
         created_by=principal.principal_id,
+        unblocked=payload.unblocked,
     )
     return ExecutionResponse.from_entity(execution)
 

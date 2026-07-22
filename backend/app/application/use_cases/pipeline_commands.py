@@ -447,10 +447,15 @@ class RunPipeline:
         partir de una tarea distinta de la que originó la ejecución.
         """
         digest = execution_rules.description_digest(descripcion)
+        # Si la ejecución nació de un desbloqueo por administrador (ADR 0016), el
+        # plan se recalcula con esa marca: si no, el clasificador volvería a
+        # bloquearlo y la huella no coincidiría. La marca vive en la ejecución, no
+        # llega del cliente.
         plan = self._planner.execute(
             WorkRequest(
                 id=ejecucion.work_request_id, description=descripcion, project_hint=project_hint
-            )
+            ),
+            unblocked=ejecucion.unblocked,
         )
         calculada = execution_rules.plan_fingerprint(plan)
         coincide = (

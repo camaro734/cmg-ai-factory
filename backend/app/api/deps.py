@@ -44,6 +44,7 @@ from app.application.use_cases.project_queries import (
     ListProjects,
 )
 from app.application.use_cases.refine_request import RefineRequest
+from app.application.use_cases.resolve_block import ApplyResolution, ResolveBlock
 from app.application.use_cases.run_status_queries import GetExecutionRunStatus
 from app.application.use_cases.workspace_commands import CreateWorkspace, RemoveWorkspace
 from app.application.use_cases.workspace_queries import GetWorkspace, ListWorkspaces
@@ -65,6 +66,7 @@ from app.domain.ports.delivery_registry import DeliveryRegistry
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher
+from app.domain.ports.governance_audit_log import GovernanceAuditLog
 from app.domain.ports.llm_provider import LLMProvider
 from app.domain.ports.pipeline_registry import PipelineRegistry
 from app.domain.ports.pr_diff_reader import PullRequestDiffReader
@@ -152,6 +154,28 @@ def get_refine_request(
     aquí no hay ningún interruptor que comprobar.
     """
     return RefineRequest(catalog, role_agents.cto)
+
+
+def get_governance_audit_log(request: Request) -> GovernanceAuditLog:
+    return request.app.state.governance_audit_log  # type: ignore[no-any-return]
+
+
+def get_resolve_block(
+    planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
+    role_agents: Annotated[RoleAgents, Depends(get_role_agents)],
+    audit: Annotated[GovernanceAuditLog, Depends(get_governance_audit_log)],
+) -> ResolveBlock:
+    """Resolución asistida (ADR 0016). El agente de seguridad implementa el
+    `BlockResolver`; sin proveedor, `resolve_block` falla y el caso de uso degrada
+    a una resolución determinista, así que aquí no hay interruptor que comprobar."""
+    return ResolveBlock(planner, role_agents.security, audit)
+
+
+def get_apply_resolution(
+    planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
+    audit: Annotated[GovernanceAuditLog, Depends(get_governance_audit_log)],
+) -> ApplyResolution:
+    return ApplyResolution(planner, audit)
 
 
 # --- Workspaces ------------------------------------------------------------

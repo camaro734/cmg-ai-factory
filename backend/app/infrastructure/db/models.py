@@ -58,6 +58,7 @@ class ExecutionModel(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     approved_by: Mapped[str | None] = mapped_column(Text)
+    unblocked: Mapped[bool | None] = mapped_column(Boolean)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_by: Mapped[str | None] = mapped_column(Text)
     workspace_id: Mapped[str | None] = mapped_column(String(255))
@@ -190,4 +191,28 @@ class AIProviderAuditEntryModel(Base):
     actor: Mapped[str] = mapped_column(Text, nullable=False)
     provider_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     action: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class GovernanceAuditEntryModel(Base):
+    """Espejo de `state/governance_audit/governance.jsonl` (gobernanza, ADR 0016).
+
+    Registra la resolución de planes bloqueados. Vocabulario cerrado en el dominio
+    (`GovernanceAction`), no en la base de datos. Nunca la petición cruda ni un
+    secreto: solo un digest de la descripción y datos seguros de mostrar.
+    """
+
+    __tablename__ = "governance_audit"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    actor: Mapped[str] = mapped_column(Text, nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    description_digest: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    classification_rule: Mapped[str] = mapped_column(Text, nullable=False)
+    block_category: Mapped[str | None] = mapped_column(String(32))
+    options_offered: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    chosen_option: Mapped[str | None] = mapped_column(String(32))
     outcome: Mapped[str] = mapped_column(Text, nullable=False)
