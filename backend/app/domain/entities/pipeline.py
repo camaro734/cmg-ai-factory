@@ -87,12 +87,16 @@ class PipelineStatus(StrEnum):
     """Estado global del pipeline. Refleja el de la ejecución que lo lleva.
 
     - `running`: alguna fase está en curso.
+    - `awaiting_design_approval`: en una tarea visual, el mockup está listo y
+      espera a una persona (aprobar / pedir cambios / saltar, ADR 0019). NO es
+      terminal: la máquina vuelve a entrar por decisión humana.
     - `awaiting_approval`: terminó bien; el Pull Request espera a una persona.
     - `security_vetoed`: seguridad vetó; se detuvo con hallazgos persistidos.
     - `failed`: una fase falló, venció el plazo del developer, o se interrumpió.
     """
 
     RUNNING = "running"
+    AWAITING_DESIGN_APPROVAL = "awaiting_design_approval"
     AWAITING_APPROVAL = "awaiting_approval"
     SECURITY_VETOED = "security_vetoed"
     FAILED = "failed"
@@ -105,6 +109,89 @@ TERMINAL_PIPELINE_STATUSES: frozenset[PipelineStatus] = frozenset(
         PipelineStatus.FAILED,
     }
 )
+
+
+class DesignStatus(StrEnum):
+    """Estado de la fase de diseño (ADR 0019).
+
+    - `running`: el diseñador está generando o iterando el mockup.
+    - `awaiting_approval`: hay un mockup y espera la decisión de una persona.
+    - `approved`: una persona aprobó el mockup de la ronda `approved_round`.
+    - `skipped`: una persona decidió continuar sin mockup.
+    - `failed`: el diseñador no produjo un mockup válido; el pipeline falló.
+    """
+
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    APPROVED = "approved"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class DesignRound:
+    """Una ronda de la fase de diseño: el mockup generado y lo que lo originó.
+
+    `mockup_html` viene ya validado por `mockup_safety` (sin `<script>`, sin
+    manejadores `on*`, sin recursos externos): es seguro de persistir y de
+    renderizar en un iframe sandbox. `feedback` es la petición de cambios de la
+    persona que originó esta ronda (`None` en la ronda inicial). Se numera desde 1.
+    """
+
+    round: int
+    mockup_html: str
+    notes: str
+    feedback: str | None = None
+    created_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.round < 1:
+            raise DomainValidationError("Una ronda de diseño se numera desde 1.")
+        if not self.mockup_html.strip():
+            raise DomainValidationError("Una ronda de diseño necesita un mockup HTML.")
+        if not self.notes.strip():
+            raise DomainValidationError("Una ronda de diseño necesita una nota de diseño.")
+
+
+@dataclass(frozen=True, slots=True)
+class DesignPhase:
+    """La fase de diseño de una tarea visual, con sus rondas (ADR 0019).
+
+    Vive en un campo propio del `PipelineRun`, fuera de `PIPELINE_PHASE_ORDER`,
+    para no tocar la invariante de las ocho fases del ADR 0014. `approved_round`
+    apunta a la ronda que una persona aprobó; es `None` mientras se espera, si se
+    saltó o si falló.
+    """
+
+    status: DesignStatus
+    rounds: tuple[DesignRound, ...] = ()
+    approved_round: int | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if tuple(r.round for r in self.rounds) != tuple(range(1, len(self.rounds) + 1)):
+            raise DomainValidationError(
+                "Las rondas de diseño deben numerarse consecutivamente desde 1."
+            )
+        # `running` puede no tener rondas todavía (aún generando la primera);
+        # `awaiting_approval` siempre tiene al menos una.
+        if self.status is DesignStatus.AWAITING_APPROVAL and not self.rounds:
+            raise DomainValidationError("Esperar aprobación de diseño exige al menos un mockup.")
+        if self.status is DesignStatus.APPROVED:
+            if not self.rounds:
+                raise DomainValidationError("Un diseño aprobado exige al menos un mockup.")
+            if self.approved_round is None or not (1 <= self.approved_round <= len(self.rounds)):
+                raise DomainValidationError("Un diseño aprobado debe apuntar a una de sus rondas.")
+        elif self.approved_round is not None:
+            raise DomainValidationError(
+                "Solo un diseño aprobado puede registrar la ronda aprobada."
+            )
+
+    @property
+    def current_round(self) -> DesignRound | None:
+        """La última ronda generada, o `None` si aún no hay ninguna."""
+        return self.rounds[-1] if self.rounds else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +373,10 @@ class PipelineRun:
     resolved_attempt: int | None = None
     #: Coste acumulado (presupuesto asignado al developer, inicial + correcciones).
     budget_usd: float = 0.0
+    #: Fase de diseño de una tarea visual (ADR 0019). `None` en una tarea no
+    #: visual: no toca `PIPELINE_PHASE_ORDER`, así que un registro anterior se lee
+    #: sin cambios.
+    design: DesignPhase | None = None
 
     def __post_init__(self) -> None:
         if not self.execution_id.strip():
@@ -331,6 +422,16 @@ class PipelineRun:
         ):
             raise DomainValidationError(
                 "Un pipeline vetado por seguridad debe registrar el veto y sus hallazgos."
+            )
+
+        # La pausa de diseño y el estado de la fase de diseño no pueden discrepar
+        # (ADR 0019): si el pipeline espera aprobación de diseño, hay un mockup
+        # esperándola.
+        if self.status is PipelineStatus.AWAITING_DESIGN_APPROVAL and (
+            self.design is None or self.design.status is not DesignStatus.AWAITING_APPROVAL
+        ):
+            raise DomainValidationError(
+                "Un pipeline en espera de diseño debe registrar un mockup pendiente de aprobar."
             )
 
     def phase(self, name: PipelinePhaseName) -> PipelinePhaseResult:

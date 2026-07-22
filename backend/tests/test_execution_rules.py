@@ -214,6 +214,11 @@ TRANSICIONES_PERMITIDAS = {
     (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.AWAITING_APPROVAL),
     (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.SECURITY_VETOED),
     (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.FAILED),
+    # Fase de diseño aprobable (ADR 0019): el pipeline se pausa esperando a una
+    # persona y la máquina vuelve a entrar (aprobar/pedir cambios/saltar).
+    (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.AWAITING_DESIGN_APPROVAL),
+    (ExecutionStatus.AWAITING_DESIGN_APPROVAL, ExecutionStatus.RUNNING_PIPELINE),
+    (ExecutionStatus.AWAITING_DESIGN_APPROVAL, ExecutionStatus.FAILED),
     # Aprobación de un clic y autodespliegue (ADR 0017): un admin aprueba o
     # rechaza, y la fábrica se autodespliega tras una aprobación.
     (ExecutionStatus.AWAITING_APPROVAL, ExecutionStatus.MERGED),
@@ -265,9 +270,14 @@ def test_prepared_puede_cancelarse_o_arrancar_el_pipeline() -> None:
 
 
 def test_el_pipeline_acaba_de_tres_maneras() -> None:
-    """Un veto, una espera de fusión, o un fallo. Sin arista de vuelta (ADR 0014)."""
+    """Un veto, una espera de fusión, o un fallo. Sin arista de vuelta (ADR 0014).
+
+    Con una tarea visual (ADR 0019) puede además pausarse en
+    `awaiting_design_approval`, que sí reanuda: por eso son cuatro destinos.
+    """
     assert execution_rules.ALLOWED_TRANSITIONS[ExecutionStatus.RUNNING_PIPELINE] == frozenset(
         {
+            ExecutionStatus.AWAITING_DESIGN_APPROVAL,
             ExecutionStatus.AWAITING_APPROVAL,
             ExecutionStatus.SECURITY_VETOED,
             ExecutionStatus.FAILED,

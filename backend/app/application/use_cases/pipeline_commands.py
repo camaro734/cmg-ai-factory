@@ -33,6 +33,7 @@ Reglas duras (ADR 0014):
 from __future__ import annotations
 
 import hmac
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -45,6 +46,10 @@ from app.domain.entities.agent_run import AgentRunRecord, AgentRunStatus
 from app.domain.entities.command_run import CommandOutput, CommandRunStatus
 from app.domain.entities.execution import ExecutionId, ExecutionRecord, ExecutionStatus
 from app.domain.entities.pipeline import (
+    TERMINAL_PIPELINE_STATUSES,
+    DesignPhase,
+    DesignRound,
+    DesignStatus,
     PipelinePhaseName,
     PipelinePhaseStatus,
     PipelineRun,
@@ -73,6 +78,7 @@ from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, Pipel
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.report_store import ReportStore
 from app.domain.ports.role_agent import (
+    MockupDesigner,
     ReviewReport,
     RoleAgent,
     RoleAgentContext,
@@ -96,10 +102,14 @@ from app.domain.services import (
     output_safety,
     pipeline_rules,
     preparation_rules,
+    project_briefing,
     verification_rules,
 )
 
 logger = get_logger(__name__)
+
+#: Cuerpo asíncrono de una fase o tramo del pipeline, para `_guarded`.
+_Body = Callable[[], Awaitable[None]]
 
 EXECUTION_NOT_FOUND = "No existe la ejecución solicitada."
 
@@ -178,6 +188,21 @@ REPAIRS_EXHAUSTED = (
     "Agotadas las {n} rondas de corrección sin lograr que las verificaciones pasen. "
     "El pipeline se detiene con el historial completo de intentos."
 )
+DESIGN_FAILED = (
+    "El diseñador no ha producido un mockup válido. El pipeline se detiene sin llegar al developer."
+)
+
+# --- Mensajes de la aprobación de diseño (ADR 0019) -------------------------
+
+NOT_AWAITING_DESIGN_MESSAGE = (
+    "La ejecución no está esperando la aprobación de un diseño. No se puede "
+    "aprobar, iterar ni saltar el diseño ahora."
+)
+NO_DESIGN_MESSAGE = "No hay ningún mockup pendiente de aprobar para esa ejecución."
+DESIGN_ROUNDS_EXHAUSTED_MESSAGE = (
+    "Se han agotado las {n} rondas de diseño. Solo cabe aprobar el mockup actual o "
+    "saltar el diseño."
+)
 
 
 class _Halt(Exception):  # noqa: N818 - control de flujo interno, no un error hacia fuera
@@ -233,6 +258,7 @@ class RunPipeline:
         diff_reader: WorkspaceDiffReader,
         security_agent: RoleAgent[SecurityVerdict],
         reviewer_agent: RoleAgent[ReviewReport],
+        designer_agent: MockupDesigner,
         publisher: GitPublisher,
         provider: GitProvider,
         lock: CommandLock,
@@ -247,6 +273,7 @@ class RunPipeline:
         *,
         delivery_enabled: bool,
         max_repairs: int = 0,
+        max_design_rounds: int = 0,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -258,6 +285,7 @@ class RunPipeline:
         self._diff_reader = diff_reader
         self._security = security_agent
         self._reviewer = reviewer_agent
+        self._designer = designer_agent
         self._publisher = publisher
         self._provider = provider
         self._lock = lock
@@ -271,6 +299,7 @@ class RunPipeline:
         self._agent_max_budget_usd = agent_max_budget_usd
         self._delivery_enabled = delivery_enabled
         self._max_repairs = max_repairs
+        self._max_design_rounds = max_design_rounds
 
     # --- Lanzamiento en segundo plano ---------------------------------------
 
@@ -324,11 +353,20 @@ class RunPipeline:
             exec_lock.__exit__(None, None, None)
             raise
 
+        # Tarea visual (ADR 0019): la ronda inicial genera el mockup y se detiene
+        # en `awaiting_design_approval`, soltando el bloqueo, a la espera humana. El
+        # resto del pipeline lo reanuda un endpoint de aprobación. Una tarea no
+        # visual recorre el pipeline entero en este mismo trabajo (ADR 0014/0015).
+        visual = prep.execution.visual
+
         def job() -> None:
             import asyncio
 
             try:
-                asyncio.run(self._run(prep, corriendo, record, requested_by))
+                if visual:
+                    asyncio.run(self._run_design(prep, corriendo, record, requested_by))
+                else:
+                    asyncio.run(self._run(prep, corriendo, record, requested_by))
             finally:
                 global_lock.__exit__(None, None, None)
                 exec_lock.__exit__(None, None, None)
@@ -338,8 +376,184 @@ class RunPipeline:
             execution_id=record.execution_id,
             project=prep.project.key.value,
             requested_by=requested_by,
+            visual=visual,
         )
         self._background.submit(job)
+        return record
+
+    # --- Reanudación de la fase de diseño (ADR 0019) ------------------------
+
+    def approve_design(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        requested_by: str,
+    ) -> PipelineRun:
+        """Aprueba el mockup actual y reanuda el pipeline desde el developer.
+
+        El mockup aprobado viaja al developer como parte de su prompt. Como
+        `start`, valida y toma los dos bloqueos de forma síncrona antes de arrancar
+        el trabajo en segundo plano.
+        """
+        record = self._require_awaiting_design(execution_id)
+        assert record.design is not None
+        aprobada = record.design.current_round
+        if aprobada is None:
+            raise ConflictError(NO_DESIGN_MESSAGE)
+
+        prep = self._prepare(
+            execution_id,
+            description,
+            project_hint,
+            plan_fingerprint,
+            approved_design=aprobada.mockup_html,
+            expected_status=ExecutionStatus.AWAITING_DESIGN_APPROVAL,
+        )
+
+        aprobado = replace(
+            record.design,
+            status=DesignStatus.APPROVED,
+            approved_round=aprobada.round,
+            finished_at=datetime.now(UTC),
+        )
+        record = replace(record, design=aprobado, status=PipelineStatus.RUNNING)
+        return self._resume_from_developer(prep, record, requested_by, action="aprobado")
+
+    def skip_design(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        requested_by: str,
+    ) -> PipelineRun:
+        """Salta el diseño y reanuda el pipeline sin mockup (developer sin diseño)."""
+        record = self._require_awaiting_design(execution_id)
+        assert record.design is not None
+
+        prep = self._prepare(
+            execution_id,
+            description,
+            project_hint,
+            plan_fingerprint,
+            expected_status=ExecutionStatus.AWAITING_DESIGN_APPROVAL,
+        )
+
+        saltado = replace(record.design, status=DesignStatus.SKIPPED, finished_at=datetime.now(UTC))
+        record = replace(record, design=saltado, status=PipelineStatus.RUNNING)
+        return self._resume_from_developer(prep, record, requested_by, action="saltado")
+
+    def request_design_changes(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        feedback: str,
+        requested_by: str,
+    ) -> PipelineRun:
+        """Pide cambios: el diseñador itera sobre el mockup y se vuelve a pausar."""
+        record = self._require_awaiting_design(execution_id)
+        assert record.design is not None
+        if len(record.design.rounds) >= self._max_design_rounds:
+            raise ConflictError(DESIGN_ROUNDS_EXHAUSTED_MESSAGE.format(n=self._max_design_rounds))
+        anterior = record.design.current_round
+        previous_html = anterior.mockup_html if anterior is not None else None
+
+        prep = self._prepare(
+            execution_id,
+            description,
+            project_hint,
+            plan_fingerprint,
+            expected_status=ExecutionStatus.AWAITING_DESIGN_APPROVAL,
+        )
+        record = replace(record, status=PipelineStatus.RUNNING)
+
+        exec_lock, global_lock, corriendo = self._take_locks_and_run(prep, record)
+
+        def job() -> None:
+            import asyncio
+
+            try:
+                asyncio.run(
+                    self._run_design(
+                        prep,
+                        corriendo,
+                        record,
+                        requested_by,
+                        feedback=feedback,
+                        previous_html=previous_html,
+                        initial=False,
+                    )
+                )
+            finally:
+                global_lock.__exit__(None, None, None)
+                exec_lock.__exit__(None, None, None)
+
+        logger.info(
+            "pipeline_diseno_cambios", execution_id=record.execution_id, requested_by=requested_by
+        )
+        self._background.submit(job)
+        return record
+
+    def _resume_from_developer(
+        self, prep: _Prepared, record: PipelineRun, requested_by: str, *, action: str
+    ) -> PipelineRun:
+        """Toma los bloqueos, persiste el estado del diseño y arranca el developer."""
+        exec_lock, global_lock, corriendo = self._take_locks_and_run(prep, record)
+
+        def job() -> None:
+            import asyncio
+
+            try:
+                asyncio.run(self._run_continuation(prep, corriendo, record, requested_by))
+            finally:
+                global_lock.__exit__(None, None, None)
+                exec_lock.__exit__(None, None, None)
+
+        logger.info(
+            "pipeline_diseno_reanudado",
+            execution_id=record.execution_id,
+            action=action,
+            requested_by=requested_by,
+        )
+        self._background.submit(job)
+        return record
+
+    def _take_locks_and_run(
+        self, prep: _Prepared, record: PipelineRun
+    ) -> tuple[AbstractContextManager[None], AbstractContextManager[None], ExecutionRecord]:
+        """Toma los dos bloqueos, persiste el registro y pasa la ejecución a running.
+
+        Reanudar es, como arrancar, síncrono: dos reanudaciones simultáneas dan 409
+        sin tocar nada. Devuelve los bloqueos (para que el trabajo los suelte al
+        acabar) y la ejecución ya en `running_pipeline`.
+        """
+        exec_lock = self._acquire(prep.execution.execution_id.value, LOCKED_MESSAGE)
+        try:
+            global_lock = self._acquire(GLOBAL_LOCK_KEY, GLOBAL_LOCKED_MESSAGE)
+        except ConflictError:
+            exec_lock.__exit__(None, None, None)
+            raise
+
+        try:
+            self._pipelines.update(record)
+            corriendo = self._transition(
+                prep.execution, ExecutionStatus.RUNNING_PIPELINE, reason=None
+            )
+        except BaseException:
+            global_lock.__exit__(None, None, None)
+            exec_lock.__exit__(None, None, None)
+            raise
+        return exec_lock, global_lock, corriendo
+
+    def _require_awaiting_design(self, execution_id: str) -> PipelineRun:
+        """El registro del pipeline, si está esperando la aprobación de un diseño."""
+        record = self._pipelines.get(execution_id)
+        if record is None or record.status is not PipelineStatus.AWAITING_DESIGN_APPROVAL:
+            raise ConflictError(NOT_AWAITING_DESIGN_MESSAGE)
         return record
 
     def _acquire(self, key: str, message: str) -> AbstractContextManager[None]:
@@ -358,10 +572,18 @@ class RunPipeline:
         description: str,
         project_hint: ProjectKey | None,
         plan_fingerprint: str,
+        *,
+        approved_design: str | None = None,
+        expected_status: ExecutionStatus = ExecutionStatus.PREPARED,
     ) -> _Prepared:
         ejecucion = self._load_execution(execution_id)
-        if ejecucion.status is not ExecutionStatus.PREPARED or ejecucion.workspace_id is None:
-            raise ConflictError(NOT_PREPARED_MESSAGE)
+        if ejecucion.status is not expected_status or ejecucion.workspace_id is None:
+            mensaje = (
+                NOT_PREPARED_MESSAGE
+                if expected_status is ExecutionStatus.PREPARED
+                else NOT_AWAITING_DESIGN_MESSAGE
+            )
+            raise ConflictError(mensaje)
 
         workspace = self._workspaces.get(ejecucion.workspace_id)
         if workspace is None:
@@ -386,6 +608,7 @@ class RunPipeline:
             branch=ejecucion.branch.value,
             steps=ejecucion.steps,
             description=descripcion,
+            approved_design=approved_design,
         )
 
         entrada = command_target.find_worktree(
@@ -490,47 +713,196 @@ class RunPipeline:
         record: PipelineRun,
         requested_by: str,
     ) -> None:
-        """Recorre las fases. Persiste cada una; cualquier parada deja el registro
-        y la ejecución en un estado terminal consultable."""
-        try:
-            record = self._phase_prepare_workspace(record)
-            record = self._phase_preflight(prep, record)
-            record, developer_run = self._phase_developer(prep, record, requested_by)
-            record = self._charge_budget(record)
-            record = await self._phase_security(prep, record, execution)
-            record, fallos = self._phase_verifications(prep, record)
-            record, qa_ok = self._phase_qa(record)
+        """Tarea no visual: recorre el pipeline entero (ADR 0014/0015).
 
-            final_developer_run = developer_run
-            final_verifications = record.verifications
-            if qa_ok:
-                record = self._resolve_at(record, 0)
-            else:
-                # qa rechaza: no se muere: entra el bucle de corrección (ADR 0015).
-                # Un veto, un timeout o un fallo del developer NUNCA llegan aquí —
-                # son paradas duras que ya lanzaron `_Halt` antes—.
-                record, final_developer_run, final_verifications = await self._repair_loop(
-                    prep, record, execution, requested_by, fallos
-                )
-            record = await self._phase_reviewer(prep, record, final_verifications)
-            record = await self._phase_delivery(prep, record, execution, final_developer_run)
-            self._succeed(record, execution)
+        Persiste cada fase; cualquier parada deja el registro y la ejecución en un
+        estado terminal consultable.
+        """
+
+        async def body() -> None:
+            actual = self._phase_prepare_workspace(record)
+            actual = self._phase_preflight(prep, actual)
+            await self._develop_and_deliver(prep, execution, actual, requested_by)
+
+        await self._guarded(execution, record.execution_id, body)
+
+    async def _run_design(
+        self,
+        prep: _Prepared,
+        execution: ExecutionRecord,
+        record: PipelineRun,
+        requested_by: str,
+        *,
+        feedback: str | None = None,
+        previous_html: str | None = None,
+        initial: bool = True,
+    ) -> None:
+        """Fase de diseño (ADR 0019): genera el mockup y se pausa esperando a humano.
+
+        En la ronda inicial recorre preparar → preflight → diseño. Al iterar (pedir
+        cambios) solo repite la fase de diseño: preparar y preflight ya corrieron.
+        Al terminar con éxito, el pipeline queda en `awaiting_design_approval` sin
+        estado terminal: el trabajo acaba y suelta el bloqueo, a la espera humana.
+        """
+
+        async def body() -> None:
+            actual = record
+            if initial:
+                actual = self._phase_prepare_workspace(actual)
+                actual = self._phase_preflight(prep, actual)
+            await self._phase_design(
+                prep, execution, actual, feedback=feedback, previous_html=previous_html
+            )
+
+        await self._guarded(execution, record.execution_id, body)
+
+    async def _run_continuation(
+        self,
+        prep: _Prepared,
+        execution: ExecutionRecord,
+        record: PipelineRun,
+        requested_by: str,
+    ) -> None:
+        """Reanuda un pipeline visual desde el developer (ADR 0019).
+
+        Preparar, preflight y diseño ya quedaron registrados; esta continuación
+        recorre developer → seguridad → verificaciones → qa → [corrección] →
+        revisor → entrega, exactamente como una tarea no visual a partir del
+        developer.
+        """
+
+        async def body() -> None:
+            await self._develop_and_deliver(prep, execution, record, requested_by)
+
+        await self._guarded(execution, record.execution_id, body)
+
+    async def _develop_and_deliver(
+        self,
+        prep: _Prepared,
+        execution: ExecutionRecord,
+        record: PipelineRun,
+        requested_by: str,
+    ) -> None:
+        """El tramo developer → entrega, común a las tareas visuales y no visuales."""
+        record, developer_run = self._phase_developer(prep, record, requested_by)
+        record = self._charge_budget(record)
+        record = await self._phase_security(prep, record, execution)
+        record, fallos = self._phase_verifications(prep, record)
+        record, qa_ok = self._phase_qa(record)
+
+        final_developer_run = developer_run
+        final_verifications = record.verifications
+        if qa_ok:
+            record = self._resolve_at(record, 0)
+        else:
+            # qa rechaza: no se muere: entra el bucle de corrección (ADR 0015).
+            # Un veto, un timeout o un fallo del developer NUNCA llegan aquí —
+            # son paradas duras que ya lanzaron `_Halt` antes—.
+            record, final_developer_run, final_verifications = await self._repair_loop(
+                prep, record, execution, requested_by, fallos
+            )
+        record = await self._phase_reviewer(prep, record, final_verifications)
+        record = await self._phase_delivery(prep, record, execution, final_developer_run)
+        self._succeed(record, execution)
+
+    async def _guarded(self, execution: ExecutionRecord, execution_id: str, body: _Body) -> None:
+        """Corre `body`; una parada (`_Halt`) o un fallo dejan un rastro consultable.
+
+        Nadie escucha estas llamadas: el rastro es el registro persistido, no una
+        respuesta HTTP. Un `_Halt` ya trae su registro terminal; un fallo
+        inesperado recarga el último registro persistido y lo cierra en `failed`.
+        """
+        try:
+            await body()
         except _Halt as halt:
             self._pipelines.update(halt.record)
             self._transition(execution, halt.execution_status, reason=halt.record.failure_reason)
             logger.info(
-                "pipeline_detenido",
-                execution_id=record.execution_id,
-                status=halt.record.status.value,
+                "pipeline_detenido", execution_id=execution_id, status=halt.record.status.value
             )
         except Exception:
-            # Cualquier fallo inesperado deja el pipeline y la ejecución en
-            # 'failed' limpios: nadie escucha esta llamada, así que el rastro es
-            # el registro, no una respuesta HTTP.
-            logger.exception("pipeline_fallo_inesperado", execution_id=record.execution_id)
-            fallado = self._finalize(record, PipelineStatus.FAILED, reason=DELIVERY_FAILED)
-            self._pipelines.update(fallado)
-            self._transition(execution, ExecutionStatus.FAILED, reason=fallado.failure_reason)
+            logger.exception("pipeline_fallo_inesperado", execution_id=execution_id)
+            ultimo = self._pipelines.get(execution_id)
+            if ultimo is not None and ultimo.status not in TERMINAL_PIPELINE_STATUSES:
+                fallado = self._finalize(ultimo, PipelineStatus.FAILED, reason=DELIVERY_FAILED)
+                self._pipelines.update(fallado)
+            self._transition(execution, ExecutionStatus.FAILED, reason=DELIVERY_FAILED)
+
+    async def _phase_design(
+        self,
+        prep: _Prepared,
+        execution: ExecutionRecord,
+        record: PipelineRun,
+        *,
+        feedback: str | None,
+        previous_html: str | None,
+    ) -> PipelineRun:
+        """Genera (o itera) el mockup y pausa el pipeline esperando a una persona.
+
+        El diseñador es un agente de rol de solo lectura (ADR 0013): se le pasa la
+        descripción de la tarea, un resumen del proyecto y —al iterar— el mockup
+        anterior y el feedback. Un mockup ilegible o inseguro es un `RoleAgentError`
+        que detiene el pipeline en `failed`, nunca un diseño por defecto.
+        """
+        existentes = record.design.rounds if record.design is not None else ()
+        inicio = (
+            record.design.started_at
+            if record.design is not None and record.design.started_at is not None
+            else datetime.now(UTC)
+        )
+        en_curso = DesignPhase(status=DesignStatus.RUNNING, rounds=existentes, started_at=inicio)
+        record = replace(record, design=en_curso, updated_at=datetime.now(UTC))
+        self._pipelines.update(record)
+
+        contexto = RoleAgentContext(
+            request=WorkRequest(
+                id=execution.work_request_id,
+                description=prep.description,
+                project_hint=prep.project_hint,
+            ),
+            project=prep.project.key,
+        )
+        try:
+            mockup = await self._designer.design(
+                contexto,
+                feedback=feedback,
+                previous_html=previous_html,
+                project_briefing=project_briefing.build_project_briefing(prep.project),
+            )
+        except RoleAgentError as exc:
+            fallida = replace(en_curso, status=DesignStatus.FAILED, finished_at=datetime.now(UTC))
+            record = replace(record, design=fallida)
+            record = replace(
+                record,
+                phases=pipeline_rules.skip_remaining(
+                    record.phases, after=PipelinePhaseName.PREFLIGHT
+                ),
+            )
+            record = self._finalize(record, PipelineStatus.FAILED, reason=DESIGN_FAILED)
+            raise _Halt(record, ExecutionStatus.FAILED) from exc
+
+        ronda = DesignRound(
+            round=len(existentes) + 1,
+            mockup_html=mockup.html,
+            notes=mockup.notes,
+            feedback=feedback,
+            created_at=datetime.now(UTC),
+        )
+        ahora = datetime.now(UTC)
+        record = replace(
+            record,
+            design=DesignPhase(
+                status=DesignStatus.AWAITING_APPROVAL,
+                rounds=existentes + (ronda,),
+                started_at=inicio,
+            ),
+            status=PipelineStatus.AWAITING_DESIGN_APPROVAL,
+            updated_at=ahora,
+        )
+        self._pipelines.update(record)
+        self._transition(execution, ExecutionStatus.AWAITING_DESIGN_APPROVAL, reason=None)
+        logger.info("pipeline_diseno_espera", execution_id=record.execution_id, round=ronda.round)
+        return record
 
     # --- Fases --------------------------------------------------------------
 
@@ -725,6 +1097,7 @@ class RunPipeline:
             verifications=tuple(
                 VerificationOutcome(name=v.name, passed=v.passed) for v in final_verifications
             ),
+            design_summary=_design_summary(record),
         )
         try:
             report = await self._reviewer.run(contexto)
@@ -1333,6 +1706,18 @@ class RunPipeline:
         )
         self._executions.update(actualizado)
         return actualizado
+
+
+def _design_summary(record: PipelineRun) -> str | None:
+    """Resumen del diseño para el revisor (ADR 0019), o `None` si no hubo diseño."""
+    design = record.design
+    if design is None:
+        return None
+    if design.status is DesignStatus.APPROVED and design.approved_round is not None:
+        return f"Diseño aprobado en la ronda {design.approved_round}."
+    if design.status is DesignStatus.SKIPPED:
+        return "La fase de diseño se saltó: se implementó sin mockup."
+    return None
 
 
 def _to_security_outcome(verdict: SecurityVerdict) -> SecurityOutcome:

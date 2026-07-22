@@ -42,6 +42,8 @@ from app.domain.entities.execution_plan import (
     RiskLevel,
 )
 from app.domain.entities.pipeline import (
+    DesignPhase,
+    DesignStatus,
     PipelinePhaseName,
     PipelinePhaseResult,
     PipelinePhaseStatus,
@@ -239,6 +241,9 @@ class PlanRequest(BaseModel):
     ]
     project_hint: ProjectKey | None = None
     request_id: str | None = None
+    # Toggle "Tarea visual" (ADR 0019): preferencia del usuario. `None` deja
+    # decidir a la heurística del planner; `True`/`False` la fuerza.
+    visual: bool | None = None
 
 
 # --- Refinamiento de la petición (paso previo al plan, ADR 0013) -----------
@@ -337,6 +342,9 @@ class ExecutionPlanResponse(BaseModel):
     # categoría del bloqueo (gobierna qué resolución admite, ADR 0016).
     classification_rule: str
     block_category: BlockCategory | None
+    # La tarea es visual (ADR 0019): el planificador lo muestra y el pipeline
+    # insertará la fase de diseño. No entra en la huella: es informativo.
+    visual: bool
     # Huella del plan (sha256), la misma que exige `CreateExecutionRequest`. Es un
     # digest, no un secreto: se expone para que el cliente pueda ejecutar el plan
     # que vio sin tener que reimplementar la receta del hash. El servidor la
@@ -363,6 +371,7 @@ class ExecutionPlanResponse(BaseModel):
             required_security_measures=list(plan.required_security_measures),
             classification_rule=plan.classification_rule,
             block_category=plan.block_category,
+            visual=plan.visual,
             plan_fingerprint=execution_rules.plan_fingerprint(plan),
         )
 
@@ -544,6 +553,10 @@ class CreateExecutionRequest(BaseModel):
     unblock_justification: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None
     ) = None
+    # Toggle "Tarea visual" (ADR 0019): preferencia del usuario. El servidor
+    # recalcula el valor autoritativo (heurística + esta preferencia) y lo
+    # persiste; no se confía en el cliente. `None` deja decidir a la heurística.
+    visual: bool | None = None
 
 
 class ApproveExecutionRequest(BaseModel):
@@ -596,6 +609,8 @@ class ExecutionResponse(BaseModel):
     workspace_id: str | None
     failure_reason: str | None
     warnings: list[str]
+    # La tarea es visual (ADR 0019): el pipeline insertará la fase de diseño.
+    visual: bool
 
     @classmethod
     def from_entity(cls, execution: Execution) -> ExecutionResponse:
@@ -625,6 +640,7 @@ class ExecutionResponse(BaseModel):
             workspace_id=(record.workspace_id.value if record.workspace_id is not None else None),
             failure_reason=record.failure_reason,
             warnings=list(execution.warnings),
+            visual=record.visual,
         )
 
 
@@ -1130,6 +1146,19 @@ class RunPipelineRequest(BaseModel):
     project_hint: ProjectKey | None = None
 
 
+class DesignChangesRequest(RunPipelineRequest):
+    """Petición de cambios sobre el mockup (ADR 0019): añade el feedback libre.
+
+    Comparte con `RunPipelineRequest` la descripción y la huella —el servidor
+    vuelve a atarlas a la ejecución— y suma el texto de cambios que el diseñador
+    usará para iterar.
+    """
+
+    feedback: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+
+
 class PipelinePhaseResponse(BaseModel):
     name: PipelinePhaseName
     status: PipelinePhaseStatus
@@ -1170,6 +1199,30 @@ class RepairRoundResponse(BaseModel):
     changes: WorkspaceChangesResponse | None
 
 
+class DesignRoundResponse(BaseModel):
+    """Una ronda de la fase de diseño y su mockup (ADR 0019).
+
+    `mockup_html` viene ya validado por `mockup_safety`; aun así el frontend lo
+    renderiza SIEMPRE en un iframe con sandbox estricto (sin scripts).
+    """
+
+    round: int
+    mockup_html: str
+    notes: str
+    feedback: str | None
+    created_at: datetime | None
+
+
+class DesignPhaseResponse(BaseModel):
+    """La fase de diseño de una tarea visual, con sus rondas (ADR 0019)."""
+
+    status: DesignStatus
+    approved_round: int | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    rounds: list[DesignRoundResponse]
+
+
 class PipelineResponse(BaseModel):
     execution_id: str
     project_key: ProjectKey
@@ -1191,6 +1244,7 @@ class PipelineResponse(BaseModel):
     repairs: list[RepairRoundResponse]
     resolved_attempt: int | None
     budget_usd: float
+    design: DesignPhaseResponse | None
 
     @classmethod
     def from_entity(cls, record: PipelineRun) -> PipelineResponse:
@@ -1235,7 +1289,29 @@ class PipelineResponse(BaseModel):
             ],
             resolved_attempt=record.resolved_attempt,
             budget_usd=record.budget_usd,
+            design=_design_response(record.design),
         )
+
+
+def _design_response(design: DesignPhase | None) -> DesignPhaseResponse | None:
+    if design is None:
+        return None
+    return DesignPhaseResponse(
+        status=design.status,
+        approved_round=design.approved_round,
+        started_at=design.started_at,
+        finished_at=design.finished_at,
+        rounds=[
+            DesignRoundResponse(
+                round=r.round,
+                mockup_html=r.mockup_html,
+                notes=r.notes,
+                feedback=r.feedback,
+                created_at=r.created_at,
+            )
+            for r in design.rounds
+        ],
+    )
 
 
 def _phase_response(phase: PipelinePhaseResult) -> PipelinePhaseResponse:

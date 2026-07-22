@@ -43,6 +43,9 @@ from app.domain.entities.execution import (
 )
 from app.domain.entities.execution_plan import PlanStepKind, RiskLevel
 from app.domain.entities.pipeline import (
+    DesignPhase,
+    DesignRound,
+    DesignStatus,
     PipelinePhaseName,
     PipelinePhaseResult,
     PipelinePhaseStatus,
@@ -118,6 +121,8 @@ def _execution(status: ExecutionStatus = ExecutionStatus.READY) -> ExecutionReco
         created_at=FIXED,
         created_by="test-admin",
         updated_at=FIXED,
+        # Tarea visual (ADR 0019): cubre el round-trip de la columna/campo nuevo.
+        visual=True,
     )
 
 
@@ -314,6 +319,30 @@ def _pipeline(status: PipelineStatus = PipelineStatus.RUNNING) -> PipelineRun:
         ),
         resolved_attempt=1,
         budget_usd=10.0,
+        # Fase de diseño aprobada (ADR 0019): cubre el round-trip de la columna
+        # `design` / del campo JSON en ambos backends.
+        design=DesignPhase(
+            status=DesignStatus.APPROVED,
+            rounds=(
+                DesignRound(
+                    round=1,
+                    mockup_html="<!doctype html><html><body><h1>Mockup</h1></body></html>",
+                    notes="Nota de diseño.",
+                    feedback=None,
+                    created_at=FIXED,
+                ),
+                DesignRound(
+                    round=2,
+                    mockup_html="<!doctype html><html><body><h1>Mockup v2</h1></body></html>",
+                    notes="Nota de diseño v2.",
+                    feedback="Haz el título más grande",
+                    created_at=FIXED,
+                ),
+            ),
+            approved_round=2,
+            started_at=FIXED,
+            finished_at=FIXED,
+        ),
     )
 
 

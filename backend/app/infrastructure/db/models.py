@@ -63,6 +63,9 @@ class ExecutionModel(Base):
     cancelled_by: Mapped[str | None] = mapped_column(Text)
     workspace_id: Mapped[str | None] = mapped_column(String(255))
     failure_reason: Mapped[str | None] = mapped_column(Text)
+    # La tarea es visual (ADR 0019): el pipeline inserta la fase de diseño.
+    # Nullable para leer sin fricción registros anteriores (se lee como False).
+    visual: Mapped[bool | None] = mapped_column(Boolean)
     record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
 
 
@@ -147,6 +150,9 @@ class PipelineRunModel(Base):
     repairs: Mapped[Any | None] = mapped_column(JSONB)
     resolved_attempt: Mapped[int | None] = mapped_column(Integer)
     budget_usd: Mapped[float | None] = mapped_column(Float)
+    # Fase de diseño de una tarea visual (ADR 0019): sus rondas y la ronda
+    # aprobada. Nullable: una tarea no visual —y todo registro anterior— no la tiene.
+    design: Mapped[Any | None] = mapped_column(JSONB)
     record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
 
 

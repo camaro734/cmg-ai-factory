@@ -50,6 +50,8 @@ from app.domain.ports.command_executor import CommandExecutor, CommandInvocation
 from app.domain.ports.git_provider import GitProvider, PullRequest
 from app.domain.ports.git_publisher import GitPublisher
 from app.domain.ports.role_agent import (
+    HtmlMockup,
+    MockupDesigner,
     ReviewReport,
     RoleAgent,
     RoleAgentContext,
@@ -184,6 +186,41 @@ class AgenteRevisorFalso(RoleAgent[ReviewReport]):
         return self._report
 
 
+_MOCKUP_VALIDO = (
+    "<!doctype html><html><head><meta charset='utf-8'>"
+    "<style>body{font-family:Inter,system-ui;color:#1e2a44;background:#f6f4ef}"
+    ".btn{background:#1e2a44;color:#fff;border-radius:8px}</style></head>"
+    "<body><h1 style='color:#16213a'>Pantalla</h1>"
+    "<button class='btn'>Guardar</button></body></html>"
+)
+
+
+class DisenadorFalso(MockupDesigner):
+    """Diseñador de prueba: devuelve un mockup válido (o falla, o cuenta rondas)."""
+
+    def __init__(self, mockup: HtmlMockup | None = None, falla: bool = False) -> None:
+        self.llamadas = 0
+        self.ultimo_feedback: str | None = None
+        self._mockup = mockup or HtmlMockup(html=_MOCKUP_VALIDO, notes="Nota de diseño.")
+        self._falla = falla
+
+    async def design(
+        self,
+        context: RoleAgentContext,
+        *,
+        feedback: str | None = None,
+        previous_html: str | None = None,
+        project_briefing: str | None = None,
+    ) -> HtmlMockup:
+        self.llamadas += 1
+        self.ultimo_feedback = feedback
+        if self._falla:
+            raise RoleAgentError("el diseñador no produjo un mockup válido")
+        # Cada ronda cambia el HTML lo justo para distinguirla.
+        html = self._mockup.html.replace("Pantalla", f"Pantalla v{self.llamadas}")
+        return HtmlMockup(html=html, notes=f"{self._mockup.notes} (ronda {self.llamadas})")
+
+
 class PublicadorFalso(GitPublisher):
     name = "falso"
 
@@ -288,18 +325,27 @@ def _preparar(
     aprobar_ejecucion: ApproveExecution,
     preparar_ejecucion: PrepareExecution,
     planificador: PlanWorkRequest,
+    *,
+    visual: bool = False,
+    work_request_id: str = "req-pipeline-1",
 ) -> tuple[Execution, str]:
-    """Deja una ejecución en `prepared` y devuelve su huella de plan."""
+    """Deja una ejecución en `prepared` y devuelve su huella de plan.
+
+    `visual=True` marca la ejecución como visual (ADR 0019): el servidor recalcula
+    el valor y lo persiste. La huella NO depende de `visual`, así que el cliente la
+    calcula sobre el plan sin forzar nada.
+    """
     plan = planificador.execute(
-        WorkRequest(id="req-pipeline-1", description=DESCRIPCION, project_hint=PISTA)
+        WorkRequest(id=work_request_id, description=DESCRIPCION, project_hint=PISTA)
     )
     huella = execution_rules.plan_fingerprint(plan)
     ejecucion = crear_ejecucion.execute(
-        work_request_id="req-pipeline-1",
+        work_request_id=work_request_id,
         description=DESCRIPCION,
         project_hint=PISTA,
         plan_fingerprint=huella,
         created_by="test-admin",
+        visual=visual,
     )
     if ejecucion.record.status is ExecutionStatus.PENDING_APPROVAL:
         ejecucion = aprobar_ejecucion.execute(
@@ -327,11 +373,13 @@ def _construir_pipeline(
     comandos: CommandExecutor,
     seguridad: RoleAgent[SecurityVerdict],
     revisor: RoleAgent[ReviewReport],
+    disenador: MockupDesigner,
     publicador: GitPublisher,
     forja: GitProvider,
     diff_reader: WorkspaceDiffReader,
     delivery_enabled: bool,
     max_repairs: int = 0,
+    max_design_rounds: int = 3,
 ) -> RunPipeline:
     return RunPipeline(
         catalogo,
@@ -344,6 +392,7 @@ def _construir_pipeline(
         diff_reader,
         seguridad,
         revisor,
+        disenador,
         publicador,
         forja,
         bloqueo,
@@ -357,6 +406,7 @@ def _construir_pipeline(
         agent_max_budget_usd=5.0,
         delivery_enabled=delivery_enabled,
         max_repairs=max_repairs,
+        max_design_rounds=max_design_rounds,
     )
 
 
@@ -386,10 +436,12 @@ def entorno(
         comandos: CommandExecutor | None = None,
         seguridad: RoleAgent[SecurityVerdict] | None = None,
         revisor: RoleAgent[ReviewReport] | None = None,
+        disenador: MockupDesigner | None = None,
         publicador: GitPublisher | None = None,
         forja: GitProvider | None = None,
         delivery_enabled: bool = False,
         max_repairs: int = 0,
+        max_design_rounds: int = 3,
     ) -> RunPipeline:
         return _construir_pipeline(
             catalogo=catalogo_temporal,
@@ -405,11 +457,13 @@ def entorno(
             comandos=comandos or EjecutorComandoFalso(),
             seguridad=seguridad or AgenteSeguridadFalso(),
             revisor=revisor or AgenteRevisorFalso(),
+            disenador=disenador or DisenadorFalso(),
             publicador=publicador or PublicadorFalso(),
             forja=forja or ForjaFalsa(),
             diff_reader=LocalWorkspaceDiffReader(),
             delivery_enabled=delivery_enabled,
             max_repairs=max_repairs,
+            max_design_rounds=max_design_rounds,
         )
 
     return {
@@ -944,3 +998,230 @@ def test_las_rondas_se_persisten_con_su_agent_run_propio(
     # El registro sobrevive a una relectura desde disco (persistencia real).
     releido = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
     assert releido.repairs[0].verifications  # la salida cruda no; el estado sí
+
+
+# --- Fase de diseño de una tarea visual (ADR 0019) --------------------------
+
+
+@pytest.fixture
+def entorno_visual(
+    entorno: dict[str, object],
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    preparar_ejecucion: PrepareExecution,
+    planificador: PlanWorkRequest,
+) -> dict[str, object]:
+    """Como `entorno`, pero con una ejecución **visual** preparada (ADR 0019)."""
+    ejecucion, huella = _preparar(
+        crear_ejecucion,
+        aprobar_ejecucion,
+        preparar_ejecucion,
+        planificador,
+        visual=True,
+        work_request_id="req-pipeline-visual",
+    )
+    datos = dict(entorno)
+    datos["ejecucion"] = ejecucion
+    datos["huella"] = huella
+    return datos
+
+
+def _aprobar_diseno(entorno: dict[str, object], pipeline: RunPipeline) -> None:
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    pipeline.approve_design(
+        execution_id=ejecucion.record.execution_id.value,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=entorno["huella"],  # type: ignore[arg-type]
+        requested_by="test-admin",
+    )
+
+
+def _saltar_diseno(entorno: dict[str, object], pipeline: RunPipeline) -> None:
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    pipeline.skip_design(
+        execution_id=ejecucion.record.execution_id.value,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=entorno["huella"],  # type: ignore[arg-type]
+        requested_by="test-admin",
+    )
+
+
+def _pedir_cambios(entorno: dict[str, object], pipeline: RunPipeline, feedback: str) -> None:
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    pipeline.request_design_changes(
+        execution_id=ejecucion.record.execution_id.value,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=entorno["huella"],  # type: ignore[arg-type]
+        feedback=feedback,
+        requested_by="test-admin",
+    )
+
+
+def test_una_tarea_visual_se_pausa_en_awaiting_design_approval(
+    entorno_visual: dict[str, object],
+) -> None:
+    """El mockup se genera y el pipeline se detiene esperando a una persona."""
+    fabricar = entorno_visual["fabricar"]
+    disenador = DisenadorFalso()
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(disenador=disenador, agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_visual, pipeline)
+
+    registro = entorno_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno_visual["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno_visual["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+    assert registro.status is PipelineStatus.AWAITING_DESIGN_APPROVAL
+    assert ejecucion.status is ExecutionStatus.AWAITING_DESIGN_APPROVAL
+    assert registro.design is not None
+    assert len(registro.design.rounds) == 1
+    assert "Pantalla v1" in registro.design.rounds[0].mockup_html
+    # El developer aún no ha corrido: solo prepare + preflight + diseño.
+    assert registro.phase(PipelinePhaseName.DEVELOPER).status is PipelinePhaseStatus.PENDING
+    assert agente.invocaciones == []
+    assert disenador.llamadas == 1
+
+
+def test_aprobar_el_diseno_reanuda_y_lleva_el_mockup_al_developer(
+    entorno_visual: dict[str, object],
+) -> None:
+    fabricar = entorno_visual["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_visual, pipeline)
+    _aprobar_diseno(entorno_visual, pipeline)
+
+    registro = entorno_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno_visual["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno_visual["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert ejecucion.status is ExecutionStatus.AWAITING_APPROVAL
+    assert registro.design.status.value == "approved"
+    assert registro.design.approved_round == 1
+    # El mockup aprobado viajó al prompt del developer (por stdin, no en argv).
+    assert agente.invocaciones
+    assert "Pantalla v1" in agente.invocaciones[0].prompt
+    assert "<<<DISENO>>>" in agente.invocaciones[0].prompt
+
+
+def test_pedir_cambios_itera_el_diseno_y_vuelve_a_pausar(
+    entorno_visual: dict[str, object],
+) -> None:
+    fabricar = entorno_visual["fabricar"]
+    disenador = DisenadorFalso()
+    pipeline = fabricar(disenador=disenador)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_visual, pipeline)
+    _pedir_cambios(entorno_visual, pipeline, "Haz el botón más grande")
+
+    registro = entorno_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_DESIGN_APPROVAL
+    assert len(registro.design.rounds) == 2
+    assert registro.design.rounds[1].feedback == "Haz el botón más grande"
+    assert disenador.llamadas == 2
+    assert disenador.ultimo_feedback == "Haz el botón más grande"
+
+
+def test_saltar_el_diseno_reanuda_sin_mockup(entorno_visual: dict[str, object]) -> None:
+    fabricar = entorno_visual["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_visual, pipeline)
+    _saltar_diseno(entorno_visual, pipeline)
+
+    registro = entorno_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert registro.design.status.value == "skipped"
+    assert registro.design.approved_round is None
+    # El developer corrió sin diseño en el prompt.
+    assert agente.invocaciones
+    assert "<<<DISENO>>>" not in agente.invocaciones[0].prompt
+
+
+def test_agotar_las_rondas_de_diseno_impide_pedir_mas_cambios(
+    entorno_visual: dict[str, object],
+) -> None:
+    fabricar = entorno_visual["fabricar"]
+    pipeline = fabricar(max_design_rounds=1)  # type: ignore[operator]
+
+    _lanzar(entorno_visual, pipeline)
+    # Con una sola ronda permitida, ya se generó el mockup inicial: no caben cambios.
+    with pytest.raises(ConflictError):
+        _pedir_cambios(entorno_visual, pipeline, "otro intento")
+
+
+def test_un_fallo_del_disenador_termina_el_pipeline_en_failed(
+    entorno_visual: dict[str, object],
+) -> None:
+    fabricar = entorno_visual["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(disenador=DisenadorFalso(falla=True), agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_visual, pipeline)
+
+    registro = entorno_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno_visual["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno_visual["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    assert registro.design.status.value == "failed"
+    # El developer nunca corrió: la fase de diseño está antes.
+    assert agente.invocaciones == []
+
+
+def test_la_fase_de_diseno_sobrevive_a_una_relectura(
+    entorno_visual: dict[str, object],
+) -> None:
+    fabricar = entorno_visual["fabricar"]
+    pipeline = fabricar()  # type: ignore[operator]
+    exec_id = _lanzar(entorno_visual, pipeline)
+
+    releido = entorno_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert releido.design is not None
+    assert releido.design.status.value == "awaiting_approval"
+    assert "<h1" in releido.design.rounds[0].mockup_html
+
+
+def test_una_tarea_no_visual_no_genera_fase_de_diseno(entorno: dict[str, object]) -> None:
+    fabricar = entorno["fabricar"]
+    disenador = DisenadorFalso()
+    pipeline = fabricar(disenador=disenador)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert registro.design is None
+    assert disenador.llamadas == 0
+
+
+def test_el_informe_del_revisor_menciona_la_ronda_de_diseno_aprobada(
+    entorno_visual: dict[str, object],
+) -> None:
+    class RevisorQueCapturaDiseno(RoleAgent[ReviewReport]):
+        role = AgentRole.REVIEWER
+
+        def __init__(self) -> None:
+            self.design_summary: str | None = None
+
+        async def run(self, context: RoleAgentContext) -> ReviewReport:
+            self.design_summary = context.design_summary
+            return ReviewReport(markdown="# Informe\n\nOK.")
+
+    revisor = RevisorQueCapturaDiseno()
+    fabricar = entorno_visual["fabricar"]
+    pipeline = fabricar(revisor=revisor)  # type: ignore[operator]
+
+    _lanzar(entorno_visual, pipeline)
+    _aprobar_diseno(entorno_visual, pipeline)
+
+    assert revisor.design_summary is not None
+    assert "ronda 1" in revisor.design_summary

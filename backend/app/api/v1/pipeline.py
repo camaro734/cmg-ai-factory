@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, status
 
 from app.api.deps import get_pipeline, get_run_pipeline
 from app.api.security import require_permission
-from app.api.v1.schemas import PipelineResponse, RunPipelineRequest
+from app.api.v1.schemas import DesignChangesRequest, PipelineResponse, RunPipelineRequest
 from app.application.use_cases.pipeline_commands import RunPipeline
 from app.application.use_cases.pipeline_queries import GetPipeline
 from app.domain.entities.authenticated_principal import AuthenticatedPrincipal
@@ -61,6 +61,88 @@ def start_pipeline(
     `requested_by` sale de la credencial autenticada, no del cuerpo.
     """
     record = use_case.start(
+        execution_id=execution_id,
+        description=payload.description,
+        project_hint=payload.project_hint,
+        plan_fingerprint=payload.plan_fingerprint,
+        requested_by=principal.principal_id,
+    )
+    return PipelineResponse.from_entity(record)
+
+
+@router.post(
+    "/executions/{execution_id}/pipeline/design/approve",
+    response_model=PipelineResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def approve_design(
+    execution_id: str,
+    payload: RunPipelineRequest,
+    use_case: Annotated[RunPipeline, Depends(get_run_pipeline)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_permission(Permission.RUN_AGENT))],
+) -> PipelineResponse:
+    """Aprueba el mockup actual y reanuda el pipeline desde el developer (ADR 0019).
+
+    - 409 si la ejecución no está esperando la aprobación de un diseño, si no hay
+      mockup, o si ya hay un pipeline/agente en curso.
+    - 202 con el registro en `status: "running"`: el developer implementa el
+      diseño aprobado. El desenlace se consulta con `GET .../pipeline`.
+    """
+    record = use_case.approve_design(
+        execution_id=execution_id,
+        description=payload.description,
+        project_hint=payload.project_hint,
+        plan_fingerprint=payload.plan_fingerprint,
+        requested_by=principal.principal_id,
+    )
+    return PipelineResponse.from_entity(record)
+
+
+@router.post(
+    "/executions/{execution_id}/pipeline/design/changes",
+    response_model=PipelineResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def request_design_changes(
+    execution_id: str,
+    payload: DesignChangesRequest,
+    use_case: Annotated[RunPipeline, Depends(get_run_pipeline)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_permission(Permission.RUN_AGENT))],
+) -> PipelineResponse:
+    """Pide cambios: el diseñador itera sobre el mockup y se vuelve a pausar (ADR 0019).
+
+    - 409 si la ejecución no espera diseño, si se agotaron las rondas de diseño, o
+      si ya hay un pipeline/agente en curso.
+    - 202 con el registro en `running`: el diseñador está generando la ronda nueva.
+    """
+    record = use_case.request_design_changes(
+        execution_id=execution_id,
+        description=payload.description,
+        project_hint=payload.project_hint,
+        plan_fingerprint=payload.plan_fingerprint,
+        feedback=payload.feedback,
+        requested_by=principal.principal_id,
+    )
+    return PipelineResponse.from_entity(record)
+
+
+@router.post(
+    "/executions/{execution_id}/pipeline/design/skip",
+    response_model=PipelineResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def skip_design(
+    execution_id: str,
+    payload: RunPipelineRequest,
+    use_case: Annotated[RunPipeline, Depends(get_run_pipeline)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_permission(Permission.RUN_AGENT))],
+) -> PipelineResponse:
+    """Salta el diseño y reanuda el pipeline sin mockup (ADR 0019).
+
+    - 409 si la ejecución no espera diseño o si ya hay un pipeline/agente en curso.
+    - 202 con el registro en `running`: el developer implementa sin mockup.
+    """
+    record = use_case.skip_design(
         execution_id=execution_id,
         description=payload.description,
         project_hint=payload.project_hint,
