@@ -72,15 +72,43 @@ async def test_run_delega_en_design_sin_feedback() -> None:
     assert "<h1>" in mockup.html
 
 
+async def test_un_mockup_con_svg_en_linea_es_valido() -> None:
+    """Reproduce el estreno fallido (rama ai/task/830a75c8…): el modelo devuelve un
+    mockup autocontenido con un icono SVG EN LÍNEA cuyo `xmlns` es una URL http.
+
+    Antes, el validador lo tomaba por "recurso externo" y el diseñador se rendía
+    tras el reintento. Un namespace XML no descarga nada: debe aceptarse a la
+    primera, sin reintento.
+    """
+    html_con_svg = (
+        "<!doctype html><html lang='es'><head><style>body{color:#1e2a44}</style></head>"
+        "<body><h1>Entrar</h1>"
+        "<svg width='22' height='22' viewBox='0 0 22 22' fill='none' "
+        "xmlns='http://www.w3.org/2000/svg' aria-hidden='true'>"
+        "<path d='M1 1h20v20H1z' fill='#5ec9b7'/></svg>"
+        "<a href='#'>¿Olvidaste tu contraseña?</a></body></html>"
+    )
+    provider = SequenceLLMProvider([_respuesta_con_html(html_con_svg)])
+    agente = MockupDesignerAgent(provider, model="m", system_prompt="sys")
+
+    mockup = await agente.design(_contexto())
+
+    assert "www.w3.org/2000/svg" in mockup.html
+    assert provider.calls == 1  # aceptado a la primera, sin reintento
+
+
 async def test_un_html_con_script_se_reintenta_y_si_persiste_falla() -> None:
     hostil = _respuesta_con_html("<html><body><script>x()</script></body></html>")
     provider = SequenceLLMProvider([hostil, hostil])
     agente = MockupDesignerAgent(provider, model="m", system_prompt="sys")
 
-    with pytest.raises(RoleAgentError):
+    with pytest.raises(RoleAgentError) as exc:
         await agente.design(_contexto())
     # Reintento único: dos llamadas al modelo antes de rendirse.
     assert provider.calls == 2
+    # El motivo fino viaja en el error, para que la fase lo persista (no un
+    # mensaje genérico): aquí, el rechazo del <script>.
+    assert "script" in str(exc.value).lower()
 
 
 async def test_un_html_con_script_en_el_primer_intento_se_recupera_en_el_reintento() -> None:

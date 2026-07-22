@@ -19,9 +19,18 @@ Qué se rechaza:
 - manejadores de eventos en línea (`onclick=`, `onload=`... cualquier `on*=`),
 - URIs ejecutables (`javascript:`, `vbscript:`) y `data:` capaz de script
   (`data:text/html`, `data:image/svg`, `data:application/...`),
-- cualquier **recurso externo**: un esquema de red (`http:`, `https:`, `ftp:`,
-  `ws:`/`wss:`) o una referencia protocol-relative (`src="//host"`), venga en un
-  atributo o en un `url(...)`/`@import` de CSS.
+- cualquier **recurso externo que se descargue de la red**: una URL de red
+  (`http:`, `https:`, `ftp:`, `ws:`/`wss:`) o protocol-relative (`//host`) en un
+  atributo que **carga** un recurso (`src`, `srcset`, `poster`, `background`,
+  `action`, `formaction`) o en un `url(...)`/`@import` de CSS.
+
+Qué NO se rechaza, a propósito, porque **no descarga nada**: una URL que aparece
+como identificador o destino de navegación —`xmlns="http://www.w3.org/2000/svg"`
+de un `<svg>` en línea, el namespace de `<html>`, un `<a href="https://…">`
+(cuya navegación el sandbox ya bloquea), un comentario o el texto—. Una versión
+anterior rechazaba cualquier `http://` en cualquier posición, y eso convertía un
+SVG en línea —técnica autocontenida y legítima— en un falso "recurso externo":
+un mockup perfectamente seguro no debe caer por declarar un namespace XML.
 """
 
 from __future__ import annotations
@@ -72,15 +81,25 @@ _FORBIDDEN: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"@import\b", re.IGNORECASE), "usa @import de CSS (recurso externo)"),
 )
 
-#: Esquemas de red: cualquiera de ellos delata un recurso externo. Se comprueba
-#: aparte para poder dar un motivo específico.
-_NETWORK_SCHEME = re.compile(r"\b(?:https?|ftp|wss?)\s*:", re.IGNORECASE)
+#: Una URL de RED: un esquema que descarga (`http:`, `https:`, `ftp:`, `ws:`/
+#: `wss:`) o una referencia protocol-relative (`//host`). Solo cuenta como recurso
+#: externo cuando aparece en un contexto que DE VERDAD carga algo (ver abajo): una
+#: URL de red en un `xmlns`, un `<a href>` o el texto no descarga nada.
+_NET = r"(?:(?:https?|ftp|wss?)\s*:|//)"
 
-#: Referencia protocol-relative en un atributo de recurso (`src="//host/x"`).
-_PROTOCOL_RELATIVE = re.compile(
-    r"""(?:src|href|srcset|poster|data|action|formaction|background)\s*=\s*["']?\s*//""",
+#: Atributos que cargan un recurso de la red. **No** incluye `href` (la navegación
+#: de un `<a>` la bloquea el sandbox) ni `xmlns` (un namespace no se descarga); sí
+#: `data`/`action`/`formaction` (envío de formulario) y los de medios. `<object
+#: data=…>`, `<iframe src=…>`, `<link href=…>` ya se rechazan como etiqueta antes.
+_FETCHING_ATTR_URL = re.compile(
+    rf"""\b(?:src|srcset|poster|background|action|formaction)\s*=\s*["']?\s*{_NET}""",
     re.IGNORECASE,
 )
+
+#: `url(...)` de CSS apuntando a la red (background-image, @font-face src, …). Un
+#: `url(#id)` (referencia local, p. ej. un gradiente SVG) o un `url(data:…)` no
+#: entran aquí: no son red.
+_CSS_URL_NET = re.compile(rf"""url\(\s*["']?\s*{_NET}""", re.IGNORECASE)
 
 
 def _has_forbidden_data_uri(html: str) -> bool:
@@ -110,12 +129,10 @@ def validate_mockup_html(html: str) -> str:
         if patron.search(html):
             raise MockupValidationError(f"El mockup {motivo}.")
 
-    if _NETWORK_SCHEME.search(html):
-        raise MockupValidationError("El mockup referencia un recurso externo por red.")
-
-    if _PROTOCOL_RELATIVE.search(html):
+    if _FETCHING_ATTR_URL.search(html) or _CSS_URL_NET.search(html):
         raise MockupValidationError(
-            "El mockup referencia un recurso externo (URL protocol-relative)."
+            "El mockup carga un recurso externo por red (un atributo de recurso o un "
+            "url() de CSS apunta a la red)."
         )
 
     if _has_forbidden_data_uri(html):
