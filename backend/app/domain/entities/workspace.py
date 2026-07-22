@@ -48,10 +48,17 @@ class WorkingTreeState:
     `is_clean` es falso si hay cambios de cualquier tipo. `has_untracked` se
     separa porque un workspace con solo ficheros sin seguimiento parece limpio a
     ojo y no lo está: borrarlo perdería trabajo.
+
+    `dirty_paths` enumera las rutas con cambios, relativas al repositorio, tal
+    y como las da `git status --porcelain`. Puede quedar vacía aunque
+    `is_clean` sea falso (un adaptador que no sabe enumerarlas): quien decida
+    sobre ellas debe tratar esa ausencia como estado desconocido, no como
+    limpieza.
     """
 
     is_clean: bool
     has_untracked: bool
+    dirty_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

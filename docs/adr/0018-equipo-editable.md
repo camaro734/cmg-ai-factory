@@ -79,3 +79,12 @@ este trabajo introduce lo mínimo:
   trabajo pesado con un cerrojo global).
 - La caché de modelos evita golpear las APIs de terceros en cada apertura del
   selector; su TTL corto acota la ventana de desactualización.
+- Persistir en el propio `agent.yaml` tiene un efecto lateral en el checkout de
+  origen: cada reasignación deja el árbol de trabajo con deriva sin confirmar, y
+  el Workspace Manager exigía el origen limpio, así que un cambio legítimo desde
+  la interfaz bloqueaba la creación de workspaces. Desde 2026-07 el guard tolera
+  exactamente esa deriva (`workspace_rules.blocking_dirty_paths`): los worktrees
+  nacen del estado confirmado y no la arrastran. Cualquier otra ruta sucia sigue
+  bloqueando, y ahora el error las nombra. La deriva se reconcilia por el cauce
+  normal de PRs, nunca con un commit del backend (la plataforma mantiene el
+  invariante de no confirmar jamás en `main`).

@@ -92,6 +92,46 @@ def test_no_se_crea_si_el_origen_esta_sucio(
     assert not proyecto_con_workspaces.workspace_path.exists()
 
 
+def test_el_409_de_origen_sucio_nombra_el_fichero(
+    crear_workspace: CreateWorkspace, proyecto_con_workspaces: ProjectMetadata
+) -> None:
+    (proyecto_con_workspaces.local_path / "pendiente.txt").write_text("x", encoding="utf-8")
+
+    with pytest.raises(ConflictError, match="pendiente.txt"):
+        crear_workspace.execute("erp", RAMA, created_by="test-admin")
+
+
+def test_la_deriva_de_un_agent_yaml_del_equipo_no_bloquea(
+    crear_workspace: CreateWorkspace,
+    proyecto_con_workspaces: ProjectMetadata,
+    workspace_git: LocalWorkspaceGit,
+) -> None:
+    """Con git real: un agent.yaml reescrito por la interfaz de equipo (ADR 0018)
+    deja el origen sucio, pero el workspace se crea desde el estado confirmado."""
+    origen = proyecto_con_workspaces.local_path
+    yaml_de_rol = origen / "agents" / "cto" / "agent.yaml"
+    yaml_de_rol.parent.mkdir(parents=True)
+    yaml_de_rol.write_text("provider: anthropic\nmodel: claude-opus-4-8\n", encoding="utf-8")
+    git(origen, "add", "agents/cto/agent.yaml")
+    git(origen, "commit", "-q", "-m", "agente cto")
+
+    yaml_de_rol.write_text("provider: openai\nmodel: gpt-5.5-pro\n", encoding="utf-8")
+
+    estado = workspace_git.working_tree_state(origen)
+    assert estado is not None
+    assert estado.is_clean is False
+    assert estado.dirty_paths == ("agents/cto/agent.yaml",)
+
+    workspace = crear_workspace.execute("erp", RAMA, created_by="test-admin")
+
+    assert workspace.exists
+    # El worktree nace del estado confirmado: no arrastra la deriva.
+    contenido = (workspace.record.path / "agents" / "cto" / "agent.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "anthropic" in contenido
+
+
 def test_no_se_crea_sobre_rama_que_ya_existe(
     crear_workspace: CreateWorkspace, proyecto_con_workspaces: ProjectMetadata
 ) -> None:

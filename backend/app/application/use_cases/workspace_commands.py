@@ -34,6 +34,21 @@ logger = get_logger(__name__)
 
 WORKSPACE_NOT_FOUND = "No existe el workspace solicitado."
 
+SOURCE_DIRTY = "El repositorio de origen tiene cambios sin confirmar: no se crea ningún workspace."
+
+# Cuántas rutas bloqueantes se nombran en el error. Son rutas relativas al
+# repositorio, tal y como las da `git status --porcelain`: nunca absolutas.
+MAX_DIRTY_PATHS_SHOWN = 3
+
+
+def _dirty_source_message(bloqueantes: tuple[str, ...]) -> str:
+    if not bloqueantes:
+        return SOURCE_DIRTY
+    muestra = ", ".join(bloqueantes[:MAX_DIRTY_PATHS_SHOWN])
+    resto = len(bloqueantes) - MAX_DIRTY_PATHS_SHOWN
+    cola = f" y {resto} más" if resto > 0 else ""
+    return f"{SOURCE_DIRTY} Ficheros: {muestra}{cola}."
+
 
 class CreateWorkspace:
     def __init__(
@@ -87,8 +102,17 @@ class CreateWorkspace:
         if estado_origen is None:
             raise ConflictError("No se ha podido determinar el estado del repositorio de origen.")
         if not estado_origen.is_clean:
-            raise ConflictError(
-                "El repositorio de origen tiene cambios sin confirmar: no se crea ningún workspace."
+            # La única deriva tolerada es la de los agent.yaml que reescribe la
+            # interfaz de equipo (ADR 0018): el worktree nace del estado
+            # confirmado y no la arrastra. Un árbol sucio sin rutas enumeradas
+            # es estado desconocido y bloquea igual que siempre.
+            bloqueantes = workspace_rules.blocking_dirty_paths(estado_origen.dirty_paths)
+            if bloqueantes or not estado_origen.dirty_paths:
+                raise ConflictError(_dirty_source_message(bloqueantes))
+            logger.info(
+                "deriva_de_equipo_tolerada",
+                project=project.key.value,
+                paths=list(estado_origen.dirty_paths),
             )
 
         self._git.add_worktree(

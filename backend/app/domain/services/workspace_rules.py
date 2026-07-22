@@ -69,3 +69,21 @@ def is_within(path: Path, root: Path) -> bool:
 
 def is_ai_branch(branch: str | None) -> bool:
     return branch is not None and branch.startswith(AI_BRANCH_PREFIX)
+
+
+# Ficheros que la propia plataforma reescribe en caliente: los `agent.yaml`
+# donde la interfaz de equipo persiste el proveedor y el modelo de cada rol
+# (ADR 0018). Su deriva sin confirmar en el checkout de origen es esperable y
+# no contamina los worktrees, que nacen del estado confirmado.
+TEAM_MANAGED_FILE = re.compile(r"^agents/[a-z0-9_-]+/agent\.yaml$")
+
+
+def blocking_dirty_paths(dirty_paths: tuple[str, ...]) -> tuple[str, ...]:
+    """Rutas sucias que impiden crear un workspace desde el repositorio de origen.
+
+    Tolera únicamente la deriva de los ficheros gestionados por la interfaz de
+    equipo; cualquier otra ruta bloquea. Con la tupla vacía devuelve vacío: la
+    decisión sobre un árbol sucio sin rutas enumeradas (estado desconocido) no
+    es de esta función, sino de quien la llama.
+    """
+    return tuple(ruta for ruta in dirty_paths if not TEAM_MANAGED_FILE.match(ruta))
