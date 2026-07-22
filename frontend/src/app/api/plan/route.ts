@@ -7,6 +7,7 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       description?: string;
       project_hint?: string;
+      visual?: boolean | null;
     };
 
     const description = body.description?.trim();
@@ -22,6 +23,8 @@ export async function POST(request: Request) {
     const plan = await api.createPlan({
       description,
       project_hint: projectHint,
+      // Toggle "Tarea visual" (ADR 0019): null/omitido deja decidir a la heurística.
+      visual: body.visual ?? null,
     });
 
     return NextResponse.json(plan);

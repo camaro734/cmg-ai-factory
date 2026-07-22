@@ -1,0 +1,28 @@
+# Definición declarativa del agente Diseñador (ADR 0019).
+# Ejecuta sobre LLM: lo construye el ProviderResolver y lo implementa
+# MockupDesignerAgent (application/role_agents/designer_agent.py). Ver ADR 0013.
+
+name: designer
+role: designer
+description: >
+  Produce el mockup de una tarea visual antes del developer: un único fichero HTML
+  autocontenido (CSS inline, sin JS ni dependencias externas) que respeta el
+  sistema de diseño, más una nota de decisiones. No escribe código de la aplicación.
+
+# El agente habla con un LLMProvider. Su prompt de sistema —con los tokens del
+# sistema de diseño— vive en agents/designer/prompt.md. Su proveedor/modelo son
+# editables desde la pestaña Equipo como los demás (ADR 0018).
+execution: llm_provider
+provider: anthropic
+model: claude-sonnet-4-6
+
+capabilities:
+  - read_task
+  - produce_mockup
+
+restrictions:
+  - no_code_changes
+  - no_javascript
+  - no_external_resources
+  - no_production_access
+  - no_deployments

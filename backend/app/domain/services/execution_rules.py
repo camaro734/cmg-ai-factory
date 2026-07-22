@@ -47,11 +47,23 @@ ALLOWED_TRANSITIONS: dict[ExecutionStatus, frozenset[ExecutionStatus]] = {
     # El pipeline solo puede acabar de tres maneras (ADR 0014): entrega lista y a
     # la espera de que una persona fusione el Pull Request (`awaiting_approval`),
     # detenido por un veto de seguridad (`security_vetoed`), o fallado. No hay
-    # arista de vuelta: reintentar exige un `work_request_id` nuevo.
+    # arista de vuelta: reintentar exige un `work_request_id` nuevo. Con una tarea
+    # visual (ADR 0019) puede además detenerse en la aprobación del diseño.
     ExecutionStatus.RUNNING_PIPELINE: frozenset(
         {
+            ExecutionStatus.AWAITING_DESIGN_APPROVAL,
             ExecutionStatus.AWAITING_APPROVAL,
             ExecutionStatus.SECURITY_VETOED,
+            ExecutionStatus.FAILED,
+        }
+    ),
+    # Pausa de la fase de diseño (ADR 0019): la persona aprueba, pide cambios o
+    # salta —los tres reanudan el pipeline (`running_pipeline`)—, o un error del
+    # diseñador la deja en `failed`. A diferencia de `awaiting_approval`, la
+    # máquina sí vuelve a entrar: es una pausa, no un final.
+    ExecutionStatus.AWAITING_DESIGN_APPROVAL: frozenset(
+        {
+            ExecutionStatus.RUNNING_PIPELINE,
             ExecutionStatus.FAILED,
         }
     ),

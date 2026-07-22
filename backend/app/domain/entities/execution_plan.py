@@ -108,6 +108,11 @@ class ExecutionPlan:
     # Solo en un plan bloqueado: por qué se bloqueó, lo que decide qué resolución
     # admite (ver `BlockCategory`). `None` en un plan no bloqueado.
     block_category: BlockCategory | None = None
+    # La tarea es visual (interfaz/apariencia): el pipeline insertará la fase de
+    # diseño antes del developer (ADR 0019). Lo decide `planning_rules` (heurística
+    # + override del usuario). No entra en la huella del plan: cambiarla no tiene
+    # impacto de seguridad, solo añade o quita una fase de solo lectura.
+    visual: bool = False
 
     def __post_init__(self) -> None:
         if not self.rationale:

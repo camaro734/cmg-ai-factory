@@ -567,6 +567,7 @@ def get_run_pipeline(
         diff_reader,
         role_agents.security,
         role_agents.reviewer,
+        role_agents.designer,
         publisher,
         provider,
         # El MISMO bloqueo por ejecución y global que el agente y el Command
@@ -582,6 +583,7 @@ def get_run_pipeline(
         agent_max_budget_usd=settings.agent_max_budget_usd,
         delivery_enabled=settings.delivery_enabled,
         max_repairs=settings.pipeline_max_repairs,
+        max_design_rounds=settings.max_design_rounds,
     )
 
 

@@ -84,6 +84,9 @@ function consolidateDescription(base: string, answers: RefinementAnswer[]): stri
 export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
   const [project, setProject] = useState(projects[0]?.key ?? "");
   const [description, setDescription] = useState("");
+  // Toggle "Tarea visual" (ADR 0019): al marcarlo, se fuerza la fase de diseño;
+  // sin marcar, la heurística del planner decide.
+  const [visualTask, setVisualTask] = useState(false);
   const [plan, setPlan] = useState<ExecutionPlan | null>(null);
   // Nota de lo que quedó pendiente tras un troceo del bloqueo (ADR 0016).
   const [resolutionPendingNote, setResolutionPendingNote] = useState<string | null>(null);
@@ -167,6 +170,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
         body: JSON.stringify({
           description: finalDescription,
           project_hint: project,
+          visual: visualTask ? true : null,
         }),
       });
 
@@ -344,6 +348,9 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           risk: plan.risk,
           confirmed: plan.risk === "high" ? highRiskConfirmed : undefined,
           confirmation_phrase: plan.risk === "high" ? highRiskPhrase : undefined,
+          // Tarea visual (ADR 0019): se reenvía el valor ya decidido en el plan,
+          // para que el servidor lo recalcule igual y persista la fase de diseño.
+          visual: plan.visual,
         }),
       });
 
@@ -379,7 +386,11 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
       const planResponse = await fetch("/api/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description, project_hint: project }),
+        body: JSON.stringify({
+          description,
+          project_hint: project,
+          visual: visualTask ? true : null,
+        }),
       });
       const planResult = (await planResponse.json()) as ExecutionPlan | { error: string };
       if (!planResponse.ok) {
@@ -406,6 +417,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           risk: fresh.risk,
           confirmed: fresh.risk === "high" ? highRiskConfirmed : undefined,
           confirmation_phrase: fresh.risk === "high" ? highRiskPhrase : undefined,
+          visual: fresh.visual,
         }),
       });
       const result = (await response.json()) as ExecutePipelineResult | { error: string };
@@ -477,6 +489,19 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
               required
             />
           </div>
+
+          <label className="task-planner__visual-toggle" htmlFor="visual-task">
+            <input
+              id="visual-task"
+              type="checkbox"
+              checked={visualTask}
+              onChange={(event) => setVisualTask(event.target.checked)}
+            />
+            <span>
+              Tarea visual: genera un mockup aprobable antes de programar. Si no lo marcas, la
+              fábrica lo deduce del texto.
+            </span>
+          </label>
 
           <div className="form-actions">
             <button type="submit" className="button" disabled={busy}>
@@ -561,6 +586,15 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
                   {RISK_LABELS[plan.risk] ?? plan.risk}
                 </span>
               </div>
+
+              {plan.visual ? (
+                <div className="plan-result__meta-item">
+                  <span className="plan-result__meta-label">Diseño</span>
+                  <span className="badge badge--accent">
+                    Tarea visual: incluye fase de diseño
+                  </span>
+                </div>
+              ) : null}
 
               <div className="plan-result__meta-item">
                 <span className="plan-result__meta-label">Aprobación humana</span>
@@ -709,6 +743,15 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           retryingAsNew={retryingPipeline}
           retryError={retryPipelineError}
           isAdmin={isAdmin}
+          designPlanContext={
+            plan
+              ? {
+                  description,
+                  planFingerprint: plan.plan_fingerprint,
+                  projectHint: plan.project,
+                }
+              : null
+          }
         />
       ) : null}
 

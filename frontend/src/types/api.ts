@@ -38,6 +38,8 @@ export interface ExecutionPlan {
   classification_rule: string;
   /** Categoría del bloqueo si el plan está bloqueado; null si no (ADR 0016). */
   block_category: "secret_mutation" | "frontier" | null;
+  /** La tarea es visual: el pipeline insertará la fase de diseño (ADR 0019). */
+  visual: boolean;
   plan_fingerprint: string;
 }
 
@@ -163,6 +165,8 @@ export interface RefineRequestBody {
 export interface PlanRequest {
   description: string;
   project_hint: string;
+  /** Toggle "Tarea visual" (ADR 0019): null/omitido = heurística; true/false la fuerza. */
+  visual?: boolean | null;
 }
 
 export interface CreateExecutionRequest {
@@ -173,6 +177,8 @@ export interface CreateExecutionRequest {
   /** Desbloqueo por administrador (ADR 0016). Requiere permiso y justificación. */
   unblocked?: boolean;
   unblock_justification?: string;
+  /** Toggle "Tarea visual" (ADR 0019): el servidor recalcula el valor autoritativo. */
+  visual?: boolean | null;
 }
 
 export interface ResolveBlockBody {
@@ -352,9 +358,37 @@ export type PipelinePhaseStatus =
 /** Estado global del pipeline; refleja el de la ejecución que lo lleva. */
 export type PipelineStatus =
   | "running"
+  | "awaiting_design_approval"
   | "awaiting_approval"
   | "security_vetoed"
   | "failed";
+
+/** Estado de la fase de diseño de una tarea visual (ADR 0019). */
+export type DesignStatus =
+  | "running"
+  | "awaiting_approval"
+  | "approved"
+  | "skipped"
+  | "failed";
+
+/** Una ronda de la fase de diseño y su mockup (ADR 0019). El `mockup_html` viene
+ * ya validado por el backend; aun así se renderiza SIEMPRE en un iframe sandbox. */
+export interface DesignRound {
+  round: number;
+  mockup_html: string;
+  notes: string;
+  feedback: string | null;
+  created_at: string | null;
+}
+
+/** La fase de diseño de una tarea visual, con sus rondas (ADR 0019). */
+export interface DesignPhase {
+  status: DesignStatus;
+  approved_round: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  rounds: DesignRound[];
+}
 
 export interface PipelinePhase {
   name: PipelinePhaseName;
@@ -421,6 +455,8 @@ export interface Pipeline {
   resolved_attempt: number | null;
   /** Coste acumulado (presupuesto asignado al developer, inicial + correcciones). */
   budget_usd: number;
+  /** Fase de diseño de una tarea visual (ADR 0019); null en una tarea no visual. */
+  design: DesignPhase | null;
 }
 
 /** Cuerpo de `POST /api/v1/executions/{id}/pipeline`. La descripción se reenvía
@@ -430,6 +466,12 @@ export interface StartPipelineRequest {
   description: string;
   plan_fingerprint: string;
   project_hint?: string | null;
+}
+
+/** Cuerpo de `POST .../pipeline/design/changes` (ADR 0019): añade el feedback libre
+ * con el que el diseñador itera el mockup. */
+export interface DesignChangesRequest extends StartPipelineRequest {
+  feedback: string;
 }
 
 // --- Proveedores de IA (administración) -------------------------------

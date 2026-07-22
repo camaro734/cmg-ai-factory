@@ -227,6 +227,13 @@ class Settings(BaseSettings):
     # NUNCA entra al bucle, tenga el valor que tenga (ADR 0015).
     pipeline_max_repairs: int = 2
 
+    # Tope de rondas de diseño de una tarea visual (ADR 0019): el mockup inicial
+    # más las iteraciones por petición de cambios. Por defecto **3**. Agotadas, la
+    # persona solo puede aprobar o saltar. El máximo duro es 5: cada ronda gasta
+    # una invocación del diseñador. `0` no desactiva la fase (una tarea visual
+    # siempre genera el mockup inicial), pero impide pedir cambios.
+    max_design_rounds: int = 3
+
     # --- Ejecuciones en segundo plano (fase 1) ------------------------------
 
     # Interruptor del lanzamiento en segundo plano del agente. Por defecto
@@ -579,6 +586,14 @@ class Settings(BaseSettings):
         """
         if not 0 <= value <= 5:
             raise ValueError("AFA_PIPELINE_MAX_REPAIRS debe estar entre 0 y 5.")
+        return value
+
+    @field_validator("max_design_rounds")
+    @classmethod
+    def _design_rounds_within_bounds(cls, value: int) -> int:
+        """Acota las rondas de diseño a [0, 5] (ADR 0019). El techo es duro."""
+        if not 0 <= value <= 5:
+            raise ValueError("AFA_MAX_DESIGN_ROUNDS debe estar entre 0 y 5.")
         return value
 
     @field_validator("command_runner_path")

@@ -115,10 +115,14 @@ def test_get_team_returns_real_catalog(
     response = team_app.client.get("/api/v1/team", headers=_auth(Role.ADMIN, api_keys))
     assert response.status_code == 200
     roles = {r["role"]: r for r in response.json()["roles"]}
-    assert set(roles) == {"cto", "developer", "qa", "reviewer", "security"}
+    assert set(roles) == {"cto", "developer", "qa", "reviewer", "security", "designer"}
     assert roles["reviewer"]["provider"] == "gemini"
     assert roles["security"]["provider"] == "openai"
     assert roles["qa"]["provider"] == "kimi"
+    # El Diseñador (ADR 0019) sale solo del catálogo real, editable como los demás.
+    assert roles["designer"]["provider"] == "anthropic"
+    assert roles["designer"]["provider_locked"] is False
+    assert roles["designer"]["execution"] == "llm_provider"
     assert roles["developer"]["provider_locked"] is True
     assert roles["reviewer"]["provider_locked"] is False
     assert roles["developer"]["execution"] == "claude_code_adapter"

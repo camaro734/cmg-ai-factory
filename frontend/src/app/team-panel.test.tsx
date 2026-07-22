@@ -41,6 +41,19 @@ function teamResponse(): TeamResponse {
         phase: "developer",
         pipelines_participated: 3,
       }),
+      role({
+        role: "designer",
+        name: "Diseñador",
+        title: "Diseño de interfaz",
+        description: "Produce el mockup de una tarea visual.",
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        execution: "llm_provider",
+        provider_locked: false,
+        writesCode: false,
+        phase: null,
+        pipelines_participated: null,
+      }),
       role({}),
     ],
     total_pipelines: 4,
@@ -118,6 +131,15 @@ describe("TeamPanel", () => {
     expect(screen.getByText("gemini-3.1-pro-preview")).toBeInTheDocument();
     // Sin admin no hay edición.
     expect(screen.queryByRole("button", { name: "Editar" })).not.toBeInTheDocument();
+  });
+
+  it("pinta la tarjeta del Diseñador desde el catálogo real (ADR 0019)", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(routeFetch());
+
+    render(<TeamPanel />);
+
+    expect(await screen.findByText("Diseñador")).toBeInTheDocument();
+    expect(screen.getByText("Diseño de interfaz")).toBeInTheDocument();
   });
 
   it("muestra la participación reciente en pipelines", async () => {

@@ -60,6 +60,10 @@ class RoleAgentContext:
     project: ProjectKey | None = None
     diff: str | None = None
     verifications: tuple[VerificationOutcome, ...] = ()
+    #: Resumen ya seguro del diseño aprobado, para que el revisor pueda mencionarlo
+    #: ("diseño aprobado en la ronda N", ADR 0019). `None` si la tarea no tuvo fase
+    #: de diseño. Vocabulario nuestro, nunca la petición del usuario.
+    design_summary: str | None = None
 
 
 # --- Resultado del CTO: descomposición en tareas concretas ------------------
@@ -91,6 +95,10 @@ class ProposedTask:
     type: TaskType
     estimated_risk: RiskLevel
     description: str
+    # Estimación del CTO de si la tarea es visual (interfaz/apariencia, ADR 0019).
+    # Informativa, como `estimated_risk`: el planner determinista re-evalúa la
+    # descripción y tiene la última palabra sobre `visual`.
+    visual: bool = False
 
     def __post_init__(self) -> None:
         if not self.description.strip():
@@ -421,6 +429,31 @@ class ReviewReport:
             raise DomainValidationError("El informe del revisor no puede estar vacío.")
 
 
+# --- Resultado del diseñador: el mockup HTML + su nota de diseño -------------
+
+
+@dataclass(frozen=True, slots=True)
+class HtmlMockup:
+    """Mockup que produce el Diseñador (ADR 0019): un único HTML autocontenido.
+
+    `html` es un documento HTML completo con CSS inline, **sin JS ni
+    dependencias externas**, ya validado por `mockup_safety`: no contiene
+    `<script>`, ni manejadores `on*`, ni recursos externos. `notes` es la nota
+    breve de decisiones de diseño. El HTML es un artefacto —como el markdown del
+    revisor—, no un contrato entre fases; se envuelve aquí para garantizar que
+    ninguno de los dos está vacío.
+    """
+
+    html: str
+    notes: str
+
+    def __post_init__(self) -> None:
+        if not self.html.strip():
+            raise DomainValidationError("Un mockup necesita un documento HTML.")
+        if not self.notes.strip():
+            raise DomainValidationError("Un mockup necesita una nota de decisiones de diseño.")
+
+
 # --- El puerto ---------------------------------------------------------------
 
 
@@ -504,3 +537,38 @@ class BlockResolver(ABC):
     @abstractmethod
     async def resolve_block(self, context: BlockedPlanContext) -> BlockResolution:
         """Devuelve el motivo en lenguaje de negocio y entre 1 y 3 opciones."""
+
+
+#: Tope de rondas de diseño (mockup inicial + iteraciones por petición de cambios)
+#: antes de que solo quepa aprobar o saltar. Configurable (`AFA_MAX_DESIGN_ROUNDS`),
+#: pequeño por defecto: cada ronda gasta una invocación del modelo (ADR 0019).
+MAX_DESIGN_ROUNDS = 3
+
+
+class MockupDesigner(ABC):
+    """Produce un mockup HTML y lo itera con el feedback del humano (ADR 0019).
+
+    Es una capacidad **aparte** de `RoleAgent.run`: el Diseñador la implementa
+    junto a `RoleAgent[HtmlMockup]`, igual que el CTO implementa `RequestRefiner`
+    además de la descomposición. Como el resto de agentes de rol, es de **solo
+    lectura**: lee la descripción de la tarea (y opcionalmente el mockup anterior
+    y el feedback de cambios) y devuelve un `HtmlMockup` ya validado. No escribe
+    código ni toca el workspace; su única ventana al mundo es un `LLMProvider`.
+    """
+
+    @abstractmethod
+    async def design(
+        self,
+        context: RoleAgentContext,
+        *,
+        feedback: str | None = None,
+        previous_html: str | None = None,
+        project_briefing: str | None = None,
+    ) -> HtmlMockup:
+        """Devuelve un mockup para la tarea del contexto.
+
+        `feedback` es la petición de cambios del humano (vacío en la primera
+        ronda). `previous_html` es el mockup de la ronda anterior sobre el que
+        iterar. `project_briefing` es un resumen ya seguro del proyecto (stack,
+        capacidades) para que el mockup encaje; `None` si no se conoce.
+        """

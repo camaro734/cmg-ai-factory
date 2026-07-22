@@ -23,6 +23,9 @@ from typing import Any
 from app.core.logging import get_logger
 from app.domain.entities.agent_run import WorkspaceChanges
 from app.domain.entities.pipeline import (
+    DesignPhase,
+    DesignRound,
+    DesignStatus,
     PipelinePhaseName,
     PipelinePhaseResult,
     PipelinePhaseStatus,
@@ -260,6 +263,7 @@ def _to_dict(record: PipelineRun) -> dict[str, object]:
         "repairs": [_repair_to_dict(r) for r in record.repairs],
         "resolved_attempt": record.resolved_attempt,
         "budget_usd": record.budget_usd,
+        "design": _design_to_dict(record.design),
     }
 
 
@@ -303,6 +307,7 @@ def _from_dict(datos: dict[str, Any]) -> PipelineRun:
         repairs=_repairs_from(datos.get("repairs")),
         resolved_attempt=(None if resolved is None else int(resolved)),
         budget_usd=float(datos.get("budget_usd", 0.0)),
+        design=_design_from(datos.get("design")),
     )
 
 
@@ -331,6 +336,49 @@ def _changes_from(value: object) -> WorkspaceChanges | None:
         lines_removed=int(value.get("lines_removed", 0)),
         paths=tuple(str(ruta) for ruta in value.get("paths", ())),
         paths_truncated=bool(value.get("paths_truncated", False)),
+    )
+
+
+def _design_to_dict(design: DesignPhase | None) -> dict[str, object] | None:
+    if design is None:
+        return None
+    return {
+        "status": design.status.value,
+        "approved_round": design.approved_round,
+        "started_at": None if design.started_at is None else design.started_at.isoformat(),
+        "finished_at": None if design.finished_at is None else design.finished_at.isoformat(),
+        "rounds": [
+            {
+                "round": r.round,
+                "mockup_html": r.mockup_html,
+                "notes": r.notes,
+                "feedback": r.feedback,
+                "created_at": None if r.created_at is None else r.created_at.isoformat(),
+            }
+            for r in design.rounds
+        ],
+    }
+
+
+def _design_from(value: object) -> DesignPhase | None:
+    if not isinstance(value, dict):
+        return None
+    aprobada = value.get("approved_round")
+    return DesignPhase(
+        status=DesignStatus(str(value["status"])),
+        rounds=tuple(
+            DesignRound(
+                round=int(r["round"]),
+                mockup_html=str(r["mockup_html"]),
+                notes=str(r["notes"]),
+                feedback=_str_or_none(r.get("feedback")),
+                created_at=_datetime_or_none(r.get("created_at")),
+            )
+            for r in value.get("rounds", ())
+        ),
+        approved_round=(None if aprobada is None else int(aprobada)),
+        started_at=_datetime_or_none(value.get("started_at")),
+        finished_at=_datetime_or_none(value.get("finished_at")),
     )
 
 

@@ -96,6 +96,7 @@ def create_execution(
         # La autoría sale de la credencial, no del cuerpo de la petición.
         created_by=principal.principal_id,
         unblocked=payload.unblocked,
+        visual=payload.visual,
     )
     return ExecutionResponse.from_entity(execution)
 

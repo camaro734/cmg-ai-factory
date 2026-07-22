@@ -1,0 +1,99 @@
+"""Agente Diseñador: produce el mockup HTML de una tarea visual (ADR 0019).
+
+Es un agente de rol sobre LLM (ADR 0013): recibe la descripción de la tarea (y,
+al iterar, el mockup anterior y el feedback de la persona) y devuelve un
+`HtmlMockup` —un único HTML autocontenido ya validado por `mockup_safety`— más
+una nota de decisiones de diseño. No escribe código de la aplicación ni toca el
+workspace; su única ventana al mundo es un `LLMProvider`.
+
+Como el CTO, valida su salida y **reintenta una vez** ante una respuesta ilegible
+—incluido un HTML que no pase la validación de seguridad—; agotado el reintento
+lanza `RoleAgentError`. Nunca se acepta un mockup no validado.
+"""
+
+from __future__ import annotations
+
+from app.core.logging import get_logger
+from app.domain.entities.agent import AgentRole
+from app.domain.ports.llm_provider import LLMProvider, Message
+from app.domain.ports.role_agent import (
+    HtmlMockup,
+    MockupDesigner,
+    RoleAgent,
+    RoleAgentContext,
+    RoleAgentError,
+)
+from app.domain.services import role_agent_rules
+from app.domain.services.role_agent_rules import RoleAgentParseError
+
+logger = get_logger(__name__)
+
+_CORRECCION = (
+    "Tu respuesta anterior no era un mockup válido: recuerda que debes devolver un "
+    "único documento HTML autocontenido, con el CSS inline, SIN <script>, SIN "
+    "manejadores on*, y SIN recursos externos (nada de http://, //host, <link>, "
+    "<iframe> ni URIs data: ejecutables). Antes del HTML, escribe una nota breve "
+    "de tus decisiones de diseño."
+)
+
+
+class MockupDesignerAgent(RoleAgent[HtmlMockup], MockupDesigner):
+    """Diseñador: genera y itera el mockup de una tarea visual.
+
+    `run` (contrato `RoleAgent`) es la generación inicial sin feedback; `design`
+    (contrato `MockupDesigner`) añade el feedback de cambios y el mockup anterior
+    para iterar. Ambos comparten el mismo `LLMProvider`, prompt de sistema y
+    patrón de validación con un único reintento.
+    """
+
+    role = AgentRole.DESIGNER
+
+    def __init__(self, provider: LLMProvider, *, model: str, system_prompt: str) -> None:
+        self._provider = provider
+        self._model = model
+        self._system_prompt = system_prompt
+
+    async def run(self, context: RoleAgentContext) -> HtmlMockup:
+        return await self.design(context)
+
+    async def design(
+        self,
+        context: RoleAgentContext,
+        *,
+        feedback: str | None = None,
+        previous_html: str | None = None,
+        project_briefing: str | None = None,
+    ) -> HtmlMockup:
+        mensajes = role_agent_rules.build_designer_messages(
+            self._system_prompt,
+            context,
+            feedback=feedback,
+            previous_html=previous_html,
+            project_briefing=project_briefing,
+        )
+
+        mockup = await self._try_design(mensajes)
+        if mockup is not None:
+            return mockup
+
+        # Un único reintento, recordándole el formato y las prohibiciones.
+        logger.info("disenador_reintento", work_request_id=context.request.id)
+        reintento = [*mensajes, Message(role="user", content=_CORRECCION)]
+        mockup = await self._try_design(reintento)
+        if mockup is not None:
+            return mockup
+
+        raise RoleAgentError("El diseñador no ha devuelto un mockup válido tras el reintento.")
+
+    async def _try_design(self, mensajes: list[Message]) -> HtmlMockup | None:
+        """Pide un mockup y lo valida; `None` si la respuesta no es utilizable.
+
+        Un HTML que no pasa `mockup_safety` (un `<script>`, un recurso externo)
+        cuenta como respuesta inválida, igual que un JSON mal formado en el CTO:
+        se reintenta o se rinde, nunca se acepta.
+        """
+        resultado = await self._provider.complete(mensajes, model=self._model)
+        try:
+            return role_agent_rules.parse_designer_mockup(resultado.content)
+        except RoleAgentParseError:
+            return None

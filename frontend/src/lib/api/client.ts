@@ -10,6 +10,7 @@ import type {
   CreateExecutionRequest,
   Delivery,
   DeliveryDecision,
+  DesignChangesRequest,
   DeployRun,
   Execution,
   ExecutionListResponse,
@@ -213,6 +214,23 @@ export const api = {
     ),
   getPipeline: (executionId: string) =>
     get<Pipeline>(`/api/v1/executions/${encodeURIComponent(executionId)}/pipeline`),
+  // Aprobación de la fase de diseño (ADR 0019). El mockup se aprueba, se piden
+  // cambios (el diseñador itera) o se salta; los tres reanudan el pipeline.
+  approveDesign: (executionId: string, payload: StartPipelineRequest) =>
+    post<Pipeline>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline/design/approve`,
+      payload,
+    ),
+  requestDesignChanges: (executionId: string, payload: DesignChangesRequest) =>
+    post<Pipeline>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline/design/changes`,
+      payload,
+    ),
+  skipDesign: (executionId: string, payload: StartPipelineRequest) =>
+    post<Pipeline>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline/design/skip`,
+      payload,
+    ),
   // Entrega: commit, push y Pull Request. Todo en el servidor; la credencial de
   // GitHub nunca llega al navegador.
   deliverExecution: (executionId: string) =>

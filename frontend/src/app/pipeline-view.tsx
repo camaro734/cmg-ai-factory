@@ -6,6 +6,7 @@ import { DeployView } from "@/app/deploy-view";
 import { formatDuration } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
 import type {
+  DesignPhase,
   Pipeline,
   PipelinePhase,
   PipelinePhaseName,
@@ -15,6 +16,16 @@ import type {
   Verification,
   WorkspaceChanges,
 } from "@/types/api";
+
+/** Lo que necesitan los endpoints de aprobación de diseño (ADR 0019): la
+ * descripción y la huella del plan que el cliente conserva (el backend no las
+ * persiste). Sin esto, la fase de diseño se muestra pero no puede aprobarse desde
+ * aquí (p. ej. una ejecución recuperada de "recientes"). */
+export interface DesignPlanContext {
+  description: string;
+  planFingerprint: string;
+  projectHint: string | null;
+}
 
 const POLL_INTERVAL_MS = 2500;
 
@@ -45,6 +56,7 @@ const PHASE_STATUS_LABELS: Record<PipelinePhaseStatus, string> = {
 
 const PIPELINE_STATUS_LABELS: Record<string, string> = {
   running: "En curso",
+  awaiting_design_approval: "Esperando aprobación del diseño",
   awaiting_approval: "Esperando aprobación",
   security_vetoed: "Vetado por seguridad",
   failed: "Fallido",
@@ -56,6 +68,8 @@ const TERMINAL_STATUSES = new Set(["awaiting_approval", "security_vetoed", "fail
 
 function pipelineStatusBadgeClass(status: string): string {
   switch (status) {
+    case "awaiting_design_approval":
+      return "badge badge--accent";
     case "awaiting_approval":
       return "badge badge--accent";
     case "security_vetoed":
@@ -140,6 +154,9 @@ interface PipelineViewProps {
   retryError?: string | null;
   /** Solo un administrador aprueba o rechaza la entrega (ADR 0017). */
   isAdmin?: boolean;
+  /** Descripción + huella del plan, para aprobar/iterar/saltar el diseño de una
+   * tarea visual (ADR 0019). Ausente cuando la tarea no se lanzó desde aquí. */
+  designPlanContext?: DesignPlanContext | null;
 }
 
 /**
@@ -160,6 +177,7 @@ export function PipelineView({
   retryingAsNew = false,
   retryError = null,
   isAdmin = false,
+  designPlanContext = null,
 }: PipelineViewProps) {
   const [pipeline, setPipeline] = useState<Pipeline | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -299,6 +317,17 @@ export function PipelineView({
         </div>
       ) : null}
 
+      {pipeline.design ? (
+        <DesignSection
+          design={pipeline.design}
+          executionId={executionId}
+          isAdmin={isAdmin}
+          awaiting={pipeline.status === "awaiting_design_approval"}
+          planContext={designPlanContext}
+          onUpdated={setPipeline}
+        />
+      ) : null}
+
       <div className="pipeline__timeline">
         {pipeline.phases.map((phase, index) => (
           <PhaseRow key={phase.name} pipeline={pipeline} phase={phase} index={index} />
@@ -374,6 +403,190 @@ export function PipelineView({
     </section>
     {deployId ? <DeployView deployId={deployId} /> : null}
     </>
+  );
+}
+
+const DESIGN_STATUS_LABELS: Record<string, string> = {
+  running: "Generando el mockup…",
+  awaiting_approval: "Esperando tu aprobación",
+  approved: "Diseño aprobado",
+  skipped: "Diseño saltado",
+  failed: "El diseñador falló",
+};
+
+/**
+ * Fase de diseño de una tarea visual (ADR 0019). Muestra el mockup de la ronda
+ * actual en un `<iframe sandbox>` estricto —sin scripts, sin formularios activos,
+ * sin navegación—: aunque el HTML ya se validó en el backend, el aislamiento del
+ * iframe es la barrera real. Cuando el pipeline espera aprobación, ofrece aprobar,
+ * pedir cambios (texto libre → el diseñador itera) o saltar el diseño.
+ */
+function DesignSection({
+  design,
+  executionId,
+  isAdmin,
+  awaiting,
+  planContext,
+  onUpdated,
+}: {
+  design: DesignPhase;
+  executionId: string;
+  isAdmin: boolean;
+  awaiting: boolean;
+  planContext: DesignPlanContext | null;
+  onUpdated: (pipeline: Pipeline) => void;
+}) {
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState<null | "approve" | "changes" | "skip">(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const current = design.rounds.length > 0 ? design.rounds[design.rounds.length - 1] : null;
+
+  const act = useCallback(
+    async (action: "approve" | "changes" | "skip") => {
+      if (!planContext) {
+        return;
+      }
+      if (action === "changes" && !feedback.trim()) {
+        setError("Describe los cambios que quieres en el diseño.");
+        return;
+      }
+      setBusy(action);
+      setError(null);
+      try {
+        const body: Record<string, unknown> = {
+          description: planContext.description,
+          project_hint: planContext.projectHint,
+          plan_fingerprint: planContext.planFingerprint,
+        };
+        if (action === "changes") {
+          body.feedback = feedback.trim();
+        }
+        const response = await fetch(
+          `/api/executions/${encodeURIComponent(executionId)}/pipeline/design/${action}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+        );
+        const result = (await response.json()) as Pipeline | { error: string };
+        if (!response.ok) {
+          throw new Error(
+            "error" in result && result.error
+              ? result.error
+              : "No se ha podido continuar con el diseño.",
+          );
+        }
+        setFeedback("");
+        onUpdated(result as Pipeline);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : "Ha ocurrido un error.");
+      } finally {
+        setBusy(null);
+      }
+    },
+    [planContext, feedback, executionId, onUpdated],
+  );
+
+  return (
+    <section className="design-panel" aria-labelledby="design-heading">
+      <div className="panel__header">
+        <div className="panel__title-group">
+          <h3 id="design-heading">Diseño</h3>
+          <p className="panel__subtitle">
+            {design.status === "approved" && design.approved_round !== null
+              ? `Aprobado en la ronda ${design.approved_round} de ${design.rounds.length}.`
+              : `Mockup de la interfaz antes de implementar (ronda ${design.rounds.length}).`}
+          </p>
+        </div>
+        <span className="badge badge--accent">
+          {DESIGN_STATUS_LABELS[design.status] ?? design.status}
+        </span>
+      </div>
+
+      {current ? (
+        <>
+          <iframe
+            className="design-mockup"
+            title="Mockup del diseño"
+            sandbox=""
+            srcDoc={current.mockup_html}
+          />
+          {current.notes ? <p className="design-panel__notes">{current.notes}</p> : null}
+          {current.feedback ? (
+            <p className="design-panel__notes design-panel__notes--feedback">
+              Cambios pedidos en esta ronda: {current.feedback}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <p className="plan-result__hint">Generando el mockup…</p>
+      )}
+
+      {awaiting && !isAdmin ? (
+        <p className="alert alert--warning" role="note">
+          El diseño está listo. Un administrador debe aprobarlo, pedir cambios o saltarlo.
+        </p>
+      ) : null}
+
+      {awaiting && isAdmin && !planContext ? (
+        <p className="alert alert--warning" role="note">
+          Para aprobar, pedir cambios o saltar el diseño, hazlo desde el planificador donde
+          lanzaste la tarea (la descripción vive en el cliente, no se persiste).
+        </p>
+      ) : null}
+
+      {awaiting && isAdmin && planContext ? (
+        <div className="design-panel__actions">
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button button--accent"
+              onClick={() => act("approve")}
+              disabled={busy !== null}
+            >
+              {busy === "approve" ? "Aprobando…" : "Aprobar diseño"}
+            </button>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => act("skip")}
+              disabled={busy !== null}
+            >
+              {busy === "skip" ? "Saltando…" : "Saltar diseño"}
+            </button>
+          </div>
+          <label className="form-field" htmlFor="design-feedback">
+            <span>Pedir cambios</span>
+            <textarea
+              id="design-feedback"
+              value={feedback}
+              onChange={(event) => setFeedback(event.target.value)}
+              rows={3}
+              placeholder="Describe qué cambiar del mockup y el diseñador lo iterará…"
+              disabled={busy !== null}
+            />
+          </label>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => act("changes")}
+              disabled={busy !== null || !feedback.trim()}
+            >
+              {busy === "changes" ? "Enviando…" : "Pedir cambios"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div className="alert alert--error alert--spaced" role="alert">
+          {error}
+        </div>
+      ) : null}
+    </section>
   );
 }
 

@@ -1456,6 +1456,62 @@ a:hover {
   max-height: 20rem;
 }
 
+/* --- Fase de diseño de una tarea visual (ADR 0019) ---------------------- */
+
+.design-panel {
+  border: 1px solid var(--color-accent, var(--color-border));
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  margin-top: var(--space-4);
+  margin-bottom: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  background: var(--color-accent-soft, var(--color-surface-sunken));
+}
+
+/* El mockup se aísla en un iframe con sandbox estricto (ADR 0019). El marco es
+ * de solo lectura: el sandbox impide scripts, formularios y navegación. */
+.design-mockup {
+  width: 100%;
+  height: 32rem;
+  max-height: 70vh;
+  border: 1px solid var(--color-border-strong, var(--color-border));
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+}
+
+.design-panel__notes {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  margin: 0;
+}
+
+.design-panel__notes--feedback {
+  font-style: italic;
+}
+
+.design-panel__actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.task-planner__visual-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  margin-bottom: var(--space-4);
+  cursor: pointer;
+}
+
+.task-planner__visual-toggle input {
+  margin-top: 0.2rem;
+  flex-shrink: 0;
+}
+
 /* Resolución de bloqueos (ADR 0016). */
 .plan-result__blocked {
   display: flex;

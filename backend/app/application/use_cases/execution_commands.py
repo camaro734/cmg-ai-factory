@@ -116,12 +116,17 @@ class CreateExecution(_ExecutionCommand):
         created_by: str,
         *,
         unblocked: bool = False,
+        visual: bool | None = None,
     ) -> Execution:
         # WorkRequest valida id y descripción; lanza DomainValidationError (422).
+        # `visual` es la preferencia del usuario (ADR 0019): el servidor recalcula
+        # el valor autoritativo con la heurística del planner y lo persiste; no se
+        # confía en el cliente para ello.
         request = WorkRequest(
             id=work_request_id,
             description=description,
             project_hint=project_hint,
+            visual_override=visual,
         )
 
         execution_id = execution_rules.build_execution_id(request.id)
@@ -185,6 +190,7 @@ class CreateExecution(_ExecutionCommand):
             created_by=created_by,
             updated_at=ahora,
             unblocked=unblocked,
+            visual=plan.visual,
         )
 
         try:

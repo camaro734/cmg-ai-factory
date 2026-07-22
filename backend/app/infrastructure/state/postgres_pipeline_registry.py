@@ -19,6 +19,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.logging import get_logger
 from app.domain.entities.agent_run import WorkspaceChanges
 from app.domain.entities.pipeline import (
+    DesignPhase,
+    DesignRound,
+    DesignStatus,
     PipelinePhaseName,
     PipelinePhaseResult,
     PipelinePhaseStatus,
@@ -131,7 +134,51 @@ def _to_model(record: PipelineRun) -> PipelineRunModel:
         repairs=[_repair_to_dict(r) for r in record.repairs],
         resolved_attempt=record.resolved_attempt,
         budget_usd=record.budget_usd,
+        design=_design_to_dict(record.design),
         record_version=RECORD_VERSION,
+    )
+
+
+def _design_to_dict(design: DesignPhase | None) -> dict[str, Any] | None:
+    if design is None:
+        return None
+    return {
+        "status": design.status.value,
+        "approved_round": design.approved_round,
+        "started_at": None if design.started_at is None else design.started_at.isoformat(),
+        "finished_at": None if design.finished_at is None else design.finished_at.isoformat(),
+        "rounds": [
+            {
+                "round": r.round,
+                "mockup_html": r.mockup_html,
+                "notes": r.notes,
+                "feedback": r.feedback,
+                "created_at": None if r.created_at is None else r.created_at.isoformat(),
+            }
+            for r in design.rounds
+        ],
+    }
+
+
+def _design_from(value: object) -> DesignPhase | None:
+    if not isinstance(value, dict):
+        return None
+    aprobada = value.get("approved_round")
+    return DesignPhase(
+        status=DesignStatus(str(value["status"])),
+        rounds=tuple(
+            DesignRound(
+                round=int(r["round"]),
+                mockup_html=str(r["mockup_html"]),
+                notes=str(r["notes"]),
+                feedback=(None if r.get("feedback") is None else str(r["feedback"])),
+                created_at=aware_or_none(_parse(r.get("created_at"))),
+            )
+            for r in value.get("rounds", ())
+        ),
+        approved_round=(None if aprobada is None else int(aprobada)),
+        started_at=aware_or_none(_parse(value.get("started_at"))),
+        finished_at=aware_or_none(_parse(value.get("finished_at"))),
     )
 
 
@@ -250,6 +297,7 @@ def _to_entity(model: PipelineRunModel) -> PipelineRun | None:
             repairs=_repairs_from(model.repairs),
             resolved_attempt=(None if resolved is None else int(resolved)),
             budget_usd=float(model.budget_usd or 0.0),
+            design=_design_from(model.design),
         )
     except (DomainValidationError, KeyError, TypeError, ValueError) as exc:
         logger.warning(

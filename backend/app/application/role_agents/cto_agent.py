@@ -53,6 +53,10 @@ class _ProposedTaskModel(BaseModel):
     type: TaskType
     estimated_risk: RiskLevel
     description: str
+    # Estimación opcional del CTO de si la tarea es visual (ADR 0019). Informativa:
+    # el planner determinista la re-evalúa. Ausente por defecto para no romper la
+    # compatibilidad con salidas del modelo que no la incluyan.
+    visual: bool = False
 
 
 class _BreakdownModel(BaseModel):
@@ -203,6 +207,7 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
                     type=t.type,
                     estimated_risk=t.estimated_risk,
                     description=t.description,
+                    visual=t.visual,
                 )
                 for t in modelo.tasks
             )
