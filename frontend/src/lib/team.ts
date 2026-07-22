@@ -1,93 +1,48 @@
-import type { PipelinePhaseName } from "@/types/api";
+import type { PipelinePhaseName, TeamRoleModel } from "@/types/api";
 
 /**
- * El "equipo" de la fábrica: los roles declarados en `agents/<rol>/agent.yaml`
- * (ADR 0013). Es un catálogo cerrado y estable, así que se refleja aquí como
- * dato en lugar de exponer un endpoint nuevo. `provider`/`model` son los que
- * declara cada `agent.yaml`; `phase` es la fase del pipeline en la que participa
- * el rol (ADR 0014), o `null` si actúa fuera del pipeline (el CTO planifica).
+ * Presentación del equipo (ADR 0018). El proveedor, el modelo y la descripción de
+ * cada rol son ahora la **fuente única de verdad del backend** (`GET
+ * /api/v1/team`, leído de `agents/<rol>/agent.yaml`). Aquí solo queda lo que el
+ * backend no tiene: el **título** de la tarjeta, la **fase** del pipeline en la
+ * que participa el rol (para el cálculo de participación, ADR 0014) y si **escribe
+ * código** (para el estilo del avatar). Ningún proveedor/modelo se hornea aquí:
+ * eso fue justo lo que divergió.
  */
-export interface TeamRole {
-  role: string;
-  name: string;
+export interface TeamPresentation {
   title: string;
-  provider: string;
-  model: string;
-  description: string;
-  /** Si escribe código (solo el developer; QA solo toca pruebas). */
-  writesCode: boolean;
-  /** Fase del pipeline en la que participa, o `null` si actúa en la planificación. */
+  /** Fase del pipeline en la que participa, o `null` si actúa fuera (el CTO). */
   phase: PipelinePhaseName | null;
+  writesCode: boolean;
 }
 
-export const TEAM_ROSTER: readonly TeamRole[] = [
-  {
-    role: "cto",
-    name: "CTO",
-    title: "Planificación",
-    provider: "anthropic",
-    model: "claude-opus-4-8",
-    description:
-      "Descompone la petición en tareas, identifica el proyecto afectado y decide alcance y prioridades. No escribe código.",
-    writesCode: false,
-    phase: null,
-  },
-  {
-    role: "developer",
-    name: "Developer",
-    title: "Implementación",
-    provider: "anthropic",
-    model: "claude-sonnet-5",
-    description:
-      "Implementa el cambio dentro de un workspace Git aislado. Es el único agente que escribe código, a través del Claude Code Adapter.",
-    writesCode: true,
-    phase: "developer",
-  },
-  {
-    role: "security",
-    name: "Seguridad",
-    title: "Revisión de seguridad",
-    provider: "anthropic",
-    model: "claude-opus-4-8",
-    description:
-      "Revisa el diff en busca de secretos, accesos a producción, comandos destructivos y fugas. Puede vetar: un veto es vinculante.",
-    writesCode: false,
-    phase: "security",
-  },
-  {
-    role: "qa",
-    name: "QA",
-    title: "Pruebas y cobertura",
-    provider: "anthropic",
-    model: "claude-sonnet-5",
-    description:
-      "Escribe y ajusta las pruebas del proyecto y vigila la cobertura. Solo toca ficheros de pruebas.",
-    writesCode: false,
-    phase: "qa",
-  },
-  {
-    role: "reviewer",
-    name: "Revisor",
-    title: "Informe final",
-    provider: "anthropic",
-    model: "claude-opus-4-8",
-    description:
-      "Recibe el diff y el resultado de las verificaciones y redacta el informe markdown para reports/ y la ejecución. No escribe código.",
-    writesCode: false,
-    phase: "reviewer",
-  },
-] as const;
+export const TEAM_PRESENTATION: Record<string, TeamPresentation> = {
+  cto: { title: "Planificación", phase: null, writesCode: false },
+  developer: { title: "Implementación", phase: "developer", writesCode: true },
+  security: { title: "Revisión de seguridad", phase: "security", writesCode: false },
+  qa: { title: "Pruebas y cobertura", phase: "qa", writesCode: false },
+  reviewer: { title: "Informe final", phase: "reviewer", writesCode: false },
+};
 
-/** Un rol con su participación reciente en pipelines (número de pipelines
- * recientes en los que su fase llegó a ejecutarse). `null` si no se pudo
- * calcular (p. ej. sin permiso para leer ejecuciones). */
-export interface TeamRoleWithParticipation extends TeamRole {
+const FALLBACK_PRESENTATION: TeamPresentation = { title: "", phase: null, writesCode: false };
+
+export function presentationFor(role: string): TeamPresentation {
+  return TEAM_PRESENTATION[role] ?? FALLBACK_PRESENTATION;
+}
+
+/** Un rol tal y como lo pinta el panel: el modelo real del backend más su
+ * presentación y su participación reciente. */
+export interface TeamRoleView extends TeamRoleModel {
+  title: string;
+  writesCode: boolean;
+  phase: PipelinePhaseName | null;
+  /** Nº de pipelines recientes en los que su fase llegó a ejecutarse, o `null`
+   * si no se pudo calcular (o el rol actúa fuera del pipeline). */
   pipelines_participated: number | null;
 }
 
 export interface TeamResponse {
-  roles: TeamRoleWithParticipation[];
-  /** Pipelines recientes inspeccionados para el cálculo de participación. */
+  roles: TeamRoleView[];
   total_pipelines: number;
   /** `false` si no se pudo consultar la participación (los roles salen igual). */
   participation_available: boolean;

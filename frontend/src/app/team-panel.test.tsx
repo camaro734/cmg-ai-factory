@@ -1,21 +1,96 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TeamPanel } from "./team-panel";
-import { TEAM_ROSTER, type TeamResponse } from "@/lib/team";
+import type { TeamResponse, TeamRoleView } from "@/lib/team";
+import type { AIProvider, ProviderModelsResponse } from "@/types/api";
 
-function jsonResponse(body: unknown, ok = true) {
-  return Promise.resolve({ ok, json: async () => body });
+function jsonResponse(body: unknown, ok = true, status = 200) {
+  return Promise.resolve({ ok, status, json: async () => body });
 }
 
-function buildTeamResponse(): TeamResponse {
+function role(overrides: Partial<TeamRoleView>): TeamRoleView {
   return {
-    roles: TEAM_ROSTER.map((role) => ({
-      ...role,
-      pipelines_participated: role.phase === "developer" ? 3 : role.phase === null ? null : 0,
-    })),
+    role: "reviewer",
+    name: "Revisor",
+    title: "Informe final",
+    description: "Redacta el informe.",
+    provider: "gemini",
+    model: "gemini-3.1-pro-preview",
+    execution: "llm_provider",
+    provider_locked: false,
+    writesCode: false,
+    phase: "reviewer",
+    pipelines_participated: 0,
+    ...overrides,
+  };
+}
+
+function teamResponse(): TeamResponse {
+  return {
+    roles: [
+      role({
+        role: "developer",
+        name: "Developer",
+        title: "Implementación",
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        execution: "claude_code_adapter",
+        provider_locked: true,
+        writesCode: true,
+        phase: "developer",
+        pipelines_participated: 3,
+      }),
+      role({}),
+    ],
     total_pipelines: 4,
     participation_available: true,
+  };
+}
+
+function aiProvider(providerId: string, overrides: Partial<AIProvider> = {}): AIProvider {
+  return {
+    provider_id: providerId,
+    enabled: true,
+    display_name: providerId,
+    base_url: null,
+    default_model: null,
+    default_voice_id: null,
+    default_voice_model: null,
+    timeout_seconds: 30,
+    max_retries: 2,
+    has_credential: true,
+    credential_updated_at: null,
+    credential_hint: null,
+    is_configured: true,
+    requires_base_url: false,
+    supports_voice_settings: false,
+    last_test: null,
+    updated_at: "",
+    updated_by: "",
+    ...overrides,
+  };
+}
+
+const MODELS_AVAILABLE: ProviderModelsResponse = {
+  available: true,
+  models: [{ id: "gemini-3.1-pro-preview", display_name: "Gemini 3.1 Pro" }],
+};
+const MODELS_UNAVAILABLE: ProviderModelsResponse = { available: false, models: [] };
+
+/** Enrutador de `fetch` por URL/método, para no depender del orden de llamada. */
+function routeFetch(models: ProviderModelsResponse = MODELS_AVAILABLE) {
+  return (url: string, init?: { method?: string }) => {
+    if (url === "/api/team") {
+      return jsonResponse(teamResponse());
+    }
+    if (url.startsWith("/api/providers/") && url.endsWith("/models")) {
+      return jsonResponse(models);
+    }
+    if (url.startsWith("/api/team/") && init?.method === "PUT") {
+      return jsonResponse({ role: "reviewer", provider: "gemini", model: "gemini-3.1-flash" });
+    }
+    return jsonResponse({}, false, 404);
   };
 }
 
@@ -31,27 +106,25 @@ describe("TeamPanel", () => {
     vi.restoreAllMocks();
   });
 
-  it("pinta el catálogo de roles con su proveedor y modelo de inmediato", () => {
-    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(buildTeamResponse()));
+  it("pinta los roles con el proveedor y modelo del backend", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(routeFetch());
 
     render(<TeamPanel />);
 
-    // El catálogo estático se ve sin esperar a la consulta de participación.
+    expect(await screen.findByText("Revisor")).toBeInTheDocument();
     expect(screen.getByText("Developer")).toBeInTheDocument();
-    expect(screen.getByText("Seguridad")).toBeInTheDocument();
-    expect(screen.getByText("Revisor")).toBeInTheDocument();
-    // Cada rol declara su modelo (agents/<rol>/agent.yaml).
-    expect(screen.getAllByText("claude-opus-4-8").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("claude-sonnet-5").length).toBeGreaterThan(0);
+    // Proveedor y modelo REALES (backend), no la vieja copia estática.
+    expect(screen.getByText("Gemini")).toBeInTheDocument();
+    expect(screen.getByText("gemini-3.1-pro-preview")).toBeInTheDocument();
+    // Sin admin no hay edición.
+    expect(screen.queryByRole("button", { name: "Editar" })).not.toBeInTheDocument();
   });
 
-  it("muestra la participación reciente en pipelines cuando llega la consulta", async () => {
-    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(buildTeamResponse()));
+  it("muestra la participación reciente en pipelines", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(routeFetch());
 
     render(<TeamPanel />);
 
-    // El texto se reparte entre nodos (la cifra va en <strong>): se comprueba
-    // sobre el contenido completo del bloque de participación del developer.
     await waitFor(() =>
       expect(
         screen.getByText(
@@ -62,7 +135,48 @@ describe("TeamPanel", () => {
       ).toBeInTheDocument(),
     );
     expect(global.fetch).toHaveBeenCalledWith("/api/team");
-    // El CTO actúa fuera del pipeline: no muestra recuento de participación.
-    expect(screen.getByText("Actúa en la planificación, fuera del pipeline.")).toBeInTheDocument();
+  });
+
+  it("un admin puede editar y reasignar un rol, releyendo el estado real", async () => {
+    const fetchMock = vi.fn().mockImplementation(routeFetch());
+    global.fetch = fetchMock as unknown as typeof fetch;
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<TeamPanel isAdmin providers={[aiProvider("google_gemini")]} />);
+
+    const editButtons = await screen.findAllByRole("button", { name: "Editar" });
+    fireEvent.click(editButtons[editButtons.length - 1]); // la tarjeta del revisor
+
+    // El modo edición abre con su botón Guardar (estable frente a la carga del
+    // selector de modelos, que pasa de texto a <select> al llegar el listado vivo).
+    const save = await screen.findByRole("button", { name: "Guardar" });
+    fireEvent.click(save);
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/team/reviewer",
+        expect.objectContaining({ method: "PUT" }),
+      ),
+    );
+    // Tras guardar se relee el GET /api/team (no estado optimista a ciegas).
+    await waitFor(() => {
+      const teamCalls = fetchMock.mock.calls.filter((call) => call[0] === "/api/team");
+      expect(teamCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("developer: proveedor bloqueado y modelo por texto libre si no hay listado", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(routeFetch(MODELS_UNAVAILABLE));
+
+    render(<TeamPanel isAdmin providers={[aiProvider("google_gemini")]} />);
+
+    const editButtons = await screen.findAllByRole("button", { name: "Editar" });
+    fireEvent.click(editButtons[0]); // la tarjeta del developer
+
+    const providerSelect = (await screen.findByLabelText("Proveedor")) as HTMLSelectElement;
+    expect(providerSelect.disabled).toBe(true);
+    // Sin listado vivo, el modelo es un campo de texto libre.
+    const modelField = screen.getByLabelText("Modelo") as HTMLInputElement;
+    expect(modelField.tagName).toBe("INPUT");
   });
 });

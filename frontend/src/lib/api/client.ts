@@ -22,11 +22,15 @@ import type {
   RefineRequestBody,
   RefineResult,
   ResolveBlockBody,
+  ProviderModelsResponse,
   RunAgentRequest,
   RunStatus,
   SetAIProviderCredentialRequest,
   StartPipelineRequest,
+  TeamListResponse,
+  TeamRoleModel,
   UpdateAIProviderSettingsRequest,
+  UpdateTeamMemberRequest,
 } from "@/types/api";
 
 const BASE_URL = process.env.API_URL ?? "http://127.0.0.1:8000";
@@ -233,5 +237,15 @@ export const api = {
     post<AIProvider>(
       `/api/v1/admin/ai-providers/${encodeURIComponent(providerId)}/test`,
       {},
+    ),
+  // Plantilla de equipo editable (ADR 0018). `team` es la fuente única de verdad
+  // del roster (catálogo real). `updateTeamMember` reasigna proveedor/modelo
+  // (solo admin). `listProviderModels` alimenta el selector de modelos vivo.
+  team: () => get<TeamListResponse>("/api/v1/team"),
+  updateTeamMember: (role: string, payload: UpdateTeamMemberRequest) =>
+    put<TeamRoleModel>(`/api/v1/team/${encodeURIComponent(role)}`, payload),
+  listProviderModels: (providerId: string) =>
+    get<ProviderModelsResponse>(
+      `/api/v1/providers/${encodeURIComponent(providerId)}/models`,
     ),
 };
