@@ -39,7 +39,13 @@ class AnthropicProviderStub(_UnimplementedProvider):
     name = "anthropic"
 
 
+class GeminiProviderStub(_UnimplementedProvider):
+    """Stub de Google Gemini. La integración real está en GeminiProvider."""
+
+    name = "gemini"
+
+
 class KimiProviderStub(_UnimplementedProvider):
-    """TODO: implementar con la API de Moonshot (Kimi)."""
+    """Stub de Moonshot/Kimi. La integración real está en KimiProvider."""
 
     name = "kimi"

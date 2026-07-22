@@ -12,8 +12,8 @@ description: >
   ficheros de pruebas, a través del Claude Code Adapter.
 
 execution: claude_code_adapter
-provider: anthropic   # informativo: modelo que usa Claude Code
-model: claude-sonnet-5
+provider: kimi   # informativo: modelo que usa Claude Code
+model: kimi-k2.5
 
 capabilities:
   - write_tests

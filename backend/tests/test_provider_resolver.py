@@ -30,6 +30,8 @@ from app.domain.ports.credential_vault import (
 )
 from app.domain.ports.llm_provider import CompletionResult, LLMProvider, LLMProviderError, Message
 from app.infrastructure.llm.anthropic_provider import AnthropicProvider
+from app.infrastructure.llm.gemini_provider import GeminiProvider
+from app.infrastructure.llm.kimi_provider import KimiProvider
 from app.infrastructure.llm.openai_provider import OpenAIProvider
 from app.infrastructure.llm.resolver import (
     ProviderResolver,
@@ -38,6 +40,7 @@ from app.infrastructure.llm.resolver import (
 )
 from app.infrastructure.llm.stubs import (
     AnthropicProviderStub,
+    GeminiProviderStub,
     KimiProviderStub,
     OpenAIProviderStub,
 )
@@ -240,22 +243,30 @@ def _settings(**overrides: object) -> Settings:
     )
 
 
-def test_build_provider_resolver_cablea_los_tres_proveedores() -> None:
-    # Sin panel ni entorno: los tres caen a su stub correspondiente.
+def test_build_provider_resolver_cablea_los_cuatro_proveedores() -> None:
+    # Sin panel ni entorno: los cuatro caen a su stub correspondiente.
     resolver = build_provider_resolver(_settings(), registry=_FakeRegistry(), vault=_FakeVault())
     assert isinstance(resolver.active_provider("openai"), OpenAIProviderStub)
     assert isinstance(resolver.active_provider("anthropic"), AnthropicProviderStub)
+    assert isinstance(resolver.active_provider("gemini"), GeminiProviderStub)
     assert isinstance(resolver.active_provider("kimi"), KimiProviderStub)
 
 
 def test_build_provider_resolver_usa_el_entorno_como_respaldo() -> None:
     resolver = build_provider_resolver(
-        _settings(openai_api_key="sk-oai", anthropic_api_key="sk-ant"),  # type: ignore[arg-type]
+        _settings(  # type: ignore[arg-type]
+            openai_api_key="sk-oai",
+            anthropic_api_key="sk-ant",
+            gemini_api_key="AIza-gem",
+            kimi_api_key="sk-kimi",
+        ),
         registry=_FakeRegistry(),
         vault=_FakeVault(),
     )
     assert isinstance(resolver.active_provider("openai"), OpenAIProvider)
     assert isinstance(resolver.active_provider("anthropic"), AnthropicProvider)
+    assert isinstance(resolver.active_provider("gemini"), GeminiProvider)
+    assert isinstance(resolver.active_provider("kimi"), KimiProvider)
 
 
 async def test_el_stub_falla_ruidosamente_al_usarse() -> None:

@@ -21,7 +21,7 @@ description: >
 
 execution: claude_code_adapter
 provider: anthropic   # informativo: modelo que usa Claude Code
-model: claude-sonnet-5
+model: claude-sonnet-4-6
 
 capabilities:
   - write_code
