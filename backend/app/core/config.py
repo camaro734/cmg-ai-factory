@@ -308,6 +308,16 @@ class Settings(BaseSettings):
     # él falla ruidosamente en lugar de fingir una respuesta.
     anthropic_api_key: SecretStr | None = None
 
+    # Clave de la API de Google Gemini. Mismo patrón que `anthropic_api_key`:
+    # respaldo de entorno si el panel no tiene credencial activa para el
+    # proveedor `google_gemini`. Sin declarar, se usa el stub de Gemini.
+    gemini_api_key: SecretStr | None = None
+
+    # Clave de la API de Moonshot AI / Kimi (endpoint internacional). Mismo
+    # patrón que `anthropic_api_key`: respaldo de entorno si el panel no tiene
+    # credencial activa para el proveedor `moonshot_kimi`. Sin declarar, stub.
+    kimi_api_key: SecretStr | None = None
+
     # Registro de revisiones de Pull Request. Mismo criterio que los demás
     # registros: lo crea el adaptador, con permisos 0700, la primera vez que
     # se guarda algo.

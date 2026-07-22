@@ -44,7 +44,7 @@ _ALLOWED_KEYS = frozenset(
 
 #: Proveedores que el resolver sabe cablear. Un yaml que declare otro se rechaza
 #: al cargar, no al invocar.
-KNOWN_PROVIDERS = frozenset({"openai", "anthropic", "kimi"})
+KNOWN_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "kimi"})
 
 
 class AgentExecution(StrEnum):

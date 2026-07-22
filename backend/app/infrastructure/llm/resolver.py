@@ -1,14 +1,16 @@
 """Resolución de proveedores de LLM por nombre, con credencial desde el panel.
 
-Dado un nombre ("anthropic", "openai", "kimi"), el resolver decide qué adaptador
-atiende una llamada. La credencial se resuelve con esta **precedencia**:
+Dado un nombre ("anthropic", "openai", "gemini", "kimi"), el resolver decide
+qué adaptador atiende una llamada. La credencial se resuelve con esta
+**precedencia**:
 
 1. **Almacén cifrado del panel** (`CredentialVault`), si el proveedor está dado
    de alta y **activo** en el registro (`AIProviderRegistry`) y tiene una
    credencial guardada. Es la vía normal de gestión: se administra desde la UI
    sin tocar `.env`.
-2. **Variable de entorno** (`AFA_OPENAI_API_KEY` / `AFA_ANTHROPIC_API_KEY`) como
-   **respaldo/bootstrap**, si el panel no aporta credencial.
+2. **Variable de entorno** (`AFA_OPENAI_API_KEY` / `AFA_ANTHROPIC_API_KEY` /
+   `AFA_GEMINI_API_KEY` / `AFA_KIMI_API_KEY`) como **respaldo/bootstrap**, si
+   el panel no aporta credencial.
 3. **Stub ruidoso** si no hay ninguna de las dos: no finge una respuesta, lanza
    `NotImplementedAdapterError` al usarse.
 
@@ -28,7 +30,7 @@ de construir el adaptador con ella. Nunca se registra ni viaja en una excepción
 un cofre ilegible se trata como "sin credencial del panel" y se cae al respaldo,
 igual que haría el propio `CredentialVault`.
 
-Pedir un proveedor **desconocido** (un nombre que no es ninguno de los tres) es
+Pedir un proveedor **desconocido** (un nombre que no está en el catálogo) es
 un error de programación y se rechaza de inmediato con `LLMProviderError`.
 """
 
@@ -46,9 +48,12 @@ from app.domain.ports.ai_provider_registry import AIProviderRegistry
 from app.domain.ports.credential_vault import CredentialVault, CredentialVaultError
 from app.domain.ports.llm_provider import CompletionResult, LLMProvider, LLMProviderError, Message
 from app.infrastructure.llm.anthropic_provider import AnthropicProvider
+from app.infrastructure.llm.gemini_provider import GeminiProvider
+from app.infrastructure.llm.kimi_provider import KimiProvider
 from app.infrastructure.llm.openai_provider import OpenAIProvider
 from app.infrastructure.llm.stubs import (
     AnthropicProviderStub,
+    GeminiProviderStub,
     KimiProviderStub,
     OpenAIProviderStub,
 )
@@ -62,9 +67,9 @@ class _ProviderWiring:
 
     `provider_id` enlaza el nombre del resolver con la entrada del panel; `None`
     cuando el proveedor no se gestiona desde el panel. `factory` construye el
-    adaptador real a partir de una clave; `None` cuando no hay integración real
-    (Kimi), y entonces solo cabe el stub. `env_credential` es el respaldo por
-    entorno. `stub_factory` es el último recurso, que falla ruidosamente.
+    adaptador real a partir de una clave; `None` cuando no hay integración real.
+    `env_credential` es el respaldo por entorno. `stub_factory` es el último
+    recurso, que falla ruidosamente.
     """
 
     provider_id: AIProviderId | None
@@ -176,11 +181,10 @@ def build_provider_resolver(
     registry: AIProviderRegistry,
     vault: CredentialVault,
 ) -> ProviderResolver:
-    """Construye el resolver con el cableado real de los tres proveedores.
+    """Construye el resolver con el cableado real de los cuatro proveedores.
 
     El respaldo por entorno sale de `settings` (enmascarado como `SecretStr`);
-    la vía normal es el panel, a través de `registry` + `vault`. Kimi no tiene
-    integración real: no se gestiona desde el panel ni por entorno, siempre stub.
+    la vía normal es el panel, a través de `registry` + `vault`.
     """
     wirings: dict[str, _ProviderWiring] = {
         "openai": _ProviderWiring(
@@ -195,10 +199,16 @@ def build_provider_resolver(
             env_credential=settings.anthropic_api_key,
             stub_factory=AnthropicProviderStub,
         ),
+        "gemini": _ProviderWiring(
+            provider_id=AIProviderId.GOOGLE_GEMINI,
+            factory=lambda key: GeminiProvider(api_key=key),
+            env_credential=settings.gemini_api_key,
+            stub_factory=GeminiProviderStub,
+        ),
         "kimi": _ProviderWiring(
             provider_id=AIProviderId.MOONSHOT_KIMI,
-            factory=None,
-            env_credential=None,
+            factory=lambda key: KimiProvider(api_key=key),
+            env_credential=settings.kimi_api_key,
             stub_factory=KimiProviderStub,
         ),
     }

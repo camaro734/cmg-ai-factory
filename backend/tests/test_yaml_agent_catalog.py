@@ -133,7 +133,7 @@ def test_un_proveedor_desconocido_falla(tmp_path: Path) -> None:
         agents,
         "cto",
         body=VALID_YAML.format(name="cto", role="cto", execution="llm_provider").replace(
-            "provider: anthropic", "provider: gemini"
+            "provider: anthropic", "provider: mistral"
         ),
     )
     with pytest.raises(ConfigurationError, match="proveedor desconocido"):

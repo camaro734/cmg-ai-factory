@@ -106,6 +106,14 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
     "app/infrastructure/llm/openai_provider.py": (
         "Cliente OpenAI: lee la respuesta HTTP del proveedor para generar la revisión."
     ),
+    "app/infrastructure/llm/gemini_provider.py": (
+        "Cliente Google Gemini: lee la respuesta HTTP de la API Generative Language "
+        "para generar completions. Usa urllib.request.urlopen (red, no disco)."
+    ),
+    "app/infrastructure/llm/kimi_provider.py": (
+        "Cliente Kimi (Moonshot AI): lee la respuesta HTTP del endpoint compatible "
+        "OpenAI para generar completions. Usa urllib.request.urlopen (red, no disco)."
+    ),
     "app/infrastructure/state/json_pr_review_registry.py": (
         "Registro de revisiones de Pull Request: lee y escribe su estado en JSON."
     ),
