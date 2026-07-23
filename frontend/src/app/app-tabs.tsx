@@ -12,14 +12,21 @@ import { TeamPanel } from "@/app/team-panel";
 import type { AIProvider, Project } from "@/types/api";
 
 const BASE_TABS = [
-  { id: "planner", label: "Planificador" },
+  { id: "planner", label: "Vista general" },
   { id: "executions", label: "Ejecuciones" },
   { id: "team", label: "Equipo" },
 ] as const;
 
-const ADMIN_TAB = { id: "admin", label: "Proveedores IA" } as const;
+const ADMIN_TAB = { id: "admin", label: "Configuración" } as const;
 
 type TabId = (typeof BASE_TABS)[number]["id"] | "admin";
+
+const TOPBAR_TITLES: Record<TabId, string> = {
+  planner: "Vista General del Workspace",
+  executions: "Ejecuciones recientes",
+  team: "Equipo de agentes",
+  admin: "Configuración · Proveedores IA",
+};
 
 interface AppTabsProps {
   projects: Project[];
@@ -43,103 +50,265 @@ export function AppTabs({
   const rawTab = searchParams.get("tab") as TabId | null;
   const activeTab: TabId = rawTab ?? "planner";
 
-  const tabs = isAdmin ? [...BASE_TABS, ADMIN_TAB] : [...BASE_TABS];
-
   function navigate(tab: TabId) {
     const params = new URLSearchParams(searchParams.toString());
     params.set("tab", tab);
     router.replace(`${pathname}?${params.toString()}`);
   }
 
+  function navClass(tab: TabId) {
+    return activeTab === tab
+      ? "sidebar-nav-item sidebar-nav-item--active"
+      : "sidebar-nav-item";
+  }
+
   return (
     <>
-      <nav className="tab-nav" aria-label="Secciones principales">
-        <div className="tab-nav__inner" role="tablist">
-          {tabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                id={`tab-${tab.id}`}
-                aria-controls={`panel-${tab.id}`}
-                className={
-                  isActive ? "tab-nav__tab tab-nav__tab--active" : "tab-nav__tab"
-                }
-                onClick={() => navigate(tab.id)}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {/* ── Sidebar ── */}
+      <aside className="sidebar" aria-label="Navegación principal">
+        <div className="sidebar-logo">
+          <div className="logo-badge">
+            <div className="logo-icon" aria-hidden="true">⚙</div>
+            <div className="logo-text">
+              <span className="logo-title">CMG Factory</span>
+              <span className="logo-sub">AI Workspace</span>
+            </div>
+          </div>
         </div>
-      </nav>
 
-      <main className="page-content">
-        {activeTab === "planner" && (
-          <div
-            role="tabpanel"
-            id="panel-planner"
-            aria-labelledby="tab-planner"
-            className="tab-panel"
+        <span className="sidebar-section-label">Workspace</span>
+
+        <button
+          type="button"
+          className={navClass("planner")}
+          onClick={() => navigate("planner")}
+          aria-current={activeTab === "planner" ? "page" : undefined}
+        >
+          <span className="sidebar-nav-icon" aria-hidden="true">🏠</span>
+          Vista general
+        </button>
+
+        <button
+          type="button"
+          className="sidebar-nav-item"
+          onClick={() => navigate("planner")}
+        >
+          <span className="sidebar-nav-icon" aria-hidden="true">📦</span>
+          Proyectos
+          {projects.length > 0 && (
+            <span className="sidebar-nav-badge">{projects.length}</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={navClass("executions")}
+          onClick={() => navigate("executions")}
+          aria-current={activeTab === "executions" ? "page" : undefined}
+        >
+          <span className="sidebar-nav-icon" aria-hidden="true">⚡</span>
+          Ejecuciones
+        </button>
+
+        <button
+          type="button"
+          className="sidebar-nav-item"
+          onClick={() => navigate("executions")}
+        >
+          <span className="sidebar-nav-icon" aria-hidden="true">🔀</span>
+          Pull Requests
+        </button>
+
+        <button
+          type="button"
+          className={navClass("team")}
+          onClick={() => navigate("team")}
+          aria-current={activeTab === "team" ? "page" : undefined}
+        >
+          <span className="sidebar-nav-icon" aria-hidden="true">👥</span>
+          Equipo
+        </button>
+
+        <span className="sidebar-section-label">Herramientas</span>
+
+        <button type="button" className="sidebar-nav-item">
+          <span className="sidebar-nav-icon" aria-hidden="true">🧪</span>
+          Tests
+        </button>
+        <button type="button" className="sidebar-nav-item">
+          <span className="sidebar-nav-icon" aria-hidden="true">🔍</span>
+          Linter / Tipos
+        </button>
+        <button type="button" className="sidebar-nav-item">
+          <span className="sidebar-nav-icon" aria-hidden="true">🐳</span>
+          Docker
+        </button>
+        <button type="button" className="sidebar-nav-item">
+          <span className="sidebar-nav-icon" aria-hidden="true">📋</span>
+          Logs
+        </button>
+
+        <span className="sidebar-section-label">Sistema</span>
+
+        {isAdmin ? (
+          <button
+            type="button"
+            className={navClass("admin")}
+            onClick={() => navigate("admin")}
+            aria-current={activeTab === "admin" ? "page" : undefined}
           >
-            {projectsError ? (
-              <div className="alert alert--error" role="alert">
-                {projectsError}
+            <span className="sidebar-nav-icon" aria-hidden="true">⚙️</span>
+            Configuración
+          </button>
+        ) : (
+          <button type="button" className="sidebar-nav-item" disabled>
+            <span className="sidebar-nav-icon" aria-hidden="true">⚙️</span>
+            Configuración
+          </button>
+        )}
+
+        <div className="sidebar-footer">
+          <div className="sidebar-user-card">
+            <div className="sidebar-avatar" aria-hidden="true">F</div>
+            <div className="sidebar-user-info">
+              <div className="sidebar-user-name">CMG AI Factory</div>
+              <div className="sidebar-user-role">
+                factory · {isAdmin ? "admin" : "usuario"}
               </div>
-            ) : (
-              <>
-                <ProjectsSection projects={projects} />
-                <TaskPlanner projects={projects} isAdmin={isAdmin} />
-              </>
-            )}
+            </div>
           </div>
-        )}
+        </div>
+      </aside>
 
-        {activeTab === "executions" && (
-          <div
-            role="tabpanel"
-            id="panel-executions"
-            aria-labelledby="tab-executions"
-            className="tab-panel"
-          >
-            <ExecutionsTab />
-          </div>
-        )}
+      {/* ── Área principal ── */}
+      <div className="app-main">
+        <header className="topbar">
+          <span className="topbar-title">{TOPBAR_TITLES[activeTab]}</span>
+          <span className="topbar-chip">
+            <span className="topbar-dot" aria-hidden="true" />
+            Agente activo
+          </span>
+        </header>
 
-        {activeTab === "team" && (
-          <div
-            role="tabpanel"
-            id="panel-team"
-            aria-labelledby="tab-team"
-            className="tab-panel"
-          >
-            <TeamPanel isAdmin={isAdmin} providers={aiProviders} />
-          </div>
-        )}
+        <main className="app-content" aria-label="Contenido principal">
+          {activeTab === "planner" && (
+            <div
+              role="tabpanel"
+              id="panel-planner"
+              aria-label="Vista general"
+              className="tab-panel"
+            >
+              {projectsError ? (
+                <div className="alert alert--error" role="alert">
+                  {projectsError}
+                </div>
+              ) : (
+                <>
+                  <WorkspaceHero projects={projects} />
+                  <ProjectsSection projects={projects} />
+                  <TaskPlanner projects={projects} isAdmin={isAdmin} />
+                </>
+              )}
+            </div>
+          )}
 
-        {activeTab === "admin" && isAdmin && (
-          <div
-            role="tabpanel"
-            id="panel-admin"
-            aria-labelledby="tab-admin"
-            className="tab-panel"
-          >
-            {aiProvidersError ? (
-              <div className="alert alert--error" role="alert">
-                {aiProvidersError}
-              </div>
-            ) : (
-              <AIProvidersPanel providers={aiProviders} />
-            )}
-          </div>
-        )}
-      </main>
+          {activeTab === "executions" && (
+            <div
+              role="tabpanel"
+              id="panel-executions"
+              aria-label="Ejecuciones"
+              className="tab-panel"
+            >
+              <ExecutionsTab />
+            </div>
+          )}
+
+          {activeTab === "team" && (
+            <div
+              role="tabpanel"
+              id="panel-team"
+              aria-label="Equipo"
+              className="tab-panel"
+            >
+              <TeamPanel isAdmin={isAdmin} providers={aiProviders} />
+            </div>
+          )}
+
+          {activeTab === "admin" && isAdmin && (
+            <div
+              role="tabpanel"
+              id="panel-admin"
+              aria-label="Configuración"
+              className="tab-panel"
+            >
+              {aiProvidersError ? (
+                <div className="alert alert--error" role="alert">
+                  {aiProvidersError}
+                </div>
+              ) : (
+                <AIProvidersPanel providers={aiProviders} />
+              )}
+            </div>
+          )}
+        </main>
+      </div>
     </>
   );
 }
+
+/* ── Hero del workspace ── */
+
+interface WorkspaceHeroProps {
+  projects: Project[];
+}
+
+function WorkspaceHero({ projects }: WorkspaceHeroProps) {
+  const first = projects[0];
+  const languages = first?.languages ?? [];
+  const frameworks = first?.frameworks ?? [];
+  const usesDocker = first?.uses_docker ?? false;
+
+  return (
+    <div className="workspace-hero">
+      <div className="workspace-hero__icon" aria-hidden="true">🏭</div>
+      <div className="workspace-hero__info">
+        <div className="workspace-hero__label">Proyecto activo</div>
+        <div className="workspace-hero__name">
+          {first ? first.name : "CMG AI Factory"}
+        </div>
+        <div className="workspace-hero__meta">
+          <span className="workspace-hero__tag">
+            📁 <span>{first ? first.key : "factory"}/</span>
+          </span>
+          {languages.map((lang) => (
+            <span key={lang} className="workspace-hero__tag">
+              🐍 <span>{lang}</span>
+            </span>
+          ))}
+          {frameworks.map((fw) => (
+            <span key={fw} className="workspace-hero__tag">
+              🚀 <span>{fw}</span>
+            </span>
+          ))}
+          {usesDocker && (
+            <span className="workspace-hero__tag">
+              🐳 <span>Docker habilitado</span>
+            </span>
+          )}
+          <span className="workspace-hero__tag">
+            📦{" "}
+            <span>
+              {projects.length}{" "}
+              {projects.length === 1 ? "proyecto" : "proyectos"}
+            </span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Sección de proyectos ── */
 
 interface ProjectsSectionProps {
   projects: Project[];
@@ -147,10 +316,10 @@ interface ProjectsSectionProps {
 
 function ProjectsSection({ projects }: ProjectsSectionProps) {
   return (
-    <section className="panel">
+    <section className="panel" aria-labelledby="projects-heading">
       <div className="panel__header">
         <div className="panel__title-group">
-          <h2>Proyectos gestionados</h2>
+          <h2 id="projects-heading">Proyectos gestionados</h2>
           <p className="panel__subtitle">
             Repositorios que la fábrica puede intervenir con agentes.
           </p>
@@ -189,6 +358,8 @@ function ProjectsSection({ projects }: ProjectsSectionProps) {
   );
 }
 
+/* ── Pestaña de ejecuciones ── */
+
 function ExecutionsTab() {
   const [activeExecutionId, setActiveExecutionId] = useState<string | null>(null);
   const [pipelineExecutionId, setPipelineExecutionId] = useState<string | null>(null);
@@ -201,7 +372,9 @@ function ExecutionsTab() {
           setActiveExecutionId(executionId);
         }}
       />
-      {pipelineExecutionId ? <PipelineView executionId={pipelineExecutionId} /> : null}
+      {pipelineExecutionId ? (
+        <PipelineView executionId={pipelineExecutionId} />
+      ) : null}
       {activeExecutionId ? (
         <ExecutionTracker executionId={activeExecutionId} />
       ) : null}
