@@ -579,11 +579,14 @@ def get_run_pipeline(
         planner,
         background,
         binary_path=str(settings.claude_binary_path),
-        agent_timeout_seconds=settings.agent_timeout_seconds,
+        # El pipeline corre en segundo plano: usa su propio plazo (más holgado que
+        # el del caso síncrono), no el atado al techo de la petición HTTP.
+        agent_timeout_seconds=settings.pipeline_developer_timeout_seconds,
         agent_max_budget_usd=settings.agent_max_budget_usd,
         delivery_enabled=settings.delivery_enabled,
         max_repairs=settings.pipeline_max_repairs,
         max_design_rounds=settings.max_design_rounds,
+        developer_retries=settings.pipeline_developer_retries,
     )
 
 

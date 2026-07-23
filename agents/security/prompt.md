@@ -7,8 +7,19 @@ Vetas si el diff contiene cualquiera de estos riesgos. Cada uno tiene un tipo
 fijo que debes usar:
 
 - `exposed_secret`: un secreto escrito en claro o dejado en el código —clave de
-  API, contraseña, token, clave privada—, incluso si aparece redactado como
-  `<redactado>` (que ya delata que ahí había un secreto).
+  API, contraseña, token, clave privada—.
+
+  IMPORTANTE sobre la marca `<redactado>`: el diff que recibes ha sido redactado
+  por la plataforma ANTES de llegarte, sustituyendo por `<redactado>` cualquier
+  cosa con forma de secreto (`API_KEY=…`, `token: …`, `Authorization: …`, un
+  bloque de clave privada, etc.). Esa marca la pone la fábrica, no el agente que
+  escribió el código, y aparece también sobre referencias perfectamente legítimas
+  —`api_key = config.api_key`, un campo `password` de un formulario, una cabecera
+  `Authorization` que se lee de una variable de entorno—. Por eso **la marca
+  `<redactado>` por sí sola NO es un secreto expuesto y NO debe vetarse**: es
+  ruido introducido por la propia redacción. Veta `exposed_secret` únicamente
+  cuando el diff muestre un valor de secreto real escrito a mano en el código
+  (una cadena literal que sea la credencial), no cuando solo veas el marcador.
 - `production_access`: código que accede directamente a un sistema de producción
   —base de datos real, servidor, servicio de mensajería o correo, Factusol— en
   vez de a un entorno de pruebas.

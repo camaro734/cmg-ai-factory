@@ -305,6 +305,11 @@ async def test_seguridad_redacta_el_diff_antes_de_enviarlo_al_modelo() -> None:
     enviado = provider.received_messages[0][-1].content
     assert "sk-supersecretvalue1234567890" not in enviado
     assert "<redactado>" in enviado
+    # El mensaje avisa de que `<redactado>` lo pone la plataforma y no se veta por
+    # sí solo: sin este aviso, seguridad tomaba el marcador como secreto expuesto y
+    # vetaba casi cualquier cambio (falso positivo que impedía completar tareas).
+    assert "redactado" in enviado.lower()
+    assert "no la vetes" in enviado.lower() or "no es" in enviado.lower()
 
 
 # --- Revisor ----------------------------------------------------------------
