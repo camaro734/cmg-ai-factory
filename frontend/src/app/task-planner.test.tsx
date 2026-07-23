@@ -25,6 +25,7 @@ function buildPlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan {
     classification_rule: "Tarea rutinaria sobre código o documentación.",
     block_category: null,
     visual: false,
+    research: false,
     plan_fingerprint: "fp-1",
     ...overrides,
   };
@@ -70,6 +71,41 @@ describe("TaskPlanner", () => {
     window.history.replaceState(null, "", "/");
     window.localStorage.clear();
     vi.restoreAllMocks();
+  });
+
+  it("el toggle \"Investigar antes\" fuerza la investigación y el plan lo muestra", async () => {
+    let planBody: Record<string, unknown> | null = null;
+    global.fetch = vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/refine")) {
+        return jsonResponse({ outcome: "unavailable" }) as Promise<Response>;
+      }
+      if (url.startsWith("/api/plan")) {
+        planBody = JSON.parse(String(options?.body ?? "{}")) as Record<string, unknown>;
+        return jsonResponse(buildPlan({ research: true })) as Promise<Response>;
+      }
+      if (url.startsWith("/api/executions/recent")) {
+        return jsonResponse({ executions: [] }) as Promise<Response>;
+      }
+      return jsonResponse({}) as Promise<Response>;
+    }) as unknown as typeof fetch;
+
+    render(<TaskPlanner projects={PROJECTS} isAdmin={false} />);
+
+    fireEvent.change(screen.getByLabelText("Describe el cambio"), {
+      target: { value: "Elegir la mejor cola de trabajos para el backend." },
+    });
+    fireEvent.click(screen.getByLabelText(/Investigar antes/));
+    fireEvent.click(screen.getByRole("button", { name: "Generar plan" }));
+
+    await waitFor(() => expect(screen.getByText("Plan generado")).toBeInTheDocument());
+
+    // La preferencia viajó al planner; el valor autoritativo vuelve en el plan.
+    expect(planBody).not.toBeNull();
+    expect((planBody as unknown as Record<string, unknown>).research).toBe(true);
+    expect(
+      screen.getByText("Investigar antes: incluye fase de investigación"),
+    ).toBeInTheDocument();
   });
 
   it("lanza el agente por la ruta asíncrona y muestra el seguimiento de inmediato", async () => {

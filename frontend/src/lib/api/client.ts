@@ -25,6 +25,7 @@ import type {
   ProjectPullsResponse,
   RefineRequestBody,
   RefineResult,
+  ResearchChangesRequest,
   ResolveBlockBody,
   ProviderModelsResponse,
   RunAgentRequest,
@@ -217,6 +218,23 @@ export const api = {
     ),
   getPipeline: (executionId: string) =>
     get<Pipeline>(`/api/v1/executions/${encodeURIComponent(executionId)}/pipeline`),
+  // Aprobación de la fase de investigación (ADR 0020). El informe se aprueba,
+  // se pide más (el investigador amplía) o se salta; los tres reanudan el pipeline.
+  approveResearch: (executionId: string, payload: StartPipelineRequest) =>
+    post<Pipeline>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline/research/approve`,
+      payload,
+    ),
+  requestMoreResearch: (executionId: string, payload: ResearchChangesRequest) =>
+    post<Pipeline>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline/research/changes`,
+      payload,
+    ),
+  skipResearch: (executionId: string, payload: StartPipelineRequest) =>
+    post<Pipeline>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/pipeline/research/skip`,
+      payload,
+    ),
   // Aprobación de la fase de diseño (ADR 0019). El mockup se aprueba, se piden
   // cambios (el diseñador itera) o se salta; los tres reanudan el pipeline.
   approveDesign: (executionId: string, payload: StartPipelineRequest) =>

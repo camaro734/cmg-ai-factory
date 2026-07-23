@@ -40,6 +40,8 @@ export interface ExecutionPlan {
   block_category: "secret_mutation" | "frontier" | null;
   /** La tarea es visual: el pipeline insertará la fase de diseño (ADR 0019). */
   visual: boolean;
+  /** La tarea lleva investigación previa (ADR 0020): fase de investigación al principio. */
+  research: boolean;
   plan_fingerprint: string;
 }
 
@@ -167,6 +169,8 @@ export interface PlanRequest {
   project_hint: string;
   /** Toggle "Tarea visual" (ADR 0019): null/omitido = heurística; true/false la fuerza. */
   visual?: boolean | null;
+  /** Toggle "Investigar antes" (ADR 0020): misma semántica que `visual`. */
+  research?: boolean | null;
 }
 
 export interface CreateExecutionRequest {
@@ -179,6 +183,8 @@ export interface CreateExecutionRequest {
   unblock_justification?: string;
   /** Toggle "Tarea visual" (ADR 0019): el servidor recalcula el valor autoritativo. */
   visual?: boolean | null;
+  /** Toggle "Investigar antes" (ADR 0020): misma semántica que `visual`. */
+  research?: boolean | null;
 }
 
 export interface ResolveBlockBody {
@@ -358,10 +364,60 @@ export type PipelinePhaseStatus =
 /** Estado global del pipeline; refleja el de la ejecución que lo lleva. */
 export type PipelineStatus =
   | "running"
+  | "awaiting_research_approval"
   | "awaiting_design_approval"
   | "awaiting_approval"
   | "security_vetoed"
   | "failed";
+
+/** Estado de la fase de investigación previa (ADR 0020). */
+export type ResearchStatus =
+  | "running"
+  | "awaiting_approval"
+  | "approved"
+  | "skipped"
+  | "vetoed"
+  | "failed";
+
+/** Un hallazgo del informe de investigación, ya saneado por el backend (ADR 0020). */
+export interface ResearchFinding {
+  claim: string;
+  relevance: string;
+  /** URL http(s) de la fuente, o null si viene del conocimiento del modelo. */
+  source_url: string | null;
+}
+
+export interface DiscardedReference {
+  reference: string;
+  reason: string;
+}
+
+/** El informe estructurado de una ronda de investigación (ADR 0020). */
+export interface ResearchReport {
+  findings: ResearchFinding[];
+  recommendations: string[];
+  risks: string[];
+  discarded: DiscardedReference[];
+  used_web_search: boolean;
+  queries_used: number;
+  limitations: string | null;
+}
+
+export interface ResearchRound {
+  round: number;
+  report: ResearchReport;
+  feedback: string | null;
+  created_at: string | null;
+}
+
+/** La fase de investigación previa, con sus rondas (ADR 0020). */
+export interface ResearchPhase {
+  status: ResearchStatus;
+  approved_round: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  rounds: ResearchRound[];
+}
 
 /** Estado de la fase de diseño de una tarea visual (ADR 0019). */
 export type DesignStatus =
@@ -457,6 +513,8 @@ export interface Pipeline {
   budget_usd: number;
   /** Fase de diseño de una tarea visual (ADR 0019); null en una tarea no visual. */
   design: DesignPhase | null;
+  /** Fase de investigación previa (ADR 0020); null en una tarea sin "Investigar antes". */
+  research: ResearchPhase | null;
 }
 
 /** Cuerpo de `POST /api/v1/executions/{id}/pipeline`. La descripción se reenvía
@@ -471,6 +529,12 @@ export interface StartPipelineRequest {
 /** Cuerpo de `POST .../pipeline/design/changes` (ADR 0019): añade el feedback libre
  * con el que el diseñador itera el mockup. */
 export interface DesignChangesRequest extends StartPipelineRequest {
+  feedback: string;
+}
+
+/** Cuerpo de `POST .../pipeline/research/changes` (ADR 0020): añade el texto de
+ * "pedir más" con el que el investigador amplía el informe. */
+export interface ResearchChangesRequest extends StartPipelineRequest {
   feedback: string;
 }
 
