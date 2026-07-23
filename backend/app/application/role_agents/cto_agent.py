@@ -57,6 +57,9 @@ class _ProposedTaskModel(BaseModel):
     # el planner determinista la re-evalúa. Ausente por defecto para no romper la
     # compatibilidad con salidas del modelo que no la incluyan.
     visual: bool = False
+    # Estimación opcional de si la tarea merece investigación previa (ADR 0020).
+    # Mismo contrato que `visual`: informativa y ausente por defecto.
+    research: bool = False
 
 
 class _BreakdownModel(BaseModel):
@@ -208,6 +211,7 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
                     estimated_risk=t.estimated_risk,
                     description=t.description,
                     visual=t.visual,
+                    research=t.research,
                 )
                 for t in modelo.tasks
             )

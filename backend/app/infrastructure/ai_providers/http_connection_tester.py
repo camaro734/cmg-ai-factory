@@ -1,7 +1,7 @@
 """Verificador de conexión genérico para Proveedores de IA.
 
-Una única implementación de `ProviderConnectionTester` para los quince
-proveedores de esta fase: interpreta el `ProviderHttpProfile` de cada uno
+Una única implementación de `ProviderConnectionTester` para todos los
+proveedores del catálogo: interpreta el `ProviderHttpProfile` de cada uno
 (cabecera o parámetro de autenticación, ruta de comprobación) y hace una única
 petición GET, de solo lectura, sin SDK de terceros — igual que
 `OpenAIProvider`.
@@ -109,6 +109,8 @@ class HttpConnectionTester(ProviderConnectionTester):
             headers["xi-api-key"] = credential
         elif profile.auth_style is AuthStyle.HEADER_API_KEY:
             headers["api-key"] = credential
+        elif profile.auth_style is AuthStyle.HEADER_X_SUBSCRIPTION_TOKEN:
+            headers["X-Subscription-Token"] = credential
         elif profile.auth_style is AuthStyle.OPTIONAL_BEARER and credential:
             headers["Authorization"] = f"Bearer {credential}"
         return headers

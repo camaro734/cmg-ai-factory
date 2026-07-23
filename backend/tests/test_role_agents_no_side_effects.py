@@ -26,11 +26,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: mano, y eso se ve en el diff.
 MODULOS_DE_AGENTE_DE_ROL = (
     "backend/app/domain/ports/role_agent.py",
+    "backend/app/domain/ports/web_search.py",
     "backend/app/domain/services/role_agent_rules.py",
+    "backend/app/domain/services/research_safety.py",
     "backend/app/application/role_agents/cto_agent.py",
     "backend/app/application/role_agents/security_agent.py",
     "backend/app/application/role_agents/reviewer_agent.py",
     "backend/app/application/role_agents/designer_agent.py",
+    "backend/app/application/role_agents/researcher_agent.py",
 )
 
 #: Lo que un agente de rol no puede importar ni nombrar. Cada entrada es una

@@ -16,13 +16,33 @@ from dataclasses import dataclass
 
 from app.application.role_agents.cto_agent import TaskDecomposerAgent
 from app.application.role_agents.designer_agent import MockupDesignerAgent
+from app.application.role_agents.researcher_agent import ResearchAnalystAgent
 from app.application.role_agents.reviewer_agent import ReportWriterAgent
 from app.application.role_agents.security_agent import SecurityReviewerAgent
 from app.core.exceptions import ConfigurationError
 from app.domain.entities.agent import AgentRole
 from app.domain.ports.llm_provider import LLMProvider
+from app.domain.ports.web_search import WebSearch, WebSearchResult, WebSearchUnavailableError
 from app.infrastructure.config_files.yaml_agent_catalog import AgentExecution, YamlAgentCatalog
 from app.infrastructure.llm.resolver import ProviderResolver
+
+#: Tope por defecto de búsquedas por informe si nadie lo configura
+#: (`AFA_RESEARCH_MAX_QUERIES`).
+DEFAULT_RESEARCH_MAX_QUERIES = 8
+
+
+class _UnavailableWebSearch(WebSearch):
+    """Búsqueda no cableada: lanza al usarse, y el Investigador degrada.
+
+    Es el equivalente al stub ruidoso de los proveedores de LLM, pero su fallo
+    es un estado esperado del dominio (`WebSearchUnavailableError`): sin
+    credencial, el informe se hace solo con conocimiento del modelo.
+    """
+
+    name = "unavailable"
+
+    async def search(self, query: str, *, max_results: int = 5) -> tuple[WebSearchResult, ...]:
+        raise WebSearchUnavailableError("No hay ningún buscador web configurado.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +53,7 @@ class RoleAgents:
     security: SecurityReviewerAgent
     reviewer: ReportWriterAgent
     designer: MockupDesignerAgent
+    researcher: ResearchAnalystAgent
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,12 +63,25 @@ class _LlmParams:
     system_prompt: str
 
 
-def build_role_agents(catalog: YamlAgentCatalog, resolver: ProviderResolver) -> RoleAgents:
-    """Construye los tres agentes LLM declarados en el catálogo."""
+def build_role_agents(
+    catalog: YamlAgentCatalog,
+    resolver: ProviderResolver,
+    *,
+    web_search: WebSearch | None = None,
+    research_max_queries: int = DEFAULT_RESEARCH_MAX_QUERIES,
+) -> RoleAgents:
+    """Construye los agentes LLM declarados en el catálogo.
+
+    `web_search` es el buscador del Investigador (ADR 0020); sin él se cablea el
+    sustituto no disponible y el Investigador degrada a conocimiento del modelo.
+    `research_max_queries` acota las búsquedas por informe
+    (`AFA_RESEARCH_MAX_QUERIES`).
+    """
     cto = _llm_params(catalog, AgentRole.CTO, resolver)
     security = _llm_params(catalog, AgentRole.SECURITY, resolver)
     reviewer = _llm_params(catalog, AgentRole.REVIEWER, resolver)
     designer = _llm_params(catalog, AgentRole.DESIGNER, resolver)
+    researcher = _llm_params(catalog, AgentRole.RESEARCHER, resolver)
     return RoleAgents(
         cto=TaskDecomposerAgent(cto.provider, model=cto.model, system_prompt=cto.system_prompt),
         security=SecurityReviewerAgent(
@@ -58,6 +92,13 @@ def build_role_agents(catalog: YamlAgentCatalog, resolver: ProviderResolver) -> 
         ),
         designer=MockupDesignerAgent(
             designer.provider, model=designer.model, system_prompt=designer.system_prompt
+        ),
+        researcher=ResearchAnalystAgent(
+            researcher.provider,
+            model=researcher.model,
+            system_prompt=researcher.system_prompt,
+            web_search=web_search if web_search is not None else _UnavailableWebSearch(),
+            max_queries=research_max_queries,
         ),
     )
 

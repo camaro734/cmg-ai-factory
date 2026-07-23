@@ -145,6 +145,16 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "consultan el healthcheck HTTP; corren en el proceso afa-deploy, no en el "
         "backend. Con argv fijo y salida redactada."
     ),
+    "app/infrastructure/search/brave_search.py": (
+        "Buscador web del Investigador (ADR 0020): lee exclusivamente la "
+        "respuesta HTTP de la API de Brave Search (red, no disco). La credencial "
+        "sale del cofre del panel y nunca se registra."
+    ),
+    "app/infrastructure/docs/local_project_docs_reader.py": (
+        "Lector de documentación interna del Investigador (ADR 0020): lee, solo "
+        "lectura y acotado, README y docs/*.md del repositorio del proyecto, por "
+        "el puerto ProjectDocsReader. Jamás escribe."
+    ),
     ADAPTADOR: "Catálogo de proyectos: lee config/projects.yaml (ADR 0006).",
     ADAPTADOR_AGENTES: (
         "Catálogo de agentes: lee agents/<rol>/agent.yaml y agents/<rol>/prompt.md "

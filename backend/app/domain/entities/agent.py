@@ -18,6 +18,10 @@ class AgentRole(StrEnum):
     # Produce el mockup HTML de una tarea visual antes del developer (ADR 0019).
     # Es un agente de rol sobre LLM: solo lee su contexto y devuelve datos.
     DESIGNER = "designer"
+    # Produce el informe de investigación previa de una tarea (ADR 0020). Es un
+    # agente de rol sobre LLM: solo lee su contexto y devuelve datos; su única
+    # ventana adicional al mundo es el puerto de búsqueda web, de solo lectura.
+    RESEARCHER = "researcher"
 
 
 @dataclass(frozen=True, slots=True)

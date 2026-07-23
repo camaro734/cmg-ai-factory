@@ -115,7 +115,15 @@ def test_get_team_returns_real_catalog(
     response = team_app.client.get("/api/v1/team", headers=_auth(Role.ADMIN, api_keys))
     assert response.status_code == 200
     roles = {r["role"]: r for r in response.json()["roles"]}
-    assert set(roles) == {"cto", "developer", "qa", "reviewer", "security", "designer"}
+    assert set(roles) == {
+        "cto",
+        "developer",
+        "qa",
+        "reviewer",
+        "security",
+        "designer",
+        "researcher",
+    }
     assert roles["reviewer"]["provider"] == "gemini"
     # Seguridad volvió a anthropic tras el episodio de gpt-5.6 (2026-07-23): este
     # test refleja el catálogo real versionado, y cambia con él.

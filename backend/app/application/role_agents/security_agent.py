@@ -25,6 +25,7 @@ from app.domain.ports.role_agent import (
     BlockedPlanContext,
     BlockResolution,
     BlockResolver,
+    ResearchAuditor,
     RoleAgent,
     RoleAgentContext,
     RoleAgentError,
@@ -47,14 +48,16 @@ _CORRECCION = (
 MAX_LOGGED_CONTENT_CHARS = 500
 
 
-class SecurityReviewerAgent(RoleAgent[SecurityVerdict], BlockResolver):
+class SecurityReviewerAgent(RoleAgent[SecurityVerdict], BlockResolver, ResearchAuditor):
     """Seguridad: veredicto approve/veto sobre un diff, y resolución de bloqueos.
 
-    Reúne dos capacidades sobre el mismo `LLMProvider` y prompt de sistema: `run`
-    (el veredicto vinculante, que falla cerrado y sin reintento) y `resolve_block`
-    (proponer cómo resolver un plan bloqueado, ADR 0016). La resolución SÍ admite
-    un reintento: es un consejo, no un veto, así que una respuesta ilegible se
-    reintenta una vez antes de rendirse, como en el CTO.
+    Reúne tres capacidades sobre el mismo `LLMProvider` y prompt de sistema: `run`
+    (el veredicto vinculante, que falla cerrado y sin reintento), `resolve_block`
+    (proponer cómo resolver un plan bloqueado, ADR 0016) y `audit_research` (el
+    veredicto sobre un informe de investigación, ADR 0020, tan vinculante y tan
+    sin reintento como el del diff). La resolución SÍ admite un reintento: es un
+    consejo, no un veto, así que una respuesta ilegible se reintenta una vez
+    antes de rendirse, como en el CTO.
     """
 
     role = AgentRole.SECURITY
@@ -80,6 +83,27 @@ class SecurityReviewerAgent(RoleAgent[SecurityVerdict], BlockResolver):
                 contenido=output_safety.redact(resultado.content)[:MAX_LOGGED_CONTENT_CHARS],
             )
             raise RoleAgentError(f"El veredicto de seguridad no es legible: {exc}") from exc
+
+    async def audit_research(self, context: RoleAgentContext) -> SecurityVerdict:
+        """Veredicto sobre un informe de investigación (ADR 0020). Falla cerrado.
+
+        Mismo contrato que `run`: sin reintento, y una respuesta ilegible es un
+        `RoleAgentError`, jamás una aprobación por defecto. Un veto por intento
+        de inyección o fuente inapropiada detiene el pipeline como cualquiera.
+        """
+        mensajes = role_agent_rules.build_research_audit_messages(self._system_prompt, context)
+        resultado = await self._complete(mensajes)
+        try:
+            return role_agent_rules.parse_security_verdict(resultado.content)
+        except RoleAgentParseError as exc:
+            logger.warning(
+                "seguridad_auditoria_investigacion_no_legible",
+                motivo=str(exc),
+                contenido=output_safety.redact(resultado.content)[:MAX_LOGGED_CONTENT_CHARS],
+            )
+            raise RoleAgentError(
+                f"El veredicto sobre el informe de investigación no es legible: {exc}"
+            ) from exc
 
     async def resolve_block(self, context: BlockedPlanContext) -> BlockResolution:
         mensajes = role_agent_rules.build_block_resolution_messages(self._system_prompt, context)

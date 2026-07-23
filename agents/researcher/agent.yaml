@@ -1,0 +1,34 @@
+# Definición declarativa del agente Investigador (ADR 0020).
+# Ejecuta sobre LLM: lo construye el ProviderResolver y lo implementa
+# ResearchAnalystAgent (application/role_agents/researcher_agent.py). Ver ADR 0013.
+
+name: researcher
+role: researcher
+description: >
+  Investiga antes de implementar: produce un informe estructurado con hallazgos
+  (cada uno con su afirmación, su fuente y su relevancia), recomendaciones
+  accionables, riesgos a evitar y referencias descartadas. Puede buscar en la web
+  (acotado y saneado) y leer la documentación del propio proyecto; sin credencial
+  de búsqueda trabaja solo con conocimiento del modelo y lo declara. No escribe
+  código ni ficheros del proyecto.
+
+# El agente habla con un LLMProvider. Su prompt de sistema vive en
+# agents/researcher/prompt.md. Su proveedor/modelo son editables desde la
+# pestaña Equipo como los demás (ADR 0018). La credencial del buscador web se
+# gestiona aparte, en el panel de Proveedores (tarjeta Brave Search).
+execution: llm_provider
+provider: anthropic
+model: claude-sonnet-4-6
+
+capabilities:
+  - read_task
+  - web_search
+  - read_project_docs
+  - produce_research_report
+
+restrictions:
+  - no_code_changes
+  - read_only_web
+  - untrusted_external_content
+  - no_production_access
+  - no_deployments
