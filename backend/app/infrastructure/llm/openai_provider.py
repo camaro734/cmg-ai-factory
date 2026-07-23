@@ -55,7 +55,11 @@ class OpenAIProvider(LLMProvider):
         cuerpo_peticion = json.dumps(
             {
                 "model": model,
-                "max_tokens": max_tokens,
+                # `max_tokens` está deprecado en Chat Completions y los modelos
+                # de razonamiento (gpt-5.x, o-series) lo rechazan con un 400
+                # `unsupported_parameter`; `max_completion_tokens` lo aceptan
+                # todos los modelos de chat, también los antiguos (gpt-4*).
+                "max_completion_tokens": max_tokens,
                 "messages": [
                     {"role": mensaje.role, "content": mensaje.content} for mensaje in messages
                 ],
