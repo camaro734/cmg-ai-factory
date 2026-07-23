@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { AIProvidersPanel } from "@/app/ai-providers-panel";
@@ -88,17 +89,16 @@ export function AppTabs({
           Vista general
         </button>
 
-        <button
-          type="button"
+        <Link
+          href="/factory/projects"
           className="sidebar-nav-item"
-          onClick={() => navigate("planner")}
         >
           <span className="sidebar-nav-icon" aria-hidden="true">📦</span>
           Proyectos
           {projects.length > 0 && (
             <span className="sidebar-nav-badge">{projects.length}</span>
           )}
-        </button>
+        </Link>
 
         <button
           type="button"
@@ -110,14 +110,13 @@ export function AppTabs({
           Ejecuciones
         </button>
 
-        <button
-          type="button"
+        <Link
+          href={`/factory/${projects[0]?.key ?? "factory"}/pulls`}
           className="sidebar-nav-item"
-          onClick={() => navigate("executions")}
         >
           <span className="sidebar-nav-icon" aria-hidden="true">🔀</span>
           Pull Requests
-        </button>
+        </Link>
 
         <button
           type="button"
@@ -131,22 +130,34 @@ export function AppTabs({
 
         <span className="sidebar-section-label">Herramientas</span>
 
-        <button type="button" className="sidebar-nav-item">
+        <Link
+          href={`/factory/${projects[0]?.key ?? "factory"}/tests`}
+          className="sidebar-nav-item"
+        >
           <span className="sidebar-nav-icon" aria-hidden="true">🧪</span>
           Tests
-        </button>
-        <button type="button" className="sidebar-nav-item">
+        </Link>
+        <Link
+          href={`/factory/${projects[0]?.key ?? "factory"}/checks`}
+          className="sidebar-nav-item"
+        >
           <span className="sidebar-nav-icon" aria-hidden="true">🔍</span>
           Linter / Tipos
-        </button>
-        <button type="button" className="sidebar-nav-item">
+        </Link>
+        <Link
+          href={`/factory/${projects[0]?.key ?? "factory"}/docker`}
+          className="sidebar-nav-item"
+        >
           <span className="sidebar-nav-icon" aria-hidden="true">🐳</span>
           Docker
-        </button>
-        <button type="button" className="sidebar-nav-item">
+        </Link>
+        <Link
+          href={`/factory/${projects[0]?.key ?? "factory"}/logs`}
+          className="sidebar-nav-item"
+        >
           <span className="sidebar-nav-icon" aria-hidden="true">📋</span>
           Logs
-        </button>
+        </Link>
 
         <span className="sidebar-section-label">Sistema</span>
 

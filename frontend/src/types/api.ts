@@ -558,6 +558,49 @@ export interface UpdateTeamMemberRequest {
   model: string;
 }
 
+// --- Dashboard de proyecto (/factory shell) --------------------------------
+
+export interface ProjectPullRequest {
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+  execution_id: string;
+  opened_at: string | null;
+}
+
+export interface ProjectPullsResponse {
+  project_key: string;
+  pull_requests: ProjectPullRequest[];
+}
+
+export interface ProjectVerification {
+  name: string;
+  status: string;
+  exit_code: number | null;
+}
+
+export interface ProjectChecksResponse {
+  project_key: string;
+  pipeline_execution_id: string | null;
+  pipeline_status: string | null;
+  updated_at: string | null;
+  verifications: ProjectVerification[];
+}
+
+export interface ProjectActivityItem {
+  execution_id: string;
+  branch: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectActivityResponse {
+  project_key: string;
+  executions: ProjectActivityItem[];
+}
+
 export interface ProviderModel {
   id: string;
   display_name: string | null;
