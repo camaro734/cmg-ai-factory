@@ -32,10 +32,19 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # sí rechaza contraseñas escritas a mano.
 MIN_API_KEY_LENGTH = 32
 
-#: Techo duro del plazo de un agente, y también su valor por defecto. La petición
-#: HTTP se mantiene abierta todo ese tiempo (ADR 0010): por encima de quince
-#: minutos deja de ser razonable pedírselo a un cliente o a un proxy inverso.
+#: Techo duro del plazo de un agente **síncrono**, y también su valor por defecto.
+#: La petición HTTP se mantiene abierta todo ese tiempo (ADR 0010): por encima de
+#: quince minutos deja de ser razonable pedírselo a un cliente o a un proxy inverso.
 MAX_AGENT_TIMEOUT_SECONDS = 900
+
+#: Techo duro del plazo del developer **dentro del pipeline**. El pipeline corre
+#: en segundo plano (ADR 0014): el `POST` responde 202 al instante y NINGUNA
+#: petición HTTP queda abierta durante el trabajo del developer, así que el techo
+#: de quince minutos del caso síncrono —justificado solo por esa petición abierta—
+#: no aplica aquí. Atarlo a ese techo hacía que un developer que legítimamente
+#: necesitaba más de quince minutos venciera SIEMPRE, la fase quedara en `failed`
+#: y la tarea no llegara nunca a completarse. Se le da margen propio: una hora.
+MAX_PIPELINE_DEVELOPER_TIMEOUT_SECONDS = 3600
 
 
 #: Raíces bajo las que trabajan los agentes. Nada de aquí puede estar en el PATH
@@ -209,8 +218,26 @@ class Settings(BaseSettings):
     # resolver `claude` por el PATH en tiempo de ejecución.
     claude_binary_path: Path | None = None
 
-    # Plazo del agente. Por defecto 900 s, y 900 s es también el techo duro.
+    # Plazo del agente **síncrono** (endpoint de agent-runs). Por defecto 900 s, y
+    # 900 s es también el techo duro: la petición HTTP se mantiene abierta ese tiempo.
     agent_timeout_seconds: int = MAX_AGENT_TIMEOUT_SECONDS
+
+    # Plazo del developer **dentro del pipeline** (ADR 0014), independiente del
+    # anterior porque el pipeline corre en segundo plano y no sostiene ninguna
+    # petición HTTP. Por defecto 30 min (el doble del caso síncrono), con techo
+    # duro de una hora: margen suficiente para una tarea real sin volverse un
+    # agujero de tiempo. Antes reutilizaba `agent_timeout_seconds`, atado al techo
+    # de 900 s del caso síncrono, y por eso toda tarea algo larga vencía y no se
+    # completaba nunca.
+    pipeline_developer_timeout_seconds: int = 1800
+
+    # Reintentos automáticos del developer dentro del pipeline cuando vence el
+    # plazo o falla por una causa distinta de un límite de uso (429, que no se
+    # reintenta al instante porque hay que esperar a que la sesión se restablezca).
+    # Por defecto **1** (dos intentos en total). Agotados los reintentos sin éxito,
+    # la tarea queda en `failed` con el motivo del último intento, revisable por
+    # API. `0` conserva el comportamiento anterior (un solo intento). Techo duro: 3.
+    pipeline_developer_retries: int = 1
 
     # Techo de gasto por ejecución. Sustituye a `--max-turns`, que no existe en
     # la versión instalada de Claude Code (ver ADR 0010).
@@ -703,6 +730,36 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"AFA_AGENT_TIMEOUT_SECONDS no puede superar {MAX_AGENT_TIMEOUT_SECONDS} segundos."
             )
+        return value
+
+    @field_validator("pipeline_developer_timeout_seconds")
+    @classmethod
+    def _pipeline_developer_timeout_is_sane(cls, value: int) -> int:
+        """Plazo del developer del pipeline: positivo y con su propio techo duro.
+
+        El techo (una hora) es más alto que el del caso síncrono a propósito: el
+        pipeline no sostiene ninguna petición HTTP abierta, así que el límite de
+        quince minutos —justificado por esa petición— no aplica.
+        """
+        if value <= 0:
+            raise ValueError("AFA_PIPELINE_DEVELOPER_TIMEOUT_SECONDS debe ser positivo.")
+        if value > MAX_PIPELINE_DEVELOPER_TIMEOUT_SECONDS:
+            raise ValueError(
+                "AFA_PIPELINE_DEVELOPER_TIMEOUT_SECONDS no puede superar "
+                f"{MAX_PIPELINE_DEVELOPER_TIMEOUT_SECONDS} segundos."
+            )
+        return value
+
+    @field_validator("pipeline_developer_retries")
+    @classmethod
+    def _pipeline_developer_retries_within_bounds(cls, value: int) -> int:
+        """Acota los reintentos del developer a [0, 3]. El techo es duro.
+
+        Cada reintento gasta presupuesto y tiempo del developer; más de tres deja
+        de ser una red de seguridad y se vuelve un bucle de coste sin freno.
+        """
+        if not 0 <= value <= 3:
+            raise ValueError("AFA_PIPELINE_DEVELOPER_RETRIES debe estar entre 0 y 3.")
         return value
 
     @field_validator("agent_max_budget_usd")

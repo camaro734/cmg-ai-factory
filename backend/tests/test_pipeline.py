@@ -98,6 +98,30 @@ class EjecutorAgenteFalso(AgentExecutor):
         return self._resultado
 
 
+class EjecutorAgenteQueSana(AgentExecutor):
+    """Vence el plazo las primeras `vence_veces` veces; luego escribe y termina bien.
+
+    Simula un developer que se recupera en un reintento automático: los primeros
+    intentos vencen sin dejar cambios, y el siguiente completa la tarea.
+    """
+
+    def __init__(self, vence_veces: int) -> None:
+        self.invocaciones: list[AgentInvocation] = []
+        self._restantes = vence_veces
+
+    def run(self, invocation: AgentInvocation) -> RawAgentResult:
+        self.invocaciones.append(invocation)
+        if self._restantes > 0:
+            self._restantes -= 1
+            return RawAgentResult(
+                exit_code=None, timed_out=True, stdout="", stderr="", duration_ms=900_000
+            )
+        (invocation.cwd / "nuevo.py").write_text("print('hola')\n", encoding="utf-8")
+        return RawAgentResult(
+            exit_code=0, timed_out=False, stdout="listo", stderr="", duration_ms=42
+        )
+
+
 class EjecutorComandoFalso(CommandExecutor):
     """Devuelve éxito, salvo para los argv[0] declarados en `fallan`."""
 
@@ -380,6 +404,7 @@ def _construir_pipeline(
     delivery_enabled: bool,
     max_repairs: int = 0,
     max_design_rounds: int = 3,
+    developer_retries: int = 0,
 ) -> RunPipeline:
     return RunPipeline(
         catalogo,
@@ -407,6 +432,7 @@ def _construir_pipeline(
         delivery_enabled=delivery_enabled,
         max_repairs=max_repairs,
         max_design_rounds=max_design_rounds,
+        developer_retries=developer_retries,
     )
 
 
@@ -442,6 +468,7 @@ def entorno(
         delivery_enabled: bool = False,
         max_repairs: int = 0,
         max_design_rounds: int = 3,
+        developer_retries: int = 0,
     ) -> RunPipeline:
         return _construir_pipeline(
             catalogo=catalogo_temporal,
@@ -464,6 +491,7 @@ def entorno(
             delivery_enabled=delivery_enabled,
             max_repairs=max_repairs,
             max_design_rounds=max_design_rounds,
+            developer_retries=developer_retries,
         )
 
     return {
@@ -726,6 +754,65 @@ def test_un_timeout_del_developer_termina_en_failed(entorno: dict[str, object]) 
     # Seguridad no se llegó a invocar: el pipeline paró en el developer.
     assert seguridad.llamado is False
     assert registro.phase(PipelinePhaseName.SECURITY).status is PipelinePhaseStatus.SKIPPED
+
+
+def test_un_reintento_recupera_al_developer_tras_un_timeout(
+    entorno: dict[str, object],
+) -> None:
+    """Con reintentos, un timeout ya no mata la tarea: el segundo intento completa."""
+    fabricar = entorno["fabricar"]
+    agente = EjecutorAgenteQueSana(vence_veces=1)
+    seguridad = AgenteSeguridadFalso()
+    pipeline = fabricar(agente=agente, seguridad=seguridad, developer_retries=1)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    # Dos invocaciones del developer: la primera venció, la segunda completó.
+    assert len(agente.invocaciones) == 2
+    assert registro.phase(PipelinePhaseName.DEVELOPER).status is PipelinePhaseStatus.SUCCEEDED
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert ejecucion.status is ExecutionStatus.AWAITING_APPROVAL
+
+
+def test_reintentos_agotados_dejan_la_tarea_revisable_con_el_motivo(
+    entorno: dict[str, object],
+) -> None:
+    """Si el reintento tampoco arregla, la tarea queda en failed con el motivo claro."""
+    from app.application.use_cases.pipeline_commands import (
+        DEVELOPER_RETRIES_EXHAUSTED,
+        DEVELOPER_TIMED_OUT,
+    )
+
+    fabricar = entorno["fabricar"]
+    # Vence siempre (más veces que reintentos): nunca completa.
+    agente = EjecutorAgenteQueSana(vence_veces=5)
+    seguridad = AgenteSeguridadFalso()
+    pipeline = fabricar(agente=agente, seguridad=seguridad, developer_retries=1)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    # Dos intentos (uno original + un reintento), ambos vencidos.
+    assert len(agente.invocaciones) == 2
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    fase = registro.phase(PipelinePhaseName.DEVELOPER)
+    assert fase.status is PipelinePhaseStatus.FAILED
+    # El motivo del último intento queda persistido y consultable, no una constante
+    # genérica: la tarea es revisable con la causa a la vista.
+    assert fase.detail == DEVELOPER_RETRIES_EXHAUSTED.format(n=2, motivo=DEVELOPER_TIMED_OUT)
+    assert registro.failure_reason == fase.detail
+    # Seguridad no se llegó a invocar: el pipeline paró en el developer.
+    assert seguridad.llamado is False
 
 
 def test_un_limite_de_uso_del_developer_da_desenlace_honesto(

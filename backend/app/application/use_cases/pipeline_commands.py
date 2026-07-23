@@ -172,6 +172,10 @@ DEVELOPER_USAGE_LIMIT = (
     "mockup: reintenta la tarea cuando la sesión se restablezca."
 )
 DEVELOPER_TIMED_OUT = "El developer superó el plazo máximo y se interrumpió."
+DEVELOPER_RETRIES_EXHAUSTED = (
+    "El developer no completó tras {n} intento(s) ({motivo}). La tarea queda en "
+    "'failed' para revisión, con el detalle del último intento."
+)
 DIFF_UNAVAILABLE = (
     "No se ha podido calcular el diff del workspace: seguridad no puede revisar a ciegas."
 )
@@ -287,6 +291,7 @@ class RunPipeline:
         delivery_enabled: bool,
         max_repairs: int = 0,
         max_design_rounds: int = 0,
+        developer_retries: int = 0,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -313,6 +318,7 @@ class RunPipeline:
         self._delivery_enabled = delivery_enabled
         self._max_repairs = max_repairs
         self._max_design_rounds = max_design_rounds
+        self._developer_retries = developer_retries
 
     # --- Lanzamiento en segundo plano ---------------------------------------
 
@@ -983,44 +989,81 @@ class RunPipeline:
     def _phase_developer(
         self, prep: _Prepared, record: PipelineRun, requested_by: str
     ) -> tuple[PipelineRun, AgentRunRecord]:
-        record = self._start_phase(record, PipelinePhaseName.DEVELOPER)
-        run = self._run_developer(
-            prep,
-            requested_by,
-            invocation=prep.invocation,
-            run_request_id=f"pipeline--{prep.execution.execution_id.value}",
-        )
-        record = replace(record, developer_agent_run_id=run.agent_run_id.value, changes=run.changes)
+        """Lanza el developer con reintento automático ante plazo o fallo.
 
-        if run.status is AgentRunStatus.TIMED_OUT:
-            record = self._end_phase(
-                record,
-                PipelinePhaseName.DEVELOPER,
-                PipelinePhaseStatus.FAILED,
-                detail=DEVELOPER_TIMED_OUT,
+        Antes, un timeout o un fallo del developer eran una parada dura inmediata
+        (`_Halt`): la causa más común de que una tarea no llegara nunca a
+        completarse. Ahora se reintenta hasta `_developer_retries` veces más; solo
+        agotados los intentos —o ante un límite de uso, que no se arregla
+        reintentando al momento— se detiene el pipeline en `failed`, con el motivo
+        del último intento persistido y visible por API para poder revisarlo.
+
+        Cada intento deja su propio `AgentRunRecord` (identificador distinto), así
+        que el historial de reintentos queda auditable en la API de agent-runs.
+        """
+        record = self._start_phase(record, PipelinePhaseName.DEVELOPER)
+        base_request_id = f"pipeline--{prep.execution.execution_id.value}"
+        intentos = self._developer_retries + 1
+        ultimo_detalle = DEVELOPER_FAILED
+
+        for intento in range(1, intentos + 1):
+            run_request_id = (
+                base_request_id if intento == 1 else f"{base_request_id}--retry-{intento - 1}"
             )
-            raise self._halt(record, PipelinePhaseName.DEVELOPER, DEVELOPER_TIMED_OUT)
-        if run.status is AgentRunStatus.FAILED:
-            # Un 429 por límite de uso de Claude Code no es un fallo del cambio:
-            # se distingue con un desenlace honesto para no mandar a depurar algo
-            # que solo hay que reintentar cuando la sesión se restablezca.
-            detalle = (
-                DEVELOPER_USAGE_LIMIT
-                if agent_run_rules.indicates_usage_limit(run.output.stdout)
+            run = self._run_developer(
+                prep, requested_by, invocation=prep.invocation, run_request_id=run_request_id
+            )
+            record = replace(
+                record, developer_agent_run_id=run.agent_run_id.value, changes=run.changes
+            )
+
+            if run.status is AgentRunStatus.SUCCEEDED:
+                return (
+                    self._end_phase(
+                        record, PipelinePhaseName.DEVELOPER, PipelinePhaseStatus.SUCCEEDED
+                    ),
+                    run,
+                )
+
+            # Un 429 por límite de uso de Claude Code no es un fallo del cambio y
+            # reintentarlo al instante tampoco lo resuelve (hay que esperar a que la
+            # sesión se restablezca): desenlace honesto y parada inmediata, sin
+            # gastar reintentos.
+            if run.status is AgentRunStatus.FAILED and agent_run_rules.indicates_usage_limit(
+                run.output.stdout
+            ):
+                record = self._end_phase(
+                    record,
+                    PipelinePhaseName.DEVELOPER,
+                    PipelinePhaseStatus.FAILED,
+                    detail=DEVELOPER_USAGE_LIMIT,
+                )
+                raise self._halt(record, PipelinePhaseName.DEVELOPER, DEVELOPER_USAGE_LIMIT)
+
+            ultimo_detalle = (
+                DEVELOPER_TIMED_OUT
+                if run.status is AgentRunStatus.TIMED_OUT
                 else DEVELOPER_FAILED
             )
-            record = self._end_phase(
-                record,
-                PipelinePhaseName.DEVELOPER,
-                PipelinePhaseStatus.FAILED,
-                detail=detalle,
-            )
-            raise self._halt(record, PipelinePhaseName.DEVELOPER, detalle)
+            if intento < intentos:
+                logger.info(
+                    "pipeline_developer_reintento",
+                    execution_id=record.execution_id,
+                    intento=intento,
+                    intentos=intentos,
+                    motivo=ultimo_detalle,
+                )
 
-        return (
-            self._end_phase(record, PipelinePhaseName.DEVELOPER, PipelinePhaseStatus.SUCCEEDED),
-            run,
+        # Agotados los reintentos sin éxito: parada dura con un motivo claro.
+        detalle = (
+            DEVELOPER_RETRIES_EXHAUSTED.format(n=intentos, motivo=ultimo_detalle)
+            if self._developer_retries > 0
+            else ultimo_detalle
         )
+        record = self._end_phase(
+            record, PipelinePhaseName.DEVELOPER, PipelinePhaseStatus.FAILED, detail=detalle
+        )
+        raise self._halt(record, PipelinePhaseName.DEVELOPER, detalle)
 
     async def _phase_security(
         self, prep: _Prepared, record: PipelineRun, execution: ExecutionRecord

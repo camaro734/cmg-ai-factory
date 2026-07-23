@@ -133,14 +133,30 @@ def build_refine_messages(
 
 
 def build_security_messages(system_prompt: str, context: RoleAgentContext) -> list[Message]:
-    """Prompt de seguridad: el diff redactado y recortado, nada más."""
+    """Prompt de seguridad: el diff redactado y recortado, nada más.
+
+    El diff se redacta ANTES de enviarlo al modelo (no queremos que un secreto real
+    viaje al proveedor). Esa redacción sustituye por `<redactado>` cualquier cosa
+    con forma de secreto, incluidas referencias legítimas (`api_key = config.api_key`,
+    un campo `password`, una cabecera `Authorization`). Se avisa explícitamente de
+    ello: sin este aviso, el agente tomaba el marcador `<redactado>` —introducido
+    por la propia fábrica— como prueba de un secreto expuesto y vetaba casi
+    cualquier cambio, un falso positivo que impedía completar las tareas.
+    """
     diff_bruto = context.diff or ""
     diff_seguro, _ = output_safety.truncate_head_and_tail(
         output_safety.redact(diff_bruto), MAX_DIFF_CHARS_FOR_PROMPT
     )
     if not diff_seguro.strip():
         diff_seguro = "(el diff está vacío)"
-    user = f"Diff a revisar:\n{diff_seguro}"
+    user = (
+        "El diff siguiente ha sido redactado por la plataforma: la marca "
+        "`<redactado>` la introduce la fábrica sobre cualquier cosa con forma de "
+        "secreto y NO es, por sí sola, un secreto expuesto (no la vetes por verla). "
+        "Veta 'exposed_secret' solo ante un valor de credencial real escrito a mano "
+        "en el código.\n\n"
+        f"Diff a revisar:\n{diff_seguro}"
+    )
     return [
         Message(role="system", content=system_prompt),
         Message(role="user", content=user),
