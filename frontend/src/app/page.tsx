@@ -36,28 +36,16 @@ export default async function Home() {
   }
 
   return (
-    <div className="page-shell">
-      <header className="app-header">
-        <div className="app-header__inner">
-          <span className="app-header__logo" aria-hidden="true">
-            CMG
-          </span>
-          <div>
-            <h1 className="app-header__title">CMG AI Factory</h1>
-            <p className="app-header__subtitle">
-              Plataforma de ingeniería asistida por IA de CMG Hidráulica.
-            </p>
-            <small className="app-header__note">
-              Sistema de ejecución en segundo plano activo
-            </small>
-          </div>
-        </div>
-      </header>
-
+    <div className="app-shell">
       <Suspense
         fallback={
-          <div className="page-content">
-            <p className="plan-result__hint">Cargando…</p>
+          <div className="app-main">
+            <div className="topbar">
+              <span className="topbar-title">CMG AI Factory</span>
+            </div>
+            <div className="app-content">
+              <p className="plan-result__hint">Cargando…</p>
+            </div>
           </div>
         }
       >
