@@ -49,6 +49,8 @@ from app.domain.entities.pipeline import (
     PipelinePhaseStatus,
     PipelineRun,
     PipelineStatus,
+    ResearchPhase,
+    ResearchStatus,
     SecurityOutcome,
     VerificationRecord,
 )
@@ -244,6 +246,8 @@ class PlanRequest(BaseModel):
     # Toggle "Tarea visual" (ADR 0019): preferencia del usuario. `None` deja
     # decidir a la heurística del planner; `True`/`False` la fuerza.
     visual: bool | None = None
+    # Toggle "Investigar antes" (ADR 0020): misma semántica que `visual`.
+    research: bool | None = None
 
 
 # --- Refinamiento de la petición (paso previo al plan, ADR 0013) -----------
@@ -345,6 +349,8 @@ class ExecutionPlanResponse(BaseModel):
     # La tarea es visual (ADR 0019): el planificador lo muestra y el pipeline
     # insertará la fase de diseño. No entra en la huella: es informativo.
     visual: bool
+    # La tarea lleva investigación previa (ADR 0020). Mismo contrato que `visual`.
+    research: bool
     # Huella del plan (sha256), la misma que exige `CreateExecutionRequest`. Es un
     # digest, no un secreto: se expone para que el cliente pueda ejecutar el plan
     # que vio sin tener que reimplementar la receta del hash. El servidor la
@@ -372,6 +378,7 @@ class ExecutionPlanResponse(BaseModel):
             classification_rule=plan.classification_rule,
             block_category=plan.block_category,
             visual=plan.visual,
+            research=plan.research,
             plan_fingerprint=execution_rules.plan_fingerprint(plan),
         )
 
@@ -557,6 +564,8 @@ class CreateExecutionRequest(BaseModel):
     # recalcula el valor autoritativo (heurística + esta preferencia) y lo
     # persiste; no se confía en el cliente. `None` deja decidir a la heurística.
     visual: bool | None = None
+    # Toggle "Investigar antes" (ADR 0020): misma semántica que `visual`.
+    research: bool | None = None
 
 
 class ApproveExecutionRequest(BaseModel):
@@ -611,6 +620,8 @@ class ExecutionResponse(BaseModel):
     warnings: list[str]
     # La tarea es visual (ADR 0019): el pipeline insertará la fase de diseño.
     visual: bool
+    # La tarea lleva investigación previa (ADR 0020).
+    research: bool
 
     @classmethod
     def from_entity(cls, execution: Execution) -> ExecutionResponse:
@@ -641,6 +652,7 @@ class ExecutionResponse(BaseModel):
             failure_reason=record.failure_reason,
             warnings=list(execution.warnings),
             visual=record.visual,
+            research=record.research,
         )
 
 
@@ -1199,6 +1211,60 @@ class RepairRoundResponse(BaseModel):
     changes: WorkspaceChangesResponse | None
 
 
+class ResearchChangesRequest(RunPipelineRequest):
+    """Petición de "pedir más" sobre el informe (ADR 0020): añade el texto libre.
+
+    Mismo criterio que `DesignChangesRequest`: la descripción y la huella se
+    vuelven a atar a la ejecución, y el feedback alimenta la ronda nueva.
+    """
+
+    feedback: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+
+
+class ResearchFindingResponse(BaseModel):
+    """Un hallazgo del informe de investigación (ADR 0020), ya saneado."""
+
+    claim: str
+    relevance: str
+    source_url: str | None
+
+
+class DiscardedReferenceResponse(BaseModel):
+    reference: str
+    reason: str
+
+
+class ResearchReportResponse(BaseModel):
+    """El informe estructurado de una ronda de investigación (ADR 0020)."""
+
+    findings: list[ResearchFindingResponse]
+    recommendations: list[str]
+    risks: list[str]
+    discarded: list[DiscardedReferenceResponse]
+    used_web_search: bool
+    queries_used: int
+    limitations: str | None
+
+
+class ResearchRoundResponse(BaseModel):
+    round: int
+    report: ResearchReportResponse
+    feedback: str | None
+    created_at: datetime | None
+
+
+class ResearchPhaseResponse(BaseModel):
+    """La fase de investigación de una tarea, con sus rondas (ADR 0020)."""
+
+    status: ResearchStatus
+    approved_round: int | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    rounds: list[ResearchRoundResponse]
+
+
 class DesignRoundResponse(BaseModel):
     """Una ronda de la fase de diseño y su mockup (ADR 0019).
 
@@ -1245,6 +1311,7 @@ class PipelineResponse(BaseModel):
     resolved_attempt: int | None
     budget_usd: float
     design: DesignPhaseResponse | None
+    research: ResearchPhaseResponse | None
 
     @classmethod
     def from_entity(cls, record: PipelineRun) -> PipelineResponse:
@@ -1290,7 +1357,44 @@ class PipelineResponse(BaseModel):
             resolved_attempt=record.resolved_attempt,
             budget_usd=record.budget_usd,
             design=_design_response(record.design),
+            research=_research_response(record.research),
         )
+
+
+def _research_response(research: ResearchPhase | None) -> ResearchPhaseResponse | None:
+    if research is None:
+        return None
+    return ResearchPhaseResponse(
+        status=research.status,
+        approved_round=research.approved_round,
+        started_at=research.started_at,
+        finished_at=research.finished_at,
+        rounds=[
+            ResearchRoundResponse(
+                round=r.round,
+                report=ResearchReportResponse(
+                    findings=[
+                        ResearchFindingResponse(
+                            claim=f.claim, relevance=f.relevance, source_url=f.source_url
+                        )
+                        for f in r.report.findings
+                    ],
+                    recommendations=list(r.report.recommendations),
+                    risks=list(r.report.risks),
+                    discarded=[
+                        DiscardedReferenceResponse(reference=d.reference, reason=d.reason)
+                        for d in r.report.discarded
+                    ],
+                    used_web_search=r.report.used_web_search,
+                    queries_used=r.report.queries_used,
+                    limitations=r.report.limitations,
+                ),
+                feedback=r.feedback,
+                created_at=r.created_at,
+            )
+            for r in research.rounds
+        ],
+    )
 
 
 def _design_response(design: DesignPhase | None) -> DesignPhaseResponse | None:

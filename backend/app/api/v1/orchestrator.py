@@ -63,6 +63,7 @@ def plan(
         description=payload.description,
         project_hint=payload.project_hint,
         visual_override=payload.visual,
+        research_override=payload.research,
     )
     return ExecutionPlanResponse.from_entity(use_case.execute(request))
 

@@ -66,6 +66,8 @@ class ExecutionModel(Base):
     # La tarea es visual (ADR 0019): el pipeline inserta la fase de diseño.
     # Nullable para leer sin fricción registros anteriores (se lee como False).
     visual: Mapped[bool | None] = mapped_column(Boolean)
+    # La tarea lleva investigación previa (ADR 0020). Mismo criterio que `visual`.
+    research: Mapped[bool | None] = mapped_column(Boolean)
     record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
 
 
@@ -153,6 +155,9 @@ class PipelineRunModel(Base):
     # Fase de diseño de una tarea visual (ADR 0019): sus rondas y la ronda
     # aprobada. Nullable: una tarea no visual —y todo registro anterior— no la tiene.
     design: Mapped[Any | None] = mapped_column(JSONB)
+    # Fase de investigación previa (ADR 0020): sus rondas (cada una con su
+    # informe estructurado) y la ronda aprobada. Mismo criterio que `design`.
+    research: Mapped[Any | None] = mapped_column(JSONB)
     record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
 
 

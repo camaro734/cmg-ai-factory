@@ -97,6 +97,7 @@ def create_execution(
         created_by=principal.principal_id,
         unblocked=payload.unblocked,
         visual=payload.visual,
+        research=payload.research,
     )
     return ExecutionResponse.from_entity(execution)
 

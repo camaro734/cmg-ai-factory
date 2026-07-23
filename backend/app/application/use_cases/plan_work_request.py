@@ -57,6 +57,7 @@ class PlanWorkRequest:
             request.project_hint,
             unblocked=unblocked,
             visual_override=request.visual_override,
+            research_override=request.research_override,
         )
         rationale = list(assessment.rationale)
 
@@ -90,6 +91,7 @@ class PlanWorkRequest:
             classification_rule=assessment.classification_rule,
             block_category=block_category,
             visual=assessment.visual,
+            research=assessment.research,
         )
 
 

@@ -113,6 +113,11 @@ class ExecutionPlan:
     # + override del usuario). No entra en la huella del plan: cambiarla no tiene
     # impacto de seguridad, solo añade o quita una fase de solo lectura.
     visual: bool = False
+    # La tarea lleva investigación previa (ADR 0020): el pipeline insertará la
+    # fase de investigación al principio. Mismo contrato que `visual`: heurística
+    # + override, y fuera de la huella del plan (añade una fase de solo lectura
+    # con su propia aprobación humana, sin impacto de seguridad en la receta).
+    research: bool = False
 
     def __post_init__(self) -> None:
         if not self.rationale:

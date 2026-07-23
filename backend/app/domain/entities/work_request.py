@@ -18,6 +18,10 @@ class WorkRequest:
     # preferencia, no un dato de confianza: el valor autoritativo lo calcula
     # siempre el servidor al planificar.
     visual_override: bool | None = None
+    # Preferencia del usuario sobre si la tarea lleva investigación previa
+    # (toggle "Investigar antes", ADR 0020). Mismo contrato que `visual_override`:
+    # `None` deja decidir a la heurística; el servidor calcula el valor autoritativo.
+    research_override: bool | None = None
 
     def __post_init__(self) -> None:
         if not self.id:

@@ -51,9 +51,20 @@ ALLOWED_TRANSITIONS: dict[ExecutionStatus, frozenset[ExecutionStatus]] = {
     # visual (ADR 0019) puede además detenerse en la aprobación del diseño.
     ExecutionStatus.RUNNING_PIPELINE: frozenset(
         {
+            ExecutionStatus.AWAITING_RESEARCH_APPROVAL,
             ExecutionStatus.AWAITING_DESIGN_APPROVAL,
             ExecutionStatus.AWAITING_APPROVAL,
             ExecutionStatus.SECURITY_VETOED,
+            ExecutionStatus.FAILED,
+        }
+    ),
+    # Pausa de la fase de investigación (ADR 0020): la persona aprueba, pide más
+    # o salta —los tres reanudan el pipeline (`running_pipeline`)—, o una
+    # interrupción la deja en `failed`. Un veto de seguridad sobre el informe
+    # ocurre siempre con el pipeline corriendo, así que sale de `running_pipeline`.
+    ExecutionStatus.AWAITING_RESEARCH_APPROVAL: frozenset(
+        {
+            ExecutionStatus.RUNNING_PIPELINE,
             ExecutionStatus.FAILED,
         }
     ),

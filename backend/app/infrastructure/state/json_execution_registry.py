@@ -151,6 +151,7 @@ class JsonExecutionRegistry(ExecutionRegistry):
             "failure_reason": record.failure_reason,
             "unblocked": record.unblocked,
             "visual": record.visual,
+            "research": record.research,
         }
 
     def _load(self, path: Path) -> ExecutionRecord | None:
@@ -193,6 +194,7 @@ class JsonExecutionRegistry(ExecutionRegistry):
                 failure_reason=_str_or_none(datos.get("failure_reason")),
                 unblocked=bool(datos.get("unblocked", False)),
                 visual=bool(datos.get("visual", False)),
+                research=bool(datos.get("research", False)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             logger.warning(

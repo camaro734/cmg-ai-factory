@@ -219,6 +219,11 @@ TRANSICIONES_PERMITIDAS = {
     (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.AWAITING_DESIGN_APPROVAL),
     (ExecutionStatus.AWAITING_DESIGN_APPROVAL, ExecutionStatus.RUNNING_PIPELINE),
     (ExecutionStatus.AWAITING_DESIGN_APPROVAL, ExecutionStatus.FAILED),
+    # Fase de investigación aprobable (ADR 0020): misma pausa reanudable que el
+    # diseño, al principio del pipeline (aprobar/pedir más/saltar).
+    (ExecutionStatus.RUNNING_PIPELINE, ExecutionStatus.AWAITING_RESEARCH_APPROVAL),
+    (ExecutionStatus.AWAITING_RESEARCH_APPROVAL, ExecutionStatus.RUNNING_PIPELINE),
+    (ExecutionStatus.AWAITING_RESEARCH_APPROVAL, ExecutionStatus.FAILED),
     # Aprobación de un clic y autodespliegue (ADR 0017): un admin aprueba o
     # rechaza, y la fábrica se autodespliega tras una aprobación.
     (ExecutionStatus.AWAITING_APPROVAL, ExecutionStatus.MERGED),
@@ -273,10 +278,13 @@ def test_el_pipeline_acaba_de_tres_maneras() -> None:
     """Un veto, una espera de fusión, o un fallo. Sin arista de vuelta (ADR 0014).
 
     Con una tarea visual (ADR 0019) puede además pausarse en
-    `awaiting_design_approval`, que sí reanuda: por eso son cuatro destinos.
+    `awaiting_design_approval`, y con investigación previa (ADR 0020) en
+    `awaiting_research_approval`; ambas pausas sí reanudan: por eso son cinco
+    destinos.
     """
     assert execution_rules.ALLOWED_TRANSITIONS[ExecutionStatus.RUNNING_PIPELINE] == frozenset(
         {
+            ExecutionStatus.AWAITING_RESEARCH_APPROVAL,
             ExecutionStatus.AWAITING_DESIGN_APPROVAL,
             ExecutionStatus.AWAITING_APPROVAL,
             ExecutionStatus.SECURITY_VETOED,

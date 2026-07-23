@@ -57,6 +57,7 @@ def test_violacion_de_invariante_de_execution_plan_no_produce_500(
         *,
         unblocked: bool = False,
         visual_override: bool | None = None,
+        research_override: bool | None = None,
     ) -> Assessment:
         return Assessment(
             project=planning_rules.ProjectKey.FACTORY,
@@ -85,6 +86,7 @@ def test_el_mensaje_de_invariante_describe_la_regla_sin_filtrar_estado(
         *,
         unblocked: bool = False,
         visual_override: bool | None = None,
+        research_override: bool | None = None,
     ) -> Assessment:
         return Assessment(
             project=planning_rules.ProjectKey.FACTORY,

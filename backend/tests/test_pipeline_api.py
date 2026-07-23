@@ -46,9 +46,26 @@ def _running(execution_id: str = EJECUCION) -> PipelineRun:
 class RunPipelineFalso:
     def __init__(self) -> None:
         self.lanzamientos: list[str] = []
+        self.aprobaciones_investigacion: list[str] = []
+        self.ampliaciones: list[tuple[str, str]] = []
+        self.saltos_investigacion: list[str] = []
 
     def start(self, *, execution_id: str, requested_by: str, **_: object) -> PipelineRun:
         self.lanzamientos.append(execution_id)
+        return _running(execution_id)
+
+    def approve_research(self, *, execution_id: str, **_: object) -> PipelineRun:
+        self.aprobaciones_investigacion.append(execution_id)
+        return _running(execution_id)
+
+    def request_more_research(
+        self, *, execution_id: str, feedback: str, **_: object
+    ) -> PipelineRun:
+        self.ampliaciones.append((execution_id, feedback))
+        return _running(execution_id)
+
+    def skip_research(self, *, execution_id: str, **_: object) -> PipelineRun:
+        self.saltos_investigacion.append(execution_id)
         return _running(execution_id)
 
 
@@ -166,6 +183,58 @@ def test_un_cuerpo_incompleto_da_422(admin: TestClient) -> None:
         f"/api/v1/executions/{EJECUCION}/pipeline", json={"description": DESCRIPCION}
     )
     assert respuesta.status_code == 422
+
+
+# --- Aprobación de la investigación (ADR 0020) -------------------------------
+
+
+def test_admin_aprueba_la_investigacion_y_recibe_202(
+    admin: TestClient, caso_de_uso: RunPipelineFalso
+) -> None:
+    respuesta = admin.post(
+        f"/api/v1/executions/{EJECUCION}/pipeline/research/approve", json=_cuerpo()
+    )
+
+    assert respuesta.status_code == 202
+    assert respuesta.json()["status"] == "running"
+    assert caso_de_uso.aprobaciones_investigacion == [EJECUCION]
+
+
+def test_admin_pide_mas_investigacion_con_su_feedback(
+    admin: TestClient, caso_de_uso: RunPipelineFalso
+) -> None:
+    respuesta = admin.post(
+        f"/api/v1/executions/{EJECUCION}/pipeline/research/changes",
+        json=_cuerpo(feedback="Amplía las alternativas de librerías"),
+    )
+
+    assert respuesta.status_code == 202
+    assert caso_de_uso.ampliaciones == [(EJECUCION, "Amplía las alternativas de librerías")]
+
+
+def test_pedir_mas_sin_feedback_da_422(admin: TestClient) -> None:
+    respuesta = admin.post(
+        f"/api/v1/executions/{EJECUCION}/pipeline/research/changes", json=_cuerpo()
+    )
+    assert respuesta.status_code == 422
+
+
+def test_admin_salta_la_investigacion(admin: TestClient, caso_de_uso: RunPipelineFalso) -> None:
+    respuesta = admin.post(f"/api/v1/executions/{EJECUCION}/pipeline/research/skip", json=_cuerpo())
+
+    assert respuesta.status_code == 202
+    assert caso_de_uso.saltos_investigacion == [EJECUCION]
+
+
+@pytest.mark.parametrize("accion", ["approve", "changes", "skip"])
+def test_operator_no_puede_decidir_sobre_la_investigacion(
+    operator: TestClient, accion: str
+) -> None:
+    respuesta = operator.post(
+        f"/api/v1/executions/{EJECUCION}/pipeline/research/{accion}",
+        json=_cuerpo(feedback="x"),
+    )
+    assert respuesta.status_code == 403
 
 
 # --- Consulta ---------------------------------------------------------------

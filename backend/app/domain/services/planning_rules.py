@@ -277,6 +277,33 @@ VISUAL_SIGNALS: tuple[str, ...] = (
     "frontend",
 )
 
+# Señales de tarea que MERECE INVESTIGACIÓN PREVIA (ADR 0020): la petición pide
+# comparar, evaluar o elegir entre alternativas, o depende de conocimiento
+# externo (una librería, un estándar, "mejores prácticas"). Detectan que conviene
+# ofrecer la fase de investigación antes del diseño y del developer. Es una
+# heurística; el usuario puede forzarla con el toggle "Investigar antes", y el
+# CTO puede sugerirla por tarea al descomponer (informativa, como `visual`).
+RESEARCH_SIGNALS: tuple[str, ...] = (
+    "investiga",
+    "investigar",
+    "investigacion",
+    "compara",
+    "comparar",
+    "comparativa",
+    "evalua",
+    "evaluar",
+    "alternativas",
+    "que libreria",
+    "que librerias",
+    "libreria adecuada",
+    "mejores practicas",
+    "buenas practicas",
+    "estado del arte",
+    "benchmark",
+    "documentate",
+    "estudia",
+)
+
 # Negación simple, en español e inglés: marcan que el verbo que sigue no se
 # está solicitando, sino descartando o describiendo como una restricción.
 NEGATION_MARKERS: tuple[str, ...] = (
@@ -328,6 +355,8 @@ PROVIDER_BY_ROLE: dict[AgentRole, tuple[str, str]] = {
     # El planner determinista nunca selecciona al Diseñador (su fase la decide
     # `visual`, ADR 0019), pero todo rol declara proveedor y modelo por invariante.
     AgentRole.DESIGNER: ("anthropic", "claude-sonnet-4-6"),
+    # Tampoco selecciona al Investigador (su fase la decide `research`, ADR 0020).
+    AgentRole.RESEARCHER: ("anthropic", "claude-sonnet-4-6"),
 }
 
 
@@ -463,6 +492,9 @@ class Assessment:
     # La tarea es visual (interfaz/apariencia): el pipeline ofrecerá la fase de
     # diseño aprobable antes del developer (ADR 0019). Heurística, informativa.
     visual: bool = False
+    # La tarea lleva investigación previa (ADR 0020): el pipeline ofrecerá la
+    # fase de investigación aprobable al principio. Heurística, informativa.
+    research: bool = False
 
 
 def normalize(text: str) -> str:
@@ -633,6 +665,7 @@ def assess(
     *,
     unblocked: bool = False,
     visual_override: bool | None = None,
+    research_override: bool | None = None,
 ) -> Assessment:
     """Clasifica una petición. Función pura y determinista.
 
@@ -646,6 +679,10 @@ def assess(
     `visual_override` es la preferencia del usuario (ADR 0019): `None` deja
     decidir a la heurística (`VISUAL_SIGNALS`); `True`/`False` la fuerza. El
     resultado es siempre determinista dados los mismos argumentos.
+
+    `research_override` es la preferencia del toggle "Investigar antes"
+    (ADR 0020), con el mismo contrato que `visual_override` sobre la heurística
+    de `RESEARCH_SIGNALS`.
     """
     text = normalize(description)
     rationale: list[str] = []
@@ -811,6 +848,15 @@ def assess(
     else:
         visual = bool(_matches(text, VISUAL_SIGNALS))
 
+    # Investigación previa: mismo contrato que `visual` (ADR 0020). Un plan
+    # bloqueado nunca lleva investigación: no propone pasos.
+    if risk is RiskLevel.BLOCKED:
+        research = False
+    elif research_override is not None:
+        research = research_override
+    else:
+        research = bool(_matches(text, RESEARCH_SIGNALS))
+
     return Assessment(
         project=project,
         agent=agent,
@@ -834,6 +880,7 @@ def assess(
             risk, touches_credentials=bool(credentials), touches_production=bool(production)
         ),
         visual=visual,
+        research=research,
     )
 
 

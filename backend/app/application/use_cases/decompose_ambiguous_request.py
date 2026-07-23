@@ -57,9 +57,10 @@ class DecomposeAmbiguousRequest:
             RoleAgentContext(request=request, project=request.project_hint)
         )
 
-        # La estimación `visual` del CTO viaja como preferencia a la re-planificación
-        # (ADR 0019): informativa, el planner determinista la re-evalúa con su
-        # heurística y tiene la última palabra, igual que con el riesgo.
+        # Las estimaciones `visual` (ADR 0019) y `research` (ADR 0020) del CTO
+        # viajan como preferencia a la re-planificación: informativas, el planner
+        # determinista las re-evalúa con su heurística y tiene la última palabra,
+        # igual que con el riesgo.
         task_plans = tuple(
             self._planner.execute(
                 WorkRequest(
@@ -67,6 +68,7 @@ class DecomposeAmbiguousRequest:
                     description=tarea.description,
                     project_hint=tarea.project,
                     visual_override=tarea.visual or None,
+                    research_override=tarea.research or None,
                 )
             )
             for indice, tarea in enumerate(breakdown.tasks, 1)

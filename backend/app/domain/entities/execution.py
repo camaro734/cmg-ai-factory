@@ -49,6 +49,12 @@ class ExecutionStatus(StrEnum):
     # terminal como consecuencia, pero solo hacia `running_pipeline` (y sigue
     # pudiendo cancelarse, ver `execution_rules.ALLOWED_TRANSITIONS`).
     RUNNING_PIPELINE = "running_pipeline"
+    # Pausa aprobable de la fase de investigación (ADR 0020): en una tarea con
+    # "Investigar antes", el pipeline genera el informe de investigación y se
+    # detiene aquí, soltando el bloqueo global, a la espera de que una persona lo
+    # apruebe, pida más o lo salte. NO es terminal: la máquina vuelve a entrar por
+    # decisión humana, y sobrevive a un reinicio porque no hay trabajo vivo.
+    AWAITING_RESEARCH_APPROVAL = "awaiting_research_approval"
     # Pausa aprobable de la fase de diseño (ADR 0019): en una tarea visual el
     # pipeline genera el mockup y se detiene aquí, soltando el bloqueo global, a
     # la espera de que una persona lo apruebe, pida cambios o lo salte. NO es
@@ -104,6 +110,7 @@ _WORKSPACE_BACKED_STATUSES: frozenset[ExecutionStatus] = frozenset(
     {
         ExecutionStatus.PREPARED,
         ExecutionStatus.RUNNING_PIPELINE,
+        ExecutionStatus.AWAITING_RESEARCH_APPROVAL,
         ExecutionStatus.AWAITING_DESIGN_APPROVAL,
         ExecutionStatus.SECURITY_VETOED,
         ExecutionStatus.AWAITING_APPROVAL,
@@ -180,6 +187,11 @@ class ExecutionRecord:
     # confianza que llegue del cliente. Por defecto False: un registro anterior se
     # lee sin cambios.
     visual: bool = False
+    # La tarea lleva investigación previa (ADR 0020): el pipeline inserta la fase
+    # de investigación al principio, antes del diseño y del developer. Mismo
+    # contrato que `visual`: lo fija el servidor al re-planificar, y por defecto
+    # False para que un registro anterior se lea sin cambios.
+    research: bool = False
 
     def __post_init__(self) -> None:
         if not self.work_request_id.strip():

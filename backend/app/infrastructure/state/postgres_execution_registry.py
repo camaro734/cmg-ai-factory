@@ -108,6 +108,7 @@ def _to_model(record: ExecutionRecord) -> ExecutionModel:
         failure_reason=record.failure_reason,
         unblocked=record.unblocked,
         visual=record.visual,
+        research=record.research,
         record_version=RECORD_VERSION,
     )
 
@@ -145,6 +146,7 @@ def _to_entity(model: ExecutionModel) -> ExecutionRecord | None:
             failure_reason=model.failure_reason,
             unblocked=bool(model.unblocked),
             visual=bool(model.visual),
+            research=bool(model.research),
         )
     except (DomainValidationError, KeyError, TypeError, ValueError) as exc:
         logger.warning(
