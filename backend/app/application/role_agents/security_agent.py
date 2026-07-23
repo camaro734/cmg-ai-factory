@@ -15,7 +15,12 @@ from __future__ import annotations
 
 from app.core.logging import get_logger
 from app.domain.entities.agent import AgentRole
-from app.domain.ports.llm_provider import LLMProvider, Message
+from app.domain.ports.llm_provider import (
+    CompletionResult,
+    LLMProvider,
+    LLMProviderError,
+    Message,
+)
 from app.domain.ports.role_agent import (
     BlockedPlanContext,
     BlockResolution,
@@ -61,7 +66,7 @@ class SecurityReviewerAgent(RoleAgent[SecurityVerdict], BlockResolver):
 
     async def run(self, context: RoleAgentContext) -> SecurityVerdict:
         mensajes = role_agent_rules.build_security_messages(self._system_prompt, context)
-        resultado = await self._provider.complete(mensajes, model=self._model)
+        resultado = await self._complete(mensajes)
         try:
             return role_agent_rules.parse_security_verdict(resultado.content)
         except RoleAgentParseError as exc:
@@ -78,7 +83,7 @@ class SecurityReviewerAgent(RoleAgent[SecurityVerdict], BlockResolver):
 
     async def resolve_block(self, context: BlockedPlanContext) -> BlockResolution:
         mensajes = role_agent_rules.build_block_resolution_messages(self._system_prompt, context)
-        resultado = await self._provider.complete(mensajes, model=self._model)
+        resultado = await self._complete(mensajes)
         try:
             return role_agent_rules.parse_block_resolution(resultado.content)
         except RoleAgentParseError:
@@ -87,10 +92,26 @@ class SecurityReviewerAgent(RoleAgent[SecurityVerdict], BlockResolver):
         # Un único reintento, recordándole el formato (como el CTO).
         logger.info("seguridad_reintento_resolucion", work_request_id=context.request.id)
         reintento = [*mensajes, Message(role="user", content=_CORRECCION)]
-        resultado = await self._provider.complete(reintento, model=self._model)
+        resultado = await self._complete(reintento)
         try:
             return role_agent_rules.parse_block_resolution(resultado.content)
         except RoleAgentParseError as exc:
             raise RoleAgentError(
                 f"Seguridad no ha propuesto una resolución válida tras el reintento: {exc}"
+            ) from exc
+
+    async def _complete(self, mensajes: list[Message]) -> CompletionResult:
+        """Habla con el proveedor traduciendo su fallo al idioma de este agente.
+
+        Un `LLMProviderError` suelto no lo captura nadie aguas arriba: subía
+        hasta el guardián genérico del pipeline, que etiquetaba el desenlace
+        como fallo de entrega. Envuelto en `RoleAgentError`, la fase de
+        seguridad lo persiste como suyo, con el motivo del proveedor intacto.
+        """
+        try:
+            return await self._provider.complete(mensajes, model=self._model)
+        except LLMProviderError as exc:
+            logger.warning("seguridad_proveedor_fallido", motivo=str(exc))
+            raise RoleAgentError(
+                f"Seguridad no ha podido hablar con su proveedor LLM: {exc}"
             ) from exc

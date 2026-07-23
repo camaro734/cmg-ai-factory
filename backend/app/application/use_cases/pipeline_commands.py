@@ -185,6 +185,14 @@ DELIVERY_APPROVAL_MISSING = (
     "La entrega exige aprobación humana previa que aún no consta; el pipeline se detiene."
 )
 DELIVERY_FAILED = "La entrega falló. No se ha fusionado nada."
+UNEXPECTED_PHASE_FAILURE = (
+    "Fallo inesperado del sistema en la fase '{phase}'. No se ha fusionado nada; "
+    "el detalle está en los logs del backend."
+)
+UNEXPECTED_FAILURE = (
+    "Fallo inesperado del sistema antes de completar el pipeline. No se ha "
+    "fusionado nada; el detalle está en los logs del backend."
+)
 PIPELINE_INTERRUPTED = (
     "El pipeline se interrumpió (reinicio del backend). No se reanuda "
     "automáticamente: la ejecución queda en 'failed' con la última fase completada."
@@ -815,7 +823,10 @@ class RunPipeline:
 
         Nadie escucha estas llamadas: el rastro es el registro persistido, no una
         respuesta HTTP. Un `_Halt` ya trae su registro terminal; un fallo
-        inesperado recarga el último registro persistido y lo cierra en `failed`.
+        inesperado recarga el último registro persistido, cierra en `failed` la
+        fase que estaba corriendo y usa esa fase como motivo del desenlace — no
+        una constante genérica de entrega: etiquetar como "la entrega falló" un
+        fallo de la fase de seguridad costó dos días de diagnóstico.
         """
         try:
             await body()
@@ -828,10 +839,36 @@ class RunPipeline:
         except Exception:
             logger.exception("pipeline_fallo_inesperado", execution_id=execution_id)
             ultimo = self._pipelines.get(execution_id)
+            motivo = UNEXPECTED_FAILURE
             if ultimo is not None and ultimo.status not in TERMINAL_PIPELINE_STATUSES:
-                fallado = self._finalize(ultimo, PipelineStatus.FAILED, reason=DELIVERY_FAILED)
+                en_curso = next(
+                    (
+                        fase.name
+                        for fase in ultimo.phases
+                        if fase.status is PipelinePhaseStatus.RUNNING
+                    ),
+                    None,
+                )
+                if en_curso is not None:
+                    motivo = UNEXPECTED_PHASE_FAILURE.format(phase=en_curso.value)
+                    ahora = datetime.now(UTC)
+                    ultimo = replace(
+                        ultimo,
+                        phases=pipeline_rules.with_phase(
+                            ultimo.phases,
+                            en_curso,
+                            PipelinePhaseStatus.FAILED,
+                            detail=motivo,
+                            finished_at=ahora,
+                        ),
+                    )
+                    ultimo = replace(
+                        ultimo,
+                        phases=pipeline_rules.skip_remaining(ultimo.phases, after=en_curso),
+                    )
+                fallado = self._finalize(ultimo, PipelineStatus.FAILED, reason=motivo)
                 self._pipelines.update(fallado)
-            self._transition(execution, ExecutionStatus.FAILED, reason=DELIVERY_FAILED)
+            self._transition(execution, ExecutionStatus.FAILED, reason=motivo)
 
     async def _phase_design(
         self,
