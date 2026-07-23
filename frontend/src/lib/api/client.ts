@@ -19,7 +19,10 @@ import type {
   Me,
   Pipeline,
   PlanRequest,
+  ProjectActivityResponse,
+  ProjectChecksResponse,
   ProjectListResponse,
+  ProjectPullsResponse,
   RefineRequestBody,
   RefineResult,
   ResolveBlockBody,
@@ -266,4 +269,11 @@ export const api = {
     get<ProviderModelsResponse>(
       `/api/v1/providers/${encodeURIComponent(providerId)}/models`,
     ),
+  // Dashboard de proyecto — shell /factory (nuevas rutas)
+  getProjectPulls: (projectKey: string) =>
+    get<ProjectPullsResponse>(`/api/v1/projects/${encodeURIComponent(projectKey)}/pulls`),
+  getProjectChecks: (projectKey: string) =>
+    get<ProjectChecksResponse>(`/api/v1/projects/${encodeURIComponent(projectKey)}/checks`),
+  getProjectActivity: (projectKey: string) =>
+    get<ProjectActivityResponse>(`/api/v1/projects/${encodeURIComponent(projectKey)}/activity`),
 };
