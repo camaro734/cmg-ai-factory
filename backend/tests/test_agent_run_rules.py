@@ -301,3 +301,39 @@ def test_la_capacidad_exigida_es_modify_code() -> None:
 def test_el_proveedor_exigido_es_anthropic() -> None:
     """Este adaptador solo sabe lanzar Claude Code."""
     assert agent_run_rules.REQUIRED_PROVIDER == "anthropic"
+
+
+# --- Detección de límite de uso (429) ---------------------------------------
+
+_LIMITE_JSON = (
+    '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,'
+    '"result":"You\'ve hit your session limit · resets 6:50pm (UTC)",'
+    '"terminal_reason":"api_error"}'
+)
+
+
+def test_detecta_limite_de_uso_por_api_error_status() -> None:
+    assert agent_run_rules.indicates_usage_limit(_LIMITE_JSON) is True
+
+
+def test_detecta_limite_de_uso_por_mensaje_de_sesion() -> None:
+    salida = '{"type":"result","result":"You have hit your session limit, try later"}'
+    assert agent_run_rules.indicates_usage_limit(salida) is True
+
+
+def test_detecta_limite_de_uso_en_texto_no_json() -> None:
+    assert agent_run_rules.indicates_usage_limit("error: usage limit reached") is True
+
+
+def test_un_fallo_normal_no_es_limite_de_uso() -> None:
+    salida = '{"type":"result","subtype":"error","is_error":true,"result":"tests failed"}'
+    assert agent_run_rules.indicates_usage_limit(salida) is False
+
+
+def test_salida_vacia_no_es_limite_de_uso() -> None:
+    assert agent_run_rules.indicates_usage_limit("") is False
+
+
+def test_un_429_ajeno_al_limite_de_sesion_se_reconoce() -> None:
+    """Cualquier 429 del proveedor es un límite de uso, se describa como se describa."""
+    assert agent_run_rules.indicates_usage_limit('{"api_error_status": 429}') is True

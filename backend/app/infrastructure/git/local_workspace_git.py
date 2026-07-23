@@ -91,6 +91,27 @@ def _local_only_env() -> dict[str, str]:
     return env
 
 
+def _dirty_paths(lineas: list[str]) -> tuple[str, ...]:
+    """Rutas de `git status --porcelain`: dos columnas de estado, espacio, ruta.
+
+    El código de estado (1-2 caracteres) se separa de la ruta por el primer
+    espacio, en vez de cortar en una columna fija: `_run` recorta la salida
+    completa y la primera línea puede llegar sin su margen izquierdo.
+
+    Un renombrado ('R  antes -> después') aporta ambas rutas. Las rutas con
+    caracteres especiales llegan entrecomilladas por git y se dejan tal cual:
+    no coincidirán con ningún patrón de tolerancia, que es el lado seguro.
+    """
+    rutas: list[str] = []
+    for linea in lineas:
+        _, _, resto = linea.lstrip().partition(" ")
+        for parte in resto.split(" -> "):
+            recorte = parte.strip()
+            if recorte:
+                rutas.append(recorte)
+    return tuple(rutas)
+
+
 class LocalWorkspaceGit(WorkspaceGit):
     # --- Lectura ------------------------------------------------------------
 
@@ -122,6 +143,7 @@ class LocalWorkspaceGit(WorkspaceGit):
         return WorkingTreeState(
             is_clean=not lineas,
             has_untracked=any(linea.startswith("??") for linea in lineas),
+            dirty_paths=_dirty_paths(lineas),
         )
 
     # --- Escritura ----------------------------------------------------------

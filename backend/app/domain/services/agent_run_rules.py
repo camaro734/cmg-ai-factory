@@ -8,6 +8,7 @@ para poder probarlo exhaustivamente sin lanzar un solo proceso.
 from __future__ import annotations
 
 import hashlib
+import json
 
 from app.domain.entities.agent_run import AgentRunId, AgentRunStatus, WorkspaceChanges
 from app.domain.entities.project_capabilities import Capability
@@ -101,6 +102,49 @@ def status_for(exit_code: int | None, timed_out: bool) -> AgentRunStatus:
     if exit_code == 0:
         return AgentRunStatus.SUCCEEDED
     return AgentRunStatus.FAILED
+
+
+def indicates_usage_limit(output: str) -> bool:
+    """True si la salida del agente delata un límite de uso del proveedor (429).
+
+    Claude Code, al chocar con el límite de la sesión, no revienta con un error de
+    proceso: termina con código distinto de cero y emite un resultado JSON con
+    `api_error_status: 429` (y un mensaje del tipo "You've hit your session
+    limit"). Para la fábrica eso es un `FAILED` más, indistinguible de un fallo
+    real del cambio, y el desenlace genérico ("revisa la ejecución de agente")
+    manda a depurar algo que solo hay que reintentar más tarde.
+
+    Esta función mira la salida —ya acotada y redactada— y reconoce esa condición
+    para que quien orquesta pueda escribir un desenlace honesto. Es pura y
+    tolerante: intenta leer cada línea como JSON (que es lo que emite el agente) y,
+    si no lo consigue, cae a un reconocimiento por subcadena. Nunca lanza.
+    """
+    if not output:
+        return False
+
+    for linea in output.splitlines():
+        recorte = linea.strip()
+        if not recorte:
+            continue
+        try:
+            objeto = json.loads(recorte)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(objeto, dict):
+            continue
+        if objeto.get("api_error_status") == 429:
+            return True
+        resultado = objeto.get("result")
+        if isinstance(resultado, str) and _mentions_usage_limit(resultado):
+            return True
+
+    # Salida no-JSON (o truncada por el medio): último recurso por subcadena.
+    return '"api_error_status":429' in output.replace(" ", "") or _mentions_usage_limit(output)
+
+
+def _mentions_usage_limit(texto: str) -> bool:
+    minusculas = texto.lower()
+    return "session limit" in minusculas or "usage limit" in minusculas
 
 
 def warnings_for(status: AgentRunStatus, changes: WorkspaceChanges | None) -> tuple[str, ...]:

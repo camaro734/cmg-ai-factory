@@ -11,8 +11,8 @@ description: >
 # El agente habla con un LLMProvider (a diferencia de developer/qa, que ejecutan
 # vía el Claude Code Adapter). Su prompt de sistema vive en agents/cto/prompt.md.
 execution: llm_provider
-provider: anthropic
-model: claude-opus-4-8
+provider: openai
+model: gpt-5.5-pro
 
 capabilities:
   - analyze_request

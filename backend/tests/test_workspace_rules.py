@@ -157,3 +157,36 @@ def test_directorio_del_workspace_cuelga_del_area(tmp_path: Path) -> None:
 )
 def test_deteccion_de_rama_ai(rama: str | None, esperado: bool) -> None:
     assert workspace_rules.is_ai_branch(rama) is esperado
+
+
+# --- Deriva tolerada del origen ----------------------------------------------
+
+
+def test_la_deriva_de_los_agent_yaml_no_bloquea() -> None:
+    """La interfaz de equipo reescribe estos ficheros en runtime (ADR 0018)."""
+    sucias = ("agents/cto/agent.yaml", "agents/developer/agent.yaml")
+    assert workspace_rules.blocking_dirty_paths(sucias) == ()
+
+
+def test_cualquier_otra_ruta_sucia_bloquea() -> None:
+    sucias = ("agents/cto/agent.yaml", "backend/app/main.py")
+    assert workspace_rules.blocking_dirty_paths(sucias) == ("backend/app/main.py",)
+
+
+@pytest.mark.parametrize(
+    "ruta",
+    [
+        "agents/cto/prompt.md",  # gestionado a mano, no por la interfaz
+        "agents/agent.yaml",  # fuera de un directorio de rol
+        "agents/cto/otro/agent.yaml",  # demasiado profundo
+        "otros/agents/cto/agent.yaml",  # no cuelga de agents/
+        '"agents/cto/agent.yaml"',  # entrecomillado por git: estado raro, bloquea
+    ],
+)
+def test_las_variantes_parecidas_no_se_toleran(ruta: str) -> None:
+    assert workspace_rules.blocking_dirty_paths((ruta,)) == (ruta,)
+
+
+def test_sin_rutas_enumeradas_no_decide_esta_regla() -> None:
+    """La tupla vacía devuelve vacío: el bloqueo del estado desconocido es del caso de uso."""
+    assert workspace_rules.blocking_dirty_paths(()) == ()

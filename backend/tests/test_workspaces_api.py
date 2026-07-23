@@ -292,9 +292,41 @@ def test_rama_existente_da_409(admin: TestClient, git_falso: GitFalso) -> None:
 def test_origen_sucio_da_409(
     admin: TestClient, git_falso: GitFalso, proyecto: ProjectMetadata
 ) -> None:
+    """Sucio y sin rutas enumeradas: estado desconocido, bloquea como siempre."""
     git_falso.estados[proyecto.local_path] = WorkingTreeState(is_clean=False, has_untracked=False)
     respuesta = admin.post("/api/v1/workspaces", json={"project_key": "erp", "branch": RAMA})
     assert respuesta.status_code == 409
+
+
+def test_la_deriva_de_los_agent_yaml_del_equipo_no_bloquea(
+    admin: TestClient, git_falso: GitFalso, proyecto: ProjectMetadata
+) -> None:
+    """La interfaz de equipo reescribe agents/*/agent.yaml sin confirmar (ADR 0018)."""
+    git_falso.estados[proyecto.local_path] = WorkingTreeState(
+        is_clean=False,
+        has_untracked=False,
+        dirty_paths=("agents/cto/agent.yaml",),
+    )
+    respuesta = admin.post("/api/v1/workspaces", json={"project_key": "erp", "branch": RAMA})
+    assert respuesta.status_code == 201, respuesta.text
+
+
+def test_el_origen_sucio_nombra_los_ficheros_bloqueantes(
+    admin: TestClient, git_falso: GitFalso, proyecto: ProjectMetadata
+) -> None:
+    """El 409 dice qué bloquea (rutas relativas) y no culpa a la deriva tolerada."""
+    git_falso.estados[proyecto.local_path] = WorkingTreeState(
+        is_clean=False,
+        has_untracked=False,
+        dirty_paths=("agents/cto/agent.yaml", "backend/app/main.py"),
+    )
+    respuesta = admin.post("/api/v1/workspaces", json={"project_key": "erp", "branch": RAMA})
+
+    assert respuesta.status_code == 409
+    detalle = respuesta.json()["detail"]
+    assert "backend/app/main.py" in detalle
+    assert "agents/cto/agent.yaml" not in detalle
+    assert "/opt/" not in detalle
 
 
 def test_workspace_con_cambios_no_se_elimina(admin: TestClient, git_falso: GitFalso) -> None:
