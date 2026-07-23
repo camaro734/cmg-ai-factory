@@ -10,7 +10,13 @@ no añadir una dependencia nueva a un adaptador que solo habla JSON por HTTPS.
 lee de `Settings.openai_api_key`, un `SecretStr` que la propia configuración
 enmascara— y solo se usa para construir la cabecera `Authorization` de la
 petición saliente. Ningún log de este módulo incluye la clave ni el cuerpo de
-la respuesta de OpenAI, que podría contener el texto revisado.
+una respuesta CON ÉXITO de OpenAI, que podría contener el texto revisado.
+
+El cuerpo de un error HTTP de la API es distinto: es diagnóstico de primera
+(modelo inexistente, parámetro no soportado...) y callarlo convierte cualquier
+avería en un `HTTPError` mudo imposible de depurar desde fuera. Ese cuerpo sí
+viaja en el `LLMProviderError` — acotado y con la clave redactada por si la
+API la citara.
 """
 
 from __future__ import annotations
@@ -30,6 +36,11 @@ REQUEST_TIMEOUT_SECONDS = 60
 
 START_FAILURE_MESSAGE = "No se ha podido hablar con la API de OpenAI."
 UNEXPECTED_RESPONSE_MESSAGE = "La API de OpenAI no ha devuelto una respuesta reconocible."
+HTTP_ERROR_MESSAGE = "La API de OpenAI respondió HTTP {status}: {detail}"
+
+#: Tope del detalle de un error HTTP que viaja en el `LLMProviderError` y en el
+#: log. Suficiente para el mensaje de error de la API; nunca un cuerpo entero.
+MAX_ERROR_DETAIL_CHARS = 500
 
 
 class OpenAIProvider(LLMProvider):
@@ -89,12 +100,41 @@ class OpenAIProvider(LLMProvider):
                 peticion, timeout=self._timeout_seconds
             ) as respuesta:
                 return bytes(respuesta.read())
+        except urllib.error.HTTPError as exc:
+            # La API respondió: su cuerpo dice exactamente qué rechazó (modelo
+            # inexistente, parámetro no soportado...). Silenciarlo costó dos
+            # días de depuración cuando gpt-5.x empezó a rechazar `max_tokens`.
+            detalle = self._http_error_detail(exc)
+            logger.warning("openai_llamada_fallida", status=exc.code, detalle=detalle)
+            raise LLMProviderError(
+                HTTP_ERROR_MESSAGE.format(status=exc.code, detail=detalle)
+            ) from None
         except urllib.error.URLError as exc:
-            # El texto de la excepción de urllib puede incluir la URL y su
-            # cabecera si algo va muy mal; no se propaga, solo se registra el
-            # tipo de error.
+            # Sin respuesta de la API (DNS, timeout...): el texto de la
+            # excepción de urllib puede incluir la URL y su cabecera si algo va
+            # muy mal; no se propaga, solo se registra el tipo de error.
             logger.warning("openai_llamada_fallida", error=type(exc).__name__)
             raise LLMProviderError(START_FAILURE_MESSAGE) from None
+
+    def _http_error_detail(self, exc: urllib.error.HTTPError) -> str:
+        """El motivo del error de la API: `error.message` si el cuerpo es el JSON
+        habitual, el cuerpo crudo si no, y el texto de estado como último recurso.
+        Siempre acotado y con la clave redactada."""
+        try:
+            cuerpo = exc.read().decode("utf-8", errors="replace")
+        except (OSError, AttributeError, ValueError):
+            cuerpo = ""
+
+        detalle = cuerpo.strip() or str(exc.reason)
+        try:
+            mensaje = json.loads(cuerpo)["error"]["message"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            pass
+        else:
+            if isinstance(mensaje, str) and mensaje.strip():
+                detalle = mensaje.strip()
+
+        return detalle.replace(self._api_key, "<clave redactada>")[:MAX_ERROR_DETAIL_CHARS]
 
     @staticmethod
     def _parse_response(cuerpo: bytes, *, model: str) -> CompletionResult:

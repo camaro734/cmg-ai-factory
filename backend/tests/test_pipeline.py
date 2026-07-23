@@ -630,6 +630,50 @@ def test_veredicto_de_seguridad_ilegible_persiste_el_motivo_fino(
     assert registro.failure_reason == motivo_fino
 
 
+class AgenteSeguridadQueRevienta(RoleAgent[SecurityVerdict]):
+    """Simula un fallo NO tipado (un bug, un proveedor sin traducir): el guardián
+    genérico del pipeline es quien tiene que etiquetarlo."""
+
+    role = AgentRole.SECURITY
+
+    async def run(self, context: RoleAgentContext) -> SecurityVerdict:
+        raise RuntimeError("explosión no tipada dentro del agente")
+
+
+def test_un_fallo_inesperado_se_etiqueta_con_su_fase_no_como_entrega(
+    entorno: dict[str, object],
+) -> None:
+    """Antes, cualquier excepción no tipada acababa en DELIVERY_FAILED ("la
+    entrega falló") aunque la entrega ni hubiera empezado: dos días se fueron en
+    buscar el fallo de gpt-5.6 en la fase equivocada. El guardián debe cerrar la
+    fase que estaba corriendo y decir en cuál fue el fallo."""
+    from app.application.use_cases.pipeline_commands import (
+        DELIVERY_FAILED,
+        UNEXPECTED_PHASE_FAILURE,
+    )
+
+    fabricar = entorno["fabricar"]
+    pipeline = fabricar(seguridad=AgenteSeguridadQueRevienta())  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+
+    motivo = UNEXPECTED_PHASE_FAILURE.format(phase=PipelinePhaseName.SECURITY.value)
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    assert registro.failure_reason == motivo
+    assert ejecucion.failure_reason == motivo
+    assert registro.failure_reason != DELIVERY_FAILED
+    fase = registro.phase(PipelinePhaseName.SECURITY)
+    assert fase.status is PipelinePhaseStatus.FAILED
+    assert fase.detail == motivo
+    assert registro.phase(PipelinePhaseName.DELIVERY).status is PipelinePhaseStatus.SKIPPED
+
+
 # --- Fallo de verificación --------------------------------------------------
 
 

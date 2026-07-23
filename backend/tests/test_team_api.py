@@ -117,7 +117,9 @@ def test_get_team_returns_real_catalog(
     roles = {r["role"]: r for r in response.json()["roles"]}
     assert set(roles) == {"cto", "developer", "qa", "reviewer", "security", "designer"}
     assert roles["reviewer"]["provider"] == "gemini"
-    assert roles["security"]["provider"] == "openai"
+    # Seguridad volvió a anthropic tras el episodio de gpt-5.6 (2026-07-23): este
+    # test refleja el catálogo real versionado, y cambia con él.
+    assert roles["security"]["provider"] == "anthropic"
     assert roles["qa"]["provider"] == "kimi"
     # El Diseñador (ADR 0019) sale solo del catálogo real, editable como los demás.
     assert roles["designer"]["provider"] == "anthropic"

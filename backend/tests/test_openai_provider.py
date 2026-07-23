@@ -11,6 +11,7 @@ con un 400 `unsupported_parameter`, así que el cuerpo debe llevar siempre
 
 from __future__ import annotations
 
+import io
 import json
 import urllib.error
 import urllib.request
@@ -108,15 +109,85 @@ async def test_complete_devuelve_contenido_y_tokens_reales(
     assert resultado.output_tokens == 45
 
 
-async def test_error_http_se_traduce_sin_filtrar_secreto(
+def _error_http(
+    status: int, cuerpo: bytes | None, *, reason: str = "Error"
+) -> urllib.error.HTTPError:
+    fp = io.BytesIO(cuerpo) if cuerpo is not None else None
+    return urllib.error.HTTPError(openai_provider.API_URL, status, reason, None, fp)
+
+
+async def test_error_http_propaga_el_mensaje_de_la_api(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Un 400 de la API (p. ej. `unsupported_parameter`) llega como `HTTPError`,
-    # subclase de `URLError`: se traduce al mensaje fijo, sin URL ni clave.
-    error = urllib.error.HTTPError(
-        openai_provider.API_URL, 400, f"Bad Request key={SECRETO}", None, None
+    # El caso que costó dos días: la API dice exactamente qué rechazó, y ese
+    # motivo debe viajar en el `LLMProviderError` — no un `HTTPError` mudo.
+    mensaje_api = (
+        "Unsupported parameter: 'max_tokens' is not supported with this model. "
+        "Use 'max_completion_tokens' instead."
     )
-    _urlopen_falso(monkeypatch, error=error)
+    cuerpo = json.dumps({"error": {"message": mensaje_api, "type": "invalid_request_error"}})
+    _urlopen_falso(monkeypatch, error=_error_http(400, cuerpo.encode()))
+    proveedor = OpenAIProvider(api_key=SECRETO)
+
+    with pytest.raises(LLMProviderError) as exc:
+        await proveedor.complete([Message(role="user", content="Hola.")], model="gpt-5.2")
+
+    assert "HTTP 400" in str(exc.value)
+    assert mensaje_api in str(exc.value)
+
+
+async def test_error_http_con_cuerpo_no_json_viaja_acotado(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Un cuerpo que no es el JSON habitual (una pasarela intermedia, un HTML de
+    # error) también es diagnóstico: viaja crudo pero acotado al tope.
+    _urlopen_falso(monkeypatch, error=_error_http(502, b"<html>Bad gateway" + b"x" * 2000))
+    proveedor = OpenAIProvider(api_key=SECRETO)
+
+    with pytest.raises(LLMProviderError) as exc:
+        await proveedor.complete([Message(role="user", content="Hola.")], model="gpt-5.2")
+
+    assert "HTTP 502" in str(exc.value)
+    assert "Bad gateway" in str(exc.value)
+    assert len(str(exc.value)) <= openai_provider.MAX_ERROR_DETAIL_CHARS + 60
+
+
+async def test_error_http_nunca_filtra_la_clave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Ni aunque la API citara la clave en el cuerpo o en el texto de estado.
+    cuerpo = json.dumps({"error": {"message": f"clave inválida: {SECRETO}"}})
+    _urlopen_falso(
+        monkeypatch, error=_error_http(401, cuerpo.encode(), reason=f"Unauthorized {SECRETO}")
+    )
+    proveedor = OpenAIProvider(api_key=SECRETO)
+
+    with pytest.raises(LLMProviderError) as exc:
+        await proveedor.complete([Message(role="user", content="Hola.")], model="gpt-5.2")
+
+    assert SECRETO not in str(exc.value)
+    assert "redactada" in str(exc.value)
+
+
+async def test_error_http_sin_cuerpo_usa_el_texto_de_estado(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _urlopen_falso(monkeypatch, error=_error_http(400, None, reason="Bad Request"))
+    proveedor = OpenAIProvider(api_key=SECRETO)
+
+    with pytest.raises(LLMProviderError) as exc:
+        await proveedor.complete([Message(role="user", content="Hola.")], model="gpt-5.2")
+
+    assert "HTTP 400" in str(exc.value)
+    assert "Bad Request" in str(exc.value)
+
+
+async def test_error_de_red_sin_respuesta_mantiene_el_mensaje_fijo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Sin respuesta de la API (DNS, timeout) no hay cuerpo que propagar: el
+    # mensaje fijo de siempre, sin URL ni clave.
+    _urlopen_falso(monkeypatch, error=urllib.error.URLError(f"dns caído key={SECRETO}"))
     proveedor = OpenAIProvider(api_key=SECRETO)
 
     with pytest.raises(LLMProviderError) as exc:

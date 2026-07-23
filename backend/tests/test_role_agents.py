@@ -20,7 +20,12 @@ from app.application.role_agents.security_agent import SecurityReviewerAgent
 from app.domain.entities.execution_plan import RiskLevel
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.work_request import WorkRequest
-from app.domain.ports.llm_provider import CompletionResult, LLMProvider, Message
+from app.domain.ports.llm_provider import (
+    CompletionResult,
+    LLMProvider,
+    LLMProviderError,
+    Message,
+)
 from app.domain.ports.role_agent import (
     RoleAgentContext,
     RoleAgentError,
@@ -48,6 +53,20 @@ class SequenceLLMProvider(LLMProvider):
         self.calls += 1
         content = self._responses.pop(0)
         return CompletionResult(content=content, model=model, input_tokens=0, output_tokens=0)
+
+
+class FailingLLMProvider(LLMProvider):
+    """Simula un proveedor caído: `complete` siempre lanza `LLMProviderError`."""
+
+    name = "failing"
+
+    def __init__(self, message: str) -> None:
+        self._message = message
+
+    async def complete(
+        self, messages: list[Message], *, model: str, max_tokens: int = 4096
+    ) -> CompletionResult:
+        raise LLMProviderError(self._message)
 
 
 def _cto_payload(*tasks: dict[str, str]) -> str:
@@ -168,6 +187,22 @@ async def test_seguridad_falla_cerrado_ante_respuesta_ilegible() -> None:
 
     with pytest.raises(RoleAgentError):
         await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+
+async def test_seguridad_traduce_el_fallo_del_proveedor_sin_perder_el_motivo() -> None:
+    # El episodio de gpt-5.6: la llamada HTTP muere antes de que haya veredicto.
+    # Un `LLMProviderError` suelto no lo captura nadie aguas arriba y el
+    # pipeline lo etiquetaba como fallo de entrega; envuelto en
+    # `RoleAgentError`, la fase de seguridad lo persiste con su motivo.
+    motivo = "La API de OpenAI respondió HTTP 400: Unsupported parameter: 'max_tokens'."
+    provider = FailingLLMProvider(motivo)
+    agente = SecurityReviewerAgent(provider, model="gpt-x", system_prompt=PROMPT)
+
+    with pytest.raises(RoleAgentError) as exc:
+        await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+    assert "proveedor" in str(exc.value)
+    assert motivo in str(exc.value)  # el motivo del proveedor viaja intacto
 
 
 async def test_seguridad_no_acepta_un_veto_sin_hallazgos() -> None:
