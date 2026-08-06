@@ -14,6 +14,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
 
+from app.api.v1.project_creation_schemas import NewProjectConfigResponse
 from app.application.use_cases.agent_run_commands import RunClaudeAgent
 from app.application.use_cases.agent_run_queries import GetAgentRun, ListAgentRuns
 from app.application.use_cases.ai_provider_commands import (
@@ -48,6 +49,10 @@ from app.application.use_cases.pipeline_research import ResearchRoundRunner
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.application.use_cases.pr_review_commands import GeneratePullRequestReview
 from app.application.use_cases.pr_review_queries import GetPullRequestReview
+from app.application.use_cases.project_creation_commands import (
+    CreateProject,
+    ListProjectCreations,
+)
 from app.application.use_cases.project_queries import (
     GetProject,
     GetProjectCommands,
@@ -88,7 +93,9 @@ from app.domain.ports.pipeline_registry import PipelineRegistry
 from app.domain.ports.pr_diff_reader import PullRequestDiffReader
 from app.domain.ports.pr_review_registry import PullRequestReviewRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
+from app.domain.ports.project_creation_registry import ProjectCreationRegistry
 from app.domain.ports.project_docs_reader import ProjectDocsReader
+from app.domain.ports.project_scaffolder import ProjectScaffolder
 from app.domain.ports.provider_model_catalog import ProviderModelCatalog
 from app.domain.ports.report_store import ReportStore
 from app.domain.ports.repository_inspector import RepositoryInspector
@@ -156,6 +163,49 @@ def get_project_commands(
     catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
 ) -> GetProjectCommands:
     return GetProjectCommands(catalog)
+
+
+def get_project_scaffolder(request: Request) -> ProjectScaffolder:
+    return request.app.state.project_scaffolder  # type: ignore[no-any-return]
+
+
+def get_project_creation_registry(request: Request) -> ProjectCreationRegistry:
+    return request.app.state.project_creation_registry  # type: ignore[no-any-return]
+
+
+def get_list_project_creations(
+    registry: Annotated[ProjectCreationRegistry, Depends(get_project_creation_registry)],
+) -> ListProjectCreations:
+    return ListProjectCreations(registry)
+
+
+def get_create_project(
+    scaffolder: Annotated[ProjectScaffolder, Depends(get_project_scaffolder)],
+    provider: Annotated[GitProvider, Depends(get_git_provider)],
+    registry: Annotated[ProjectCreationRegistry, Depends(get_project_creation_registry)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> CreateProject:
+    """El propietario del repositorio es configuración de solo lectura del cofre
+    (`AFA_NEW_PROJECT_REPO_OWNER`). Sin declarar, el caso de uso igualmente se
+    construye: `CreateProject` degrada la creación del repositorio remoto a un
+    aviso (ver `project_creation_commands.py`), nunca bloquea el scaffold local.
+    """
+    return CreateProject(
+        scaffolder, provider, registry, repo_owner=settings.new_project_repo_owner or ""
+    )
+
+
+def get_new_project_config(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> NewProjectConfigResponse:
+    return NewProjectConfigResponse(
+        repository_creation_available=(
+            settings.delivery_enabled and settings.new_project_repo_owner is not None
+        ),
+        repo_owner=settings.new_project_repo_owner,
+        default_python_version="3.12",
+        default_node_version="22",
+    )
 
 
 def get_plan_work_request(

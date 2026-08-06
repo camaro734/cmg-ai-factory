@@ -22,6 +22,7 @@ from app.api.v1 import (
     orchestrator,
     pipeline,
     pr_review,
+    project_creation,
     project_dashboard,
     projects,
     providers,
@@ -36,6 +37,7 @@ api_v1_router = APIRouter(
 )
 api_v1_router.include_router(status.router)
 api_v1_router.include_router(projects.router)
+api_v1_router.include_router(project_creation.router)
 api_v1_router.include_router(project_dashboard.router)
 api_v1_router.include_router(orchestrator.router)
 api_v1_router.include_router(workspaces.router)

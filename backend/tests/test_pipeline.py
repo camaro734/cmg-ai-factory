@@ -52,7 +52,7 @@ from app.domain.entities.work_request import WorkRequest
 from app.domain.ports.agent_executor import AgentExecutor, AgentInvocation, RawAgentResult
 from app.domain.ports.background_runner import BackgroundRunner
 from app.domain.ports.command_executor import CommandExecutor, CommandInvocation, RawCommandResult
-from app.domain.ports.git_provider import GitProvider, PullRequest
+from app.domain.ports.git_provider import GitProvider, PullRequest, RemoteRepository
 from app.domain.ports.git_publisher import GitPublisher
 from app.domain.ports.role_agent import (
     HtmlMockup,
@@ -315,6 +315,11 @@ class ForjaFalsa(GitProvider):
 
     def __init__(self) -> None:
         self.abiertos: list[str] = []
+
+    async def create_repository(
+        self, owner: str, name: str, *, private: bool, description: str
+    ) -> RemoteRepository:
+        raise NotImplementedError("Esta prueba no crea repositorios remotos.")
 
     async def create_branch(self, repository: str, branch: str, base: str) -> None:  # noqa: D102
         pass

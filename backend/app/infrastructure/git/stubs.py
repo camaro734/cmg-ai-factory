@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.core.exceptions import NotImplementedAdapterError
-from app.domain.ports.git_provider import GitProvider, PullRequest
+from app.domain.ports.git_provider import GitProvider, PullRequest, RemoteRepository
 from app.domain.ports.git_publisher import GitPublisher
 
 
@@ -23,6 +23,11 @@ class GitHubProviderStub(GitProvider):
     """TODO: implementar contra la API de GitHub."""
 
     name = "github"
+
+    async def create_repository(
+        self, owner: str, name: str, *, private: bool, description: str
+    ) -> RemoteRepository:
+        raise NotImplementedAdapterError("El adaptador de GitHub es un stub.")
 
     async def create_branch(self, repository: str, branch: str, base: str) -> None:
         raise NotImplementedAdapterError("El adaptador de GitHub es un stub.")

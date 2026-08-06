@@ -83,6 +83,13 @@ class Permission(StrEnum):
     # viewer se mantiene mínimo: solo proyectos).
     READ_TEAM = "read:team"
     MANAGE_TEAM = "manage:team"
+    # Creación de proyectos nuevos desde cero: escribe un scaffold en disco y
+    # puede crear un repositorio remoto. Exclusivo de administración, igual que
+    # RUN_DELIVERY y DEPLOY_PLATFORM: es un acto que toca el sistema de
+    # ficheros de la fábrica y, si hay cofre configurado, la forja externa.
+    # Consultar lo ya creado es de solo lectura y lo tiene también operador.
+    READ_PROJECT_CREATIONS = "read:project_creations"
+    CREATE_PROJECT = "create:project"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -112,6 +119,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.READ_PR_REVIEWS,
             # Consultar la plantilla del equipo (solo lectura).
             Permission.READ_TEAM,
+            # Consultar qué proyectos se han creado desde la fábrica (solo lectura).
+            Permission.READ_PROJECT_CREATIONS,
         }
     ),
     Role.ADMIN: frozenset(
@@ -147,6 +156,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             # Plantilla de equipo (ADR 0018): leer y reasignar roles.
             Permission.READ_TEAM,
             Permission.MANAGE_TEAM,
+            # Creación de proyectos nuevos: leer y crear.
+            Permission.READ_PROJECT_CREATIONS,
+            Permission.CREATE_PROJECT,
         }
     ),
 }

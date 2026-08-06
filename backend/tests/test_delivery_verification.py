@@ -46,7 +46,7 @@ from app.domain.entities.project_command import (
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.workspace import Workspace, WorkspaceId
-from app.domain.ports.git_provider import GitProvider, PullRequest
+from app.domain.ports.git_provider import GitProvider, PullRequest, RemoteRepository
 from app.domain.ports.git_publisher import GitPublisher
 from app.domain.services import agent_run_rules
 from app.infrastructure.git.local_workspace_git import LocalWorkspaceGit
@@ -86,6 +86,11 @@ class ForjaFalsa(GitProvider):
 
     def __init__(self) -> None:
         self.pull_requests: list[str] = []
+
+    async def create_repository(
+        self, owner: str, name: str, *, private: bool, description: str
+    ) -> RemoteRepository:
+        raise AssertionError("La entrega no crea repositorios en la forja.")
 
     async def create_branch(self, repository: str, branch: str, base: str) -> None:
         raise AssertionError("La entrega no crea ramas en la forja.")
