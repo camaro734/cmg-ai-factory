@@ -586,7 +586,38 @@ def get_project_docs_reader(request: Request) -> ProjectDocsReader:
     return request.app.state.project_docs_reader  # type: ignore[no-any-return]
 
 
+def _build_auto_publisher(app: FastAPI) -> Callable[[str, str], None]:
+    """Construye la publicación automática (ADR 0022): la MISMA aprobación de
+    un clic del ADR 0017 (fusionar el Pull Request y, en la fábrica,
+    autodesplegar), invocada por el pipeline al terminar en verde una tarea
+    con `auto_publish`. Captura `app`, no la petición, igual que
+    `_build_auto_delivery`: para cuando corre, aquella petición ya respondió.
+    """
+
+    def publish(execution_id: str, approved_by: str) -> None:
+        settings: Settings = app.state.settings
+        approve = ApproveDelivery(
+            app.state.execution_registry,
+            app.state.pipeline_registry,
+            app.state.project_catalog,
+            app.state.git_provider,
+            app.state.governance_audit_log,
+            app.state.deploy_registry,
+            SystemctlDeployTrigger(
+                sudo_binary=settings.deploy_sudo_binary,
+                systemctl_binary=settings.deploy_systemctl_binary,
+                unit=settings.deploy_trigger_unit,
+            ),
+            lambda: datetime.now(UTC),
+            merge_method=settings.delivery_merge_method,
+        )
+        asyncio.run(approve.execute(execution_id, approved_by=approved_by))
+
+    return publish
+
+
 def get_run_pipeline(
+    request: Request,
     catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
     executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
     workspaces: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
@@ -658,6 +689,7 @@ def get_run_pipeline(
             docs_reader=docs_reader,
             max_rounds=settings.max_research_rounds,
         ),
+        auto_publisher=_build_auto_publisher(request.app),
         team_roster=roster,
     )
 

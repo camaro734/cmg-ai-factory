@@ -89,6 +89,10 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
   const [visualTask, setVisualTask] = useState(false);
   // Toggle "Investigar antes" (ADR 0020): fuerza la fase de investigación previa.
   const [researchTask, setResearchTask] = useState(false);
+  // Toggle "Publicar automáticamente" (ADR 0022): la aprobación humana, movida
+  // al principio. Con él marcado, el pipeline en verde fusiona el PR y (en la
+  // fábrica) despliega sin pausas.
+  const [autoPublish, setAutoPublish] = useState(false);
   const [plan, setPlan] = useState<ExecutionPlan | null>(null);
   // Nota de lo que quedó pendiente tras un troceo del bloqueo (ADR 0016).
   const [resolutionPendingNote, setResolutionPendingNote] = useState<string | null>(null);
@@ -356,6 +360,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           // igual y persista las fases.
           visual: plan.visual,
           research: plan.research,
+          auto_publish: autoPublish,
         }),
       });
 
@@ -425,6 +430,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           confirmation_phrase: fresh.risk === "high" ? highRiskPhrase : undefined,
           visual: fresh.visual,
           research: fresh.research,
+          auto_publish: autoPublish,
         }),
       });
       const result = (await response.json()) as ExecutePipelineResult | { error: string };
@@ -520,6 +526,20 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
             <span>
               Investigar antes: el Investigador prepara un informe aprobable (con fuentes) antes
               del diseño y del developer. Si no lo marcas, la fábrica lo deduce del texto.
+            </span>
+          </label>
+
+          <label className="task-planner__visual-toggle" htmlFor="auto-publish">
+            <input
+              id="auto-publish"
+              type="checkbox"
+              checked={autoPublish}
+              onChange={(event) => setAutoPublish(event.target.checked)}
+            />
+            <span>
+              Publicar automáticamente: si el pipeline termina en verde, aprueba solo cada fase,
+              fusiona el Pull Request y despliega, sin esperarte. Marcar esta casilla ES tu
+              aprobación, dada por adelantado. El veto de seguridad sigue deteniéndolo todo.
             </span>
           </label>
 

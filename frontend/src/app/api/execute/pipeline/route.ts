@@ -35,6 +35,7 @@ export async function POST(request: Request) {
     unblock_justification?: string;
     visual?: boolean | null;
     research?: boolean | null;
+    auto_publish?: boolean;
   };
 
   try {
@@ -81,6 +82,9 @@ export async function POST(request: Request) {
       visual: body.visual ?? null,
       // Investigación previa (ADR 0020): misma semántica que `visual`.
       research: body.research ?? null,
+      // Publicación automática (ADR 0022): decisión explícita del creador; el
+      // backend exige el permiso de entrega.
+      auto_publish: body.auto_publish === true,
     });
 
     let approvedExecution = execution;

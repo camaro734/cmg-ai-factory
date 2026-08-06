@@ -192,6 +192,13 @@ class ExecutionRecord:
     # contrato que `visual`: lo fija el servidor al re-planificar, y por defecto
     # False para que un registro anterior se lea sin cambios.
     research: bool = False
+    # Publicación automática (ADR 0022): quien creó la tarea decidió POR
+    # ADELANTADO que, si el pipeline termina en verde, se apruebe sola cada
+    # pausa y se publique (fusionar el PR y, en la fábrica, desplegar). Es una
+    # preferencia explícita del creador — la aprobación humana movida al
+    # principio —, nunca un valor calculado. Por defecto False: sin marcarla,
+    # el flujo con pausas de siempre.
+    auto_publish: bool = False
 
     def __post_init__(self) -> None:
         if not self.work_request_id.strip():

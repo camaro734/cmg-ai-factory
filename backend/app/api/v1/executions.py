@@ -88,6 +88,13 @@ def create_execution(
                 "Un desbloqueo por administrador exige una justificación escrita."
             )
 
+    # Publicación automática (ADR 0022): decidir por adelantado que la tarea se
+    # publique sola es ejercer la entrega — exige su permiso.
+    if payload.auto_publish and not principal.has(Permission.RUN_DELIVERY):
+        raise AuthorizationError(
+            "La publicación automática requiere el permiso de entrega ('run:delivery')."
+        )
+
     execution = use_case.execute(
         work_request_id=payload.work_request_id,
         description=payload.description,
@@ -98,6 +105,7 @@ def create_execution(
         unblocked=payload.unblocked,
         visual=payload.visual,
         research=payload.research,
+        auto_publish=payload.auto_publish,
     )
     return ExecutionResponse.from_entity(execution)
 

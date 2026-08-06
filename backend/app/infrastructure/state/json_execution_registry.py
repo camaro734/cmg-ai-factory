@@ -144,6 +144,7 @@ class JsonExecutionRegistry(ExecutionRegistry):
             "unblocked": record.unblocked,
             "visual": record.visual,
             "research": record.research,
+            "auto_publish": record.auto_publish,
         }
 
     def _load(self, path: Path) -> ExecutionRecord | None:
@@ -179,6 +180,7 @@ class JsonExecutionRegistry(ExecutionRegistry):
                 unblocked=bool(datos.get("unblocked", False)),
                 visual=bool(datos.get("visual", False)),
                 research=bool(datos.get("research", False)),
+                auto_publish=bool(datos.get("auto_publish", False)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             logger.warning(
