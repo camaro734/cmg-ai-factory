@@ -93,6 +93,7 @@ from app.domain.ports.role_agent import (
     SecurityVerdict,
     VerificationOutcome,
 )
+from app.domain.ports.team_roster import TeamRoster
 from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
 from app.domain.ports.workspace_git import WorkspaceGit
@@ -325,6 +326,10 @@ class RunPipeline:
         research_auditor: ResearchAuditor | None = None,
         docs_reader: ProjectDocsReader | None = None,
         max_research_rounds: int = 0,
+        # Plantilla de equipo (ADR 0018/0021): la fuente del modelo del
+        # developer que se lanza, para que el panel no muestre una cosa y se
+        # ejecute otra. Opcional con fallback a `preferred_agents`.
+        team_roster: TeamRoster | None = None,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -358,6 +363,7 @@ class RunPipeline:
         self._research_auditor = research_auditor
         self._docs_reader = docs_reader
         self._max_research_rounds = max_research_rounds
+        self._team_roster = team_roster
 
     # --- Lanzamiento en segundo plano ---------------------------------------
 
@@ -936,10 +942,16 @@ class RunPipeline:
     def _resolve_developer_model(self, proyecto: ProjectMetadata) -> str:
         """Modelo de Anthropic para el rol 'developer'. Nunca del cliente.
 
-        El developer es siempre quien implementa el cambio; su ejecución real es el
-        Claude Code Adapter, que solo sabe lanzar Anthropic (ADR 0010). Un proyecto
-        que quiera pasar por el pipeline debe declarar ese modelo en el catálogo.
+        El developer es siempre quien implementa el cambio; su ejecución real es
+        el Claude Code Adapter, que solo sabe lanzar Anthropic (ADR 0010). Manda
+        la **plantilla de equipo** (el panel, ADR 0018/0021) — es lo que el
+        administrador ve y edita —, con `preferred_agents` del proyecto como
+        respaldo. Sin modelo de Anthropic en ninguna de las dos, no hay pipeline.
         """
+        if self._team_roster is not None:
+            miembro = self._team_roster.member(AgentRole.DEVELOPER)
+            if miembro is not None and miembro.provider == agent_run_rules.REQUIRED_PROVIDER:
+                return miembro.model
         for preferido in proyecto.preferred_agents:
             if preferido.role is AgentRole.DEVELOPER and (
                 preferido.provider == agent_run_rules.REQUIRED_PROVIDER

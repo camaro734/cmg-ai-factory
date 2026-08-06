@@ -40,6 +40,7 @@ from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import PreferredAgent, ProjectMetadata
 from app.domain.exceptions import DomainValidationError
 from app.domain.ports.agent_executor import AgentExecutor, AgentInvocation, RawAgentResult
+from app.domain.ports.team_roster import TeamMember, TeamRoster
 from app.domain.services import execution_rules
 from app.infrastructure.git.local_workspace_change_inspector import (
     LocalWorkspaceChangeInspector,
@@ -1181,3 +1182,145 @@ def test_el_home_del_agente_no_es_el_del_usuario(tmp_path: Path) -> None:
 
     assert entorno["HOME"] != os.path.expanduser("~")
     assert entorno["CLAUDE_CONFIG_DIR"].startswith(entorno["HOME"])
+
+
+# --- El modelo lanzado sale de la plantilla de equipo (ADR 0018/0021) --------
+#
+# El panel de Equipo es lo que un administrador ve y edita; lo que se lanza debe
+# ser eso, no el `preferred_agents` del proyecto — que queda solo como respaldo
+# cuando la plantilla no declara el rol o su proveedor no es el del adaptador.
+
+
+class _RosterFijo(TeamRoster):
+    """Plantilla de equipo de mentira: un miembro fijo por rol."""
+
+    def __init__(self, miembros: dict[AgentRole, TeamMember]) -> None:
+        self._miembros = miembros
+
+    def members(self) -> tuple[TeamMember, ...]:
+        return tuple(self._miembros.values())
+
+    def member(self, role: AgentRole) -> TeamMember | None:
+        return self._miembros.get(role)
+
+    def reassign(self, role: AgentRole, *, provider: str, model: str) -> TeamMember:
+        raise NotImplementedError
+
+
+def _miembro(role: AgentRole, provider: str, model: str) -> TeamMember:
+    return TeamMember(
+        role=role,
+        name=role.value,
+        description="",
+        provider=provider,
+        model=model,
+        execution="claude_code_adapter",
+        provider_locked=False,
+    )
+
+
+def _lanzar_con_roster(
+    roster: TeamRoster,
+    *,
+    catalogo_temporal: CatalogoDeUnProyecto,
+    execution_registry: object,
+    workspace_registry: object,
+    workspace_git: object,
+    agent_run_registry: JsonAgentRunRegistry,
+    ejecutor: EjecutorFalso,
+    bloqueo: FileCommandLock,
+    planificador: PlanWorkRequest,
+) -> RunClaudeAgent:
+    return RunClaudeAgent(
+        catalogo_temporal,
+        execution_registry,  # type: ignore[arg-type]
+        workspace_registry,  # type: ignore[arg-type]
+        workspace_git,  # type: ignore[arg-type]
+        agent_run_registry,
+        ejecutor,
+        bloqueo,
+        planificador,
+        LocalWorkspaceChangeInspector(),
+        binary_path=BINARIO,
+        timeout_seconds=900,
+        max_budget_usd=5.0,
+        team_roster=roster,
+    )
+
+
+def test_el_modelo_lanzado_es_el_de_la_plantilla_de_equipo(
+    preparada: tuple[Execution, str],
+    catalogo_temporal: CatalogoDeUnProyecto,
+    execution_registry: object,
+    workspace_registry: object,
+    workspace_git: object,
+    agent_run_registry: JsonAgentRunRegistry,
+    ejecutor: EjecutorFalso,
+    bloqueo: FileCommandLock,
+    planificador: PlanWorkRequest,
+) -> None:
+    """El panel dice 'modelo-del-panel'; preferred_agents dice MODELO. Manda el panel."""
+    ejecucion, huella = preparada
+    roster = _RosterFijo({rol: _miembro(rol, "anthropic", "modelo-del-panel") for rol in AgentRole})
+    lanzar = _lanzar_con_roster(
+        roster,
+        catalogo_temporal=catalogo_temporal,
+        execution_registry=execution_registry,
+        workspace_registry=workspace_registry,
+        workspace_git=workspace_git,
+        agent_run_registry=agent_run_registry,
+        ejecutor=ejecutor,
+        bloqueo=bloqueo,
+        planificador=planificador,
+    )
+
+    record = lanzar.execute(
+        execution_id=ejecucion.record.execution_id.value,
+        agent_run_request_id=PETICION,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=huella,
+        requested_by="test-admin",
+    )
+
+    assert record.model == "modelo-del-panel"
+    assert "modelo-del-panel" in ejecutor.ultima.argv
+
+
+def test_un_rol_con_proveedor_sin_adaptador_cae_a_preferred_agents(
+    preparada: tuple[Execution, str],
+    catalogo_temporal: CatalogoDeUnProyecto,
+    execution_registry: object,
+    workspace_registry: object,
+    workspace_git: object,
+    agent_run_registry: JsonAgentRunRegistry,
+    ejecutor: EjecutorFalso,
+    bloqueo: FileCommandLock,
+    planificador: PlanWorkRequest,
+) -> None:
+    """Un rol asignado en el panel a un proveedor que el adaptador no sabe
+    lanzar (p. ej. qa→kimi) no rompe: se usa el respaldo del proyecto."""
+    ejecucion, huella = preparada
+    roster = _RosterFijo({rol: _miembro(rol, "kimi", "kimi-k2.5") for rol in AgentRole})
+    lanzar = _lanzar_con_roster(
+        roster,
+        catalogo_temporal=catalogo_temporal,
+        execution_registry=execution_registry,
+        workspace_registry=workspace_registry,
+        workspace_git=workspace_git,
+        agent_run_registry=agent_run_registry,
+        ejecutor=ejecutor,
+        bloqueo=bloqueo,
+        planificador=planificador,
+    )
+
+    record = lanzar.execute(
+        execution_id=ejecucion.record.execution_id.value,
+        agent_run_request_id=PETICION,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=huella,
+        requested_by="test-admin",
+    )
+
+    assert record.model == MODELO
