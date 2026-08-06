@@ -96,7 +96,7 @@ describe("RecentExecutions", () => {
         jsonResponse(buildRunStatus({ execution_id: "exec-2" })),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     await waitFor(() => expect(screen.getByText("2 ejecuciones")).toBeInTheDocument());
     expect(screen.getByText("exec-1")).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe("RecentExecutions", () => {
         ),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     await waitFor(() => expect(screen.getByText("Completada")).toBeInTheDocument());
     expect(screen.queryByText("En curso")).not.toBeInTheDocument();
@@ -145,7 +145,7 @@ describe("RecentExecutions", () => {
       "/api/executions/exec-1/run-status": () => runStatusMock(),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     // Deja que se resuelva la carga inicial de la lista y dispare el primer sondeo.
     await act(async () => {
@@ -187,7 +187,7 @@ describe("RecentExecutions", () => {
         jsonResponse(buildRunStatus({ execution_id: longId })),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     const idElement = await screen.findByTitle(longId);
     expect(idElement).toHaveClass("executions-table__id");
@@ -215,7 +215,7 @@ describe("RecentExecutions", () => {
         ),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     const link = await screen.findByRole("link", { name: "Ver PR" });
     expect(link).toHaveAttribute("href", "https://github.com/example/repo/pull/12");
@@ -231,7 +231,7 @@ describe("RecentExecutions", () => {
         ),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     await screen.findByText("1 min 5 s");
   });
@@ -251,7 +251,7 @@ describe("RecentExecutions", () => {
         jsonResponse(buildRunStatus({ execution_id: "exec-ok", phase: "completed" })),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     await screen.findByText("Estado no disponible");
     expect(screen.getByText("Completada")).toBeInTheDocument();
@@ -266,7 +266,7 @@ describe("RecentExecutions", () => {
         jsonResponse(buildRunStatus({ execution_id: "exec-7" })),
     });
 
-    render(<RecentExecutions onOpen={onOpen} />);
+    render(<RecentExecutions onOpen={onOpen} onOpenPipeline={vi.fn()} />);
 
     const button = await screen.findByRole("button", { name: "Ver seguimiento" });
     fireEvent.click(button);
@@ -279,7 +279,7 @@ describe("RecentExecutions", () => {
       "/api/executions/recent": () => jsonResponse({ executions: [] }),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     await waitFor(() =>
       expect(
@@ -294,10 +294,39 @@ describe("RecentExecutions", () => {
         jsonResponse({ error: "No se ha podido contactar con el backend." }, false),
     });
 
-    render(<RecentExecutions onOpen={vi.fn()} />);
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={vi.fn()} />);
 
     await waitFor(() =>
       expect(screen.getByText("No se ha podido contactar con el backend.")).toBeInTheDocument(),
     );
+  });
+});
+
+describe("aprobaciones pendientes", () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it("una ejecución esperando aprobación se distingue y ofrece revisar", async () => {
+    global.fetch = mockFetch({
+      "/api/executions/recent": () =>
+        jsonResponse({ executions: [buildExecution({ execution_id: "exec-espera" })] }),
+      "/api/executions/exec-espera/run-status": () =>
+        jsonResponse(
+          buildRunStatus({ execution_id: "exec-espera", phase: "awaiting_approval" }),
+        ),
+    });
+    const onOpenPipeline = vi.fn();
+
+    render(<RecentExecutions onOpen={vi.fn()} onOpenPipeline={onOpenPipeline} />);
+
+    await waitFor(() =>
+      expect(screen.getByText("Esperando tu aprobación")).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Revisar y aprobar" }));
+    expect(onOpenPipeline).toHaveBeenCalledWith("exec-espera");
   });
 });

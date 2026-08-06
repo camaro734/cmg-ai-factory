@@ -12,6 +12,7 @@ const POLL_INTERVAL_MS = 5000;
 const STATUS_LABELS: Record<string, string> = {
   pending: "Pendiente",
   waiting_approval: "Esperando aprobación",
+  awaiting_approval: "Esperando tu aprobación",
   preparing_workspace: "Preparando",
   running_agent: "Ejecutando",
   verifying: "Verificando",
@@ -22,7 +23,9 @@ const STATUS_LABELS: Record<string, string> = {
   failed: "Fallida",
 };
 
-const TERMINAL_PHASES = new Set(["completed", "failed"]);
+// `awaiting_approval` también deja de sondear: solo cambia cuando una persona
+// aprueba o rechaza, y al hacerlo la propia acción refresca la vista.
+const TERMINAL_PHASES = new Set(["completed", "failed", "awaiting_approval"]);
 
 function statusBadgeClass(phase: string | undefined): string {
   if (phase === "completed") {
@@ -30,6 +33,10 @@ function statusBadgeClass(phase: string | undefined): string {
   }
   if (phase === "failed") {
     return "badge badge--risk-high";
+  }
+  if (phase === "awaiting_approval") {
+    // Ámbar de atención: hay trabajo terminado esperando a una persona.
+    return "badge badge--risk-medium";
   }
   return "badge badge--neutral";
 }
@@ -50,12 +57,14 @@ function formatDateTime(value: string): string {
 
 interface RecentExecutionsProps {
   onOpen: (executionId: string) => void;
+  /** Abre la vista del pipeline (donde viven las aprobaciones). */
+  onOpenPipeline: (executionId: string) => void;
 }
 
 /** Sección "Ejecuciones recientes": carga las últimas ejecuciones registradas,
  * sondea el estado real de cada una mediante `run-status` y permite reabrir su
  * seguimiento sin recordar el identificador. */
-export function RecentExecutions({ onOpen }: RecentExecutionsProps) {
+export function RecentExecutions({ onOpen, onOpenPipeline }: RecentExecutionsProps) {
   const [executions, setExecutions] = useState<Execution[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -279,6 +288,15 @@ export function RecentExecutions({ onOpen }: RecentExecutionsProps) {
                         >
                           Ver PR
                         </a>
+                      ) : null}
+                      {status?.phase === "awaiting_approval" ? (
+                        <button
+                          type="button"
+                          className="button button--small"
+                          onClick={() => onOpenPipeline(execution.execution_id)}
+                        >
+                          Revisar y aprobar
+                        </button>
                       ) : null}
                       <button
                         type="button"

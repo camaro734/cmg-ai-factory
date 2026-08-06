@@ -382,6 +382,11 @@ function ExecutionsTab() {
           setPipelineExecutionId(null);
           setActiveExecutionId(executionId);
         }}
+        onOpenPipeline={(executionId) => {
+          // La vista del pipeline es donde viven las aprobaciones pendientes.
+          setActiveExecutionId(null);
+          setPipelineExecutionId(executionId);
+        }}
       />
       {pipelineExecutionId ? (
         <PipelineView executionId={pipelineExecutionId} />
