@@ -37,7 +37,7 @@ from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.project_metadata import PreferredAgent, ProjectMetadata
 from app.domain.entities.workspace import WorkspaceId
 from app.domain.ports.deploy_ports import DeployTrigger
-from app.domain.ports.git_provider import GitProvider, PullRequest
+from app.domain.ports.git_provider import GitProvider, PullRequest, RemoteRepository
 from app.domain.ports.governance_audit_log import GovernanceAction
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.infrastructure.state.json_deploy_registry import JsonDeployRegistry
@@ -56,6 +56,11 @@ class ProveedorFalso(GitProvider):
     def __init__(self) -> None:
         self.fusionados: list[int] = []
         self.cerrados: list[tuple[int, str]] = []
+
+    async def create_repository(
+        self, owner: str, name: str, *, private: bool, description: str
+    ) -> RemoteRepository:
+        raise NotImplementedError
 
     async def create_branch(self, repository: str, branch: str, base: str) -> None:  # noqa: D102
         pass

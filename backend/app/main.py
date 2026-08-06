@@ -43,6 +43,7 @@ from app.infrastructure.llm.role_agent_factory import build_role_agents
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.process.thread_background_runner import ThreadBackgroundRunner
+from app.infrastructure.scaffold.local_project_scaffolder import LocalProjectScaffolder
 from app.infrastructure.search.brave_search import LazyResolvedWebSearch
 from app.infrastructure.security.master_key import decode_master_key
 from app.infrastructure.state.backends import build_state_backends
@@ -55,6 +56,7 @@ from app.infrastructure.state.in_memory_delivery_progress import InMemoryDeliver
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_delivery_registry import JsonDeliveryRegistry
 from app.infrastructure.state.json_pr_review_registry import JsonPullRequestReviewRegistry
+from app.infrastructure.state.json_project_creation_registry import JsonProjectCreationRegistry
 
 logger = get_logger(__name__)
 
@@ -142,6 +144,13 @@ def create_app() -> FastAPI:
     app.state.repository_inspector = LocalRepositoryInspector()
     app.state.authenticator = ApiKeyAuthenticator(settings.api_keys)
     app.state.workspace_git = LocalWorkspaceGit()
+    # Creación de proyectos nuevos desde cero (scaffold, ADR sin número propio:
+    # ver docs de `app/domain/entities/project_scaffold.py`). No depende del
+    # backend de persistencia (JSON/Postgres) que elige `build_state_backends`.
+    app.state.project_scaffolder = LocalProjectScaffolder(settings.new_project_scaffold_root)
+    app.state.project_creation_registry = JsonProjectCreationRegistry(
+        settings.project_creation_state_path
+    )
 
     # Selección del backend de persistencia (ADR 0012). Sin `AFA_DATABASE_URL`,
     # los cinco registros que pueden vivir en base de datos usan los adaptadores

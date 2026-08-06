@@ -34,7 +34,7 @@ import subprocess
 from pathlib import Path
 
 from app.core.logging import get_logger
-from app.domain.ports.git_provider import GitProvider, PullRequest
+from app.domain.ports.git_provider import GitProvider, PullRequest, RemoteRepository
 from app.domain.ports.git_publisher import GitPublishError
 
 logger = get_logger(__name__)
@@ -55,6 +55,7 @@ START_FAILURE_MESSAGE = (
 PULL_REQUEST_FAILED_MESSAGE = "No se ha podido abrir el Pull Request."
 UNEXPECTED_OUTPUT_MESSAGE = "GitHub no ha devuelto un Pull Request reconocible."
 CREATE_BRANCH_FAILED_MESSAGE = "No se ha podido crear la rama en el remoto."
+CREATE_REPOSITORY_FAILED_MESSAGE = "No se ha podido crear el repositorio remoto."
 MERGE_FAILED_MESSAGE = (
     "No se ha podido fusionar el Pull Request. Puede tener conflictos, checks en "
     "rojo o faltar permisos; revísalo en GitHub."
@@ -84,6 +85,28 @@ class GitHubCliProvider(GitProvider):
         self._path = path
 
     # --- Puerto ---------------------------------------------------------
+
+    async def create_repository(
+        self, owner: str, name: str, *, private: bool, description: str
+    ) -> RemoteRepository:
+        """Crea un repositorio remoto vacío con `gh repo create`.
+
+        Sin `--source`, `--clone` ni `--push`: no toca ningún directorio local,
+        no hace `git init` y no sube nada. Es una operación puramente de forja,
+        distinta de publicar (ver `domain/ports/git_publisher.py`).
+        """
+        visibilidad = "--private" if private else "--public"
+        argumentos = ["repo", "create", f"{owner}/{name}", visibilidad]
+        if description:
+            argumentos += ["--description", description]
+
+        salida = await self._run(*argumentos)
+        if salida is None or not salida.strip():
+            raise GitPublishError(CREATE_REPOSITORY_FAILED_MESSAGE)
+
+        url = salida.strip().splitlines()[-1].strip()
+        logger.info("repositorio_remoto_creado", owner=owner, name=name, private=private)
+        return RemoteRepository(owner=owner, name=name, url=url, private=private)
 
     async def create_branch(self, repository: str, branch: str, base: str) -> None:
         """Crea `refs/heads/<branch>` en el remoto, apuntando al mismo commit que `base`.

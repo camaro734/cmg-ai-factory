@@ -469,6 +469,37 @@ class Settings(BaseSettings):
         """
         return self.agent_home / ".claude"
 
+    # --- Creación de proyectos nuevos --------------------------------------
+    #
+    # Raíz donde se escribe el scaffold de un proyecto nuevo (uno por slug, en
+    # su propio subdirectorio). Cae bajo AGENT_WRITABLE_ROOTS por defecto: no es
+    # el checkout versionado de ningún proyecto existente.
+    new_project_scaffold_root: Path = Path("/opt/cmg-ai-factory/projects")
+
+    # Registro de creaciones (qué se generó, cuándo, por quién). Mismo criterio
+    # que los demás: lo crea el adaptador, con permisos 0700, al primer guardado.
+    project_creation_state_path: Path = Path("/opt/cmg-ai-factory/state/project_creations")
+
+    # Propietario (organización o usuario) bajo el que se crean los repositorios
+    # remotos de los proyectos nuevos. Configuración de solo lectura: la fábrica
+    # NUNCA crea, modifica ni borra esto, solo lo lee. Sin declarar, la creación
+    # de proyectos responde 409 al intentar crear un repositorio remoto — el
+    # scaffold local no depende de esto y sigue disponible por separado.
+    #
+    # La credencial con la que se habla con GitHub es la MISMA sesión de `gh`
+    # que usa la Entrega (`delivery_gh_binary_path`, `delivery_gh_home`,
+    # `delivery_enabled`): no se declara una credencial nueva para esto.
+    new_project_repo_owner: str | None = None
+
+    @field_validator("new_project_repo_owner")
+    @classmethod
+    def _repo_owner_is_usable(cls, value: str | None) -> str | None:
+        """Una cadena en blanco se trata como no declarada, igual que `database_url`."""
+        if value is None:
+            return None
+        limpio = value.strip()
+        return limpio or None
+
     # --- Persistencia (ADR 0012) --------------------------------------------
     #
     # URL de conexión a PostgreSQL. **Sin declarar (`None`), la fábrica usa los

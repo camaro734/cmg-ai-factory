@@ -22,8 +22,32 @@ class PullRequest:
     branch: str
 
 
+@dataclass(frozen=True, slots=True)
+class RemoteRepository:
+    """Un repositorio remoto recién creado. `url` es la URL pública (https),
+    segura de mostrar y de guardar: nunca lleva un token embebido."""
+
+    owner: str
+    name: str
+    url: str
+    private: bool
+
+
 class GitProvider(ABC):
     name: str
+
+    @abstractmethod
+    async def create_repository(
+        self, owner: str, name: str, *, private: bool, description: str
+    ) -> RemoteRepository:
+        """Crea un repositorio remoto VACÍO (sin commits, sin push).
+
+        No es una operación de publicación: no toca ninguna rama ni ningún
+        workspace local. La credencial con la que se habla con la forja sale de
+        la misma sesión preparada por un administrador que usa el resto de este
+        puerto (ver `GitHubCliProvider`); esta operación no la crea, modifica ni
+        retira, solo la usa para leer/escribir en la forja.
+        """
 
     @abstractmethod
     async def create_branch(self, repository: str, branch: str, base: str) -> None: ...
