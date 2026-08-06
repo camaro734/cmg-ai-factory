@@ -58,8 +58,10 @@ class TeamRoster(ABC):
     def reassign(self, role: AgentRole, *, provider: str, model: str) -> TeamMember:
         """Reasigna proveedor y modelo de un rol y recarga el catálogo en caliente.
 
-        Escribe el cambio en el `agent.yaml` del rol y recarga el catálogo (y los
-        agentes de rol). Es **atómica**: si la escritura o la recarga fallan,
-        revierte el fichero al contenido anterior y lanza `TeamRosterError`.
-        Devuelve el rol ya releído del catálogo recargado.
+        Persiste el cambio como reasignación de runtime fuera del árbol
+        desplegable (ADR 0021) y recarga el catálogo (y los agentes de rol), que
+        la aplica por encima del `agent.yaml` versionado. Es **atómica**: si la
+        escritura o la recarga fallan, restaura las reasignaciones anteriores y
+        lanza `TeamRosterError`. Devuelve el rol ya releído del catálogo
+        recargado.
         """

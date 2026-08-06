@@ -50,6 +50,7 @@ from app.infrastructure.state.disabled_credential_vault import DisabledCredentia
 from app.infrastructure.state.encrypted_file_credential_vault import EncryptedFileCredentialVault
 from app.infrastructure.state.file_command_lock import FileCommandLock
 from app.infrastructure.state.file_report_store import FileReportStore
+from app.infrastructure.state.file_team_overrides import FileTeamOverrides
 from app.infrastructure.state.in_memory_delivery_progress import InMemoryDeliveryProgress
 from app.infrastructure.state.json_command_run_registry import JsonCommandRunRegistry
 from app.infrastructure.state.json_delivery_registry import JsonDeliveryRegistry
@@ -279,7 +280,12 @@ def create_app() -> FastAPI:
     # mismo resolver perezoso, así que activar o rotar la clave desde el panel
     # les surte efecto sin reiniciar. developer y qa quedan en el catálogo como
     # metadatos: su ejecución real es el Claude Code Adapter, no un LLMProvider.
-    app.state.agent_catalog = YamlAgentCatalog(settings.agents_config_dir)
+    # Las reasignaciones del panel viven fuera del árbol desplegable (ADR 0021)
+    # y se aplican por encima de los agent.yaml en cada recarga del catálogo.
+    app.state.team_overrides = FileTeamOverrides(settings.team_overrides_path)
+    app.state.agent_catalog = YamlAgentCatalog(
+        settings.agents_config_dir, overrides_source=app.state.team_overrides.load
+    )
     app.state.role_agents = build_role_agents(
         app.state.agent_catalog,
         app.state.llm_resolver,

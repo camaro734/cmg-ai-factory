@@ -23,6 +23,10 @@ dependencies = [
     # igual que `OpenAIProvider` con urllib. Sin `AFA_ANTHROPIC_API_KEY` el
     # resolver monta el stub y el SDK no se llega a instanciar.
     "anthropic>=0.117.0",
+    # AES-GCM para el cofre de credenciales (`symmetric_crypto`). Sustituye a la
+    # construcción provisional sobre HMAC-SHA256 que se usó mientras no se podía
+    # regenerar `uv.lock`; el formato heredado se sigue descifrando.
+    "cryptography>=43",
 ]
 
 # OpenAI y Kimi siguen sin cliente propio: OpenAI habla JSON por HTTPS con la

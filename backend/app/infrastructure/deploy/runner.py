@@ -24,6 +24,7 @@ from app.core.config import ApiKeyEntry, load_settings
 from app.core.logging import configure_logging, get_logger
 from app.domain.entities.deploy import DeployRun, DeployStatus
 from app.domain.entities.execution import ExecutionId, ExecutionStatus
+from app.domain.entities.role import Role
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.services import execution_rules
 from app.infrastructure.deploy.adapters import (
@@ -46,7 +47,7 @@ def main() -> int:
         logger.info("despliegue_sin_pendiente")
         return 0
 
-    api_key = _first_api_key(settings.api_keys)
+    api_key = _healthcheck_api_key(settings.api_keys)
     self_deploy = SelfDeploy(
         backends.deploy_registry,
         backends.pipeline_registry,
@@ -58,7 +59,8 @@ def main() -> int:
             uv_binary=settings.deploy_uv_binary,
             npm_binary=settings.deploy_npm_binary,
             default_branch=settings.deploy_default_branch,
-            env=dict(os.environ),
+            env=_base_env(),
+            alembic_env=_alembic_env(),
         ),
         SystemctlServiceRestarter(
             sudo_binary=settings.deploy_sudo_binary,
@@ -115,9 +117,37 @@ def _close_execution(executions: ExecutionRegistry, deploy: DeployRun) -> None:
     )
 
 
-def _first_api_key(api_keys: list[ApiKeyEntry]) -> str | None:
-    """La primera API key declarada, para el healthcheck de `/api/v1/status`."""
-    return api_keys[0].key.get_secret_value() if api_keys else None
+#: Variables no sensibles que los subprocesos del despliegue sí necesitan:
+#: PATH para resolver binarios, HOME para la configuración de git/ssh y las
+#: cachés de uv y npm, y la localización para que los mensajes no varíen.
+_BASE_ENV_VARS = ("PATH", "HOME", "LANG", "LC_ALL", "TZ")
+
+
+def _base_env() -> dict[str, str]:
+    """Entorno mínimo para git, `uv sync` y `npm run build`. NUNCA el entorno
+    completo del proceso: `afa-deploy.service` arranca con `infra/.env` cargado
+    (API keys, clave maestra del cofre, contraseña de la base de datos) y nada
+    de eso debe llegar a los scripts de dependencias que npm y uv ejecutan."""
+    return {var: os.environ[var] for var in _BASE_ENV_VARS if var in os.environ}
+
+
+def _alembic_env() -> dict[str, str]:
+    """Las variables `AFA_*`, solo para `alembic upgrade head`: su `env.py`
+    carga `Settings`, que exige la configuración completa de la plataforma."""
+    return {var: valor for var, valor in os.environ.items() if var.startswith("AFA_")}
+
+
+def _healthcheck_api_key(api_keys: list[ApiKeyEntry]) -> str | None:
+    """La API key de MENOR privilegio, para el healthcheck de `/api/v1/status`.
+
+    Sondear un endpoint de solo lectura no justifica exponer una clave de
+    administración; con que exista una de `viewer` basta.
+    """
+    if not api_keys:
+        return None
+    orden = {Role.VIEWER: 0, Role.OPERATOR: 1, Role.ADMIN: 2}
+    entrada = min(api_keys, key=lambda e: orden[e.role])
+    return entrada.key.get_secret_value()
 
 
 if __name__ == "__main__":
