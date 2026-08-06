@@ -141,6 +141,13 @@ class Settings(BaseSettings):
     # construir la aplicación en vez de fallar en la primera invocación.
     agents_config_dir: Path = REPO_ROOT / "agents"
 
+    # Reasignaciones de la plantilla hechas desde el panel (proveedor/modelo por
+    # rol). Viven FUERA del árbol desplegable a propósito: escribirlas en los
+    # agent.yaml versionados ensuciaba el checkout de producción y hacía abortar
+    # el `git merge --ff-only` del autodespliegue (ADR 0021). El adaptador crea
+    # el fichero, con permisos 0600, la primera vez que se reasigna algo.
+    team_overrides_path: Path = Path("/opt/cmg-ai-factory/state/team/overrides.json")
+
     # Registro de workspaces (ADR 0007). No se exige que exista al arrancar: lo
     # crea el adaptador, con permisos 0700, la primera vez que se guarda algo.
     workspace_state_path: Path = Path("/opt/cmg-ai-factory/state/workspaces")

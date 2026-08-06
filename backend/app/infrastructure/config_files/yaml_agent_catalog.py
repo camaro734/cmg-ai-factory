@@ -19,7 +19,8 @@ Dos modos de ejecución, declarados en el propio yaml:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,10 @@ from typing import Any
 import yaml
 
 from app.core.exceptions import ConfigurationError
+from app.core.logging import get_logger
 from app.domain.entities.agent import Agent, AgentRole
+
+logger = get_logger(__name__)
 
 _ALLOWED_KEYS = frozenset(
     {
@@ -55,6 +59,19 @@ class AgentExecution(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class TeamOverride:
+    """Una reasignación de proveedor/modelo hecha desde el panel (ADR 0021).
+
+    Se aplica POR ENCIMA del `agent.yaml` versionado al cargar el catálogo. La
+    define el consumidor (este catálogo); la persiste `FileTeamOverrides`, fuera
+    del árbol desplegable.
+    """
+
+    provider: str
+    model: str
+
+
+@dataclass(frozen=True, slots=True)
 class AgentDefinition:
     """Un agente cargado desde su yaml, ya validado.
 
@@ -77,10 +94,22 @@ class YamlAgentCatalog:
     Recargable en caliente (ADR 0018): `reload()` vuelve a leer y validar el
     directorio y sustituye el catálogo en bloque, de forma que una recarga fallida
     no deja el catálogo a medias (se valida entero antes de sustituir).
+
+    `overrides_source`, si se aporta, se consulta en cada recarga y sus
+    reasignaciones (proveedor/modelo por rol, hechas desde el panel) se aplican
+    por encima de los `agent.yaml` (ADR 0021). Una reasignación inválida —rol
+    sin declarar, proveedor desconocido, valor con espacios— se descarta con un
+    aviso: el estado de runtime nunca impide cargar la plantilla versionada.
     """
 
-    def __init__(self, agents_dir: Path) -> None:
+    def __init__(
+        self,
+        agents_dir: Path,
+        *,
+        overrides_source: Callable[[], Mapping[AgentRole, TeamOverride]] | None = None,
+    ) -> None:
         self._agents_dir = agents_dir
+        self._overrides_source = overrides_source
         self._by_role: dict[AgentRole, AgentDefinition] = {}
         self._path_by_role: dict[AgentRole, Path] = {}
         self.reload()
@@ -88,6 +117,8 @@ class YamlAgentCatalog:
     def reload(self) -> None:
         """Re-lee y valida el directorio, sustituyendo el catálogo en bloque."""
         by_role, path_by_role = _load(self._agents_dir)
+        if self._overrides_source is not None:
+            _apply_overrides(by_role, self._overrides_source())
         self._by_role = by_role
         self._path_by_role = path_by_role
 
@@ -104,6 +135,42 @@ class YamlAgentCatalog:
     def path_for(self, role: AgentRole) -> Path | None:
         """Ruta del `agent.yaml` que declara `role`, o `None` si no está declarado."""
         return self._path_by_role.get(role)
+
+
+def _apply_overrides(
+    by_role: dict[AgentRole, AgentDefinition],
+    overrides: Mapping[AgentRole, TeamOverride],
+) -> None:
+    """Aplica las reasignaciones del panel sobre las definiciones base, en sitio.
+
+    Se valida aquí lo mismo que validaría el yaml: el proveedor debe ser
+    conocido y los valores palabras sin espacios. Lo inválido se descarta con
+    un aviso en vez de romper la carga: los `agent.yaml` versionados son
+    siempre un punto de partida válido.
+    """
+    for role, override in overrides.items():
+        definicion = by_role.get(role)
+        if definicion is None:
+            logger.warning("reasignacion_de_rol_no_declarado", role=role.value)
+            continue
+        if override.provider not in KNOWN_PROVIDERS:
+            logger.warning(
+                "reasignacion_con_proveedor_desconocido",
+                role=role.value,
+                provider=override.provider,
+            )
+            continue
+        if not _is_single_word(override.provider) or not _is_single_word(override.model):
+            logger.warning("reasignacion_con_valor_invalido", role=role.value)
+            continue
+        by_role[role] = replace(
+            definicion,
+            agent=replace(definicion.agent, provider=override.provider, model=override.model),
+        )
+
+
+def _is_single_word(value: str) -> bool:
+    return bool(value) and not any(caracter.isspace() for caracter in value)
 
 
 def _load(agents_dir: Path) -> tuple[dict[AgentRole, AgentDefinition], dict[AgentRole, Path]]:

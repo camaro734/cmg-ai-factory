@@ -60,8 +60,13 @@ def api_keys() -> dict[Role, str]:
 
 
 @pytest.fixture
-def auth_env(monkeypatch: pytest.MonkeyPatch, api_keys: dict[Role, str]) -> None:
-    """Configura AFA_API_KEYS con una identidad por rol."""
+def auth_env(monkeypatch: pytest.MonkeyPatch, api_keys: dict[Role, str], tmp_path: Path) -> None:
+    """Configura AFA_API_KEYS con una identidad por rol.
+
+    Aísla además las reasignaciones de equipo (ADR 0021) en tmp: ningún test
+    que arranque la aplicación debe leer el fichero real de `state/`.
+    """
+    monkeypatch.setenv("AFA_TEAM_OVERRIDES_PATH", str(tmp_path / "team-overrides.json"))
     monkeypatch.setenv(
         "AFA_API_KEYS",
         json.dumps(

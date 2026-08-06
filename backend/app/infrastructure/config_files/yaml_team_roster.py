@@ -1,34 +1,39 @@
-"""Plantilla de equipo respaldada por los `agent.yaml` (ADR 0018).
+"""Plantilla de equipo: los `agent.yaml` como base, reasignaciones en `state/`.
 
-Lee la plantilla del `YamlAgentCatalog` ya cargado y, al reasignar un rol,
-reescribe **en el propio `agent.yaml`** el valor de `provider` y `model`
-preservando el resto del fichero (comentarios incluidos), recarga el catálogo en
-caliente y avisa para que se reconstruyan los agentes de rol. La operación es
-atómica: si la escritura o la recarga fallan, revierte el fichero.
-
-La reescritura es una sustitución de valor **línea a línea** sobre las claves de
-primer nivel `provider:` y `model:`, no un volcado YAML: así los comentarios y el
-formato del fichero (que documentan decisiones) sobreviven al cambio.
+Lee la plantilla del `YamlAgentCatalog` ya cargado. Al reasignar un rol, la
+reasignación se guarda en `FileTeamOverrides` — FUERA del árbol desplegable
+(ADR 0021), nunca en los `agent.yaml` versionados, que escribirlos ensuciaba el
+checkout de producción y hacía abortar el `merge --ff-only` del autodespliegue —
+y se recarga el catálogo en caliente, que la aplica por encima de la base. La
+operación es atómica: si la recarga o la reconstrucción de los agentes de rol
+fallan, se restaura el mapa de reasignaciones anterior y se recarga de vuelta.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from app.domain.entities.agent import AgentRole
 from app.domain.ports.team_roster import TeamMember, TeamRoster, TeamRosterError
 from app.domain.services import team_rules
-from app.infrastructure.config_files.yaml_agent_catalog import AgentDefinition, YamlAgentCatalog
-
-# Sustituye el valor de una clave YAML de primer nivel conservando la sangría (que
-# aquí es nula), el espacio tras los dos puntos y cualquier comentario en línea.
-_KEY_VALUE = r"^(?P<pre>{key}:[ \t]*)(?P<val>\S+)(?P<post>.*)$"
+from app.infrastructure.config_files.yaml_agent_catalog import (
+    AgentDefinition,
+    TeamOverride,
+    YamlAgentCatalog,
+)
+from app.infrastructure.state.file_team_overrides import FileTeamOverrides
 
 
 class YamlTeamRoster(TeamRoster):
-    def __init__(self, catalog: YamlAgentCatalog, on_reload: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        catalog: YamlAgentCatalog,
+        overrides: FileTeamOverrides,
+        on_reload: Callable[[], None],
+    ) -> None:
         self._catalog = catalog
+        self._overrides = overrides
         self._on_reload = on_reload
 
     def members(self) -> tuple[TeamMember, ...]:
@@ -39,26 +44,29 @@ class YamlTeamRoster(TeamRoster):
         return None if definicion is None else _to_member(definicion)
 
     def reassign(self, role: AgentRole, *, provider: str, model: str) -> TeamMember:
-        path = self._catalog.path_for(role)
-        if path is None:
-            raise TeamRosterError(f"No existe un agent.yaml para el rol '{role.value}'.")
+        if self._catalog.get(role) is None:
+            raise TeamRosterError(f"El rol '{role.value}' no está declarado en el catálogo.")
+        for nombre, valor in (("provider", provider), ("model", model)):
+            if not valor or any(caracter.isspace() for caracter in valor):
+                raise TeamRosterError(
+                    f"Valor inválido para '{nombre}': debe ser una palabra sin espacios."
+                )
 
-        original = path.read_text(encoding="utf-8")
-        try:
-            rewritten = _rewrite(original, provider=provider, model=model)
-        except ValueError as exc:
-            raise TeamRosterError(str(exc)) from exc
+        anteriores = self._overrides.load()
+        nuevas = dict(anteriores)
+        nuevas[role] = TeamOverride(provider=provider, model=model)
 
-        path.write_text(rewritten, encoding="utf-8")
+        self._overrides.replace_all(nuevas, now=datetime.now(UTC))
         try:
             self._catalog.reload()
             self._on_reload()
         except Exception as exc:
-            # Deja el disco y la memoria como estaban: restaura el fichero y
-            # recarga el catálogo válido de vuelta. Si esto también fallara, la
-            # excepción se propaga (el catálogo en memoria seguía siendo el
-            # anterior, porque `reload()` sustituye en bloque).
-            path.write_text(original, encoding="utf-8")
+            # Deja el disco y la memoria como estaban: restaura el mapa de
+            # reasignaciones anterior y recarga el catálogo válido de vuelta. Si
+            # esto también fallara, la excepción se propaga (el catálogo en
+            # memoria seguía siendo el anterior, porque `reload()` sustituye en
+            # bloque).
+            self._overrides.replace_all(anteriores, now=datetime.now(UTC))
             self._catalog.reload()
             raise TeamRosterError(
                 "No se pudo aplicar la reasignación; se revirtió el cambio."
@@ -81,25 +89,3 @@ def _to_member(definicion: AgentDefinition) -> TeamMember:
         execution=definicion.execution.value,
         provider_locked=team_rules.is_provider_locked(agent.role),
     )
-
-
-def _rewrite(text: str, *, provider: str, model: str) -> str:
-    """Devuelve `text` con `provider` y `model` sustituidos. Lanza `ValueError` si
-    alguna de las dos claves no aparece exactamente una vez en primer nivel."""
-    text = _replace_key(text, "provider", provider)
-    text = _replace_key(text, "model", model)
-    return text
-
-
-def _replace_key(text: str, key: str, value: str) -> str:
-    if not value or any(c.isspace() for c in value):
-        raise ValueError(f"Valor inválido para '{key}': debe ser una palabra sin espacios.")
-
-    pattern = re.compile(_KEY_VALUE.format(key=re.escape(key)), re.MULTILINE)
-    matches = pattern.findall(text)
-    if len(matches) != 1:
-        raise ValueError(
-            f"Se esperaba exactamente una clave '{key}:' de primer nivel en el agent.yaml."
-        )
-
-    return pattern.sub(lambda m: f"{m.group('pre')}{value}{m.group('post')}", text, count=1)

@@ -89,6 +89,9 @@ def team_app(
         ),
     )
     monkeypatch.setenv("AFA_AGENTS_CONFIG_DIR", str(agents))
+    # Las reasignaciones de runtime (ADR 0021) también se aíslan en tmp: la
+    # prueba reasigna de verdad y no debe tocar el estado compartido.
+    monkeypatch.setenv("AFA_TEAM_OVERRIDES_PATH", str(tmp_path / "state" / "team.json"))
     # Aísla la auditoría de gobernanza en tmp: la prueba escribe entradas reales y
     # no debe tocar el log compartido de /opt/cmg-ai-factory/state.
     monkeypatch.setenv("AFA_GOVERNANCE_AUDIT_LOG_PATH", str(tmp_path / "state" / "governance"))
@@ -167,9 +170,10 @@ def test_admin_reassign_reflects_live_and_audits(
     reviewer = next(r for r in again.json()["roles"] if r["role"] == "reviewer")
     assert reviewer["model"] == "gemini-3.1-flash"
 
-    # Se escribió en el YAML de verdad.
+    # El YAML versionado NO se toca (ADR 0021): la reasignación es estado de
+    # runtime y el árbol desplegable queda limpio.
     texto = (team_app.agents / "reviewer" / "agent.yaml").read_text(encoding="utf-8")
-    assert "model: gemini-3.1-flash" in texto
+    assert "model: gemini-3.1-flash" not in texto
 
     # Y quedó auditado en gobernanza.
     entries = team_app.app.state.governance_audit_log.list_all()
