@@ -92,13 +92,21 @@ def _phase_and_error(
 
     # El ciclo de vida completo (ADR 0014) tiene su propia vista detallada en
     # `GET .../pipeline`; esta vista agregada lo resume de forma aproximada: un
-    # pipeline en curso se ve "ejecutando el agente", y uno completado —a la
-    # espera de que una persona fusione el Pull Request— como "completed".
+    # pipeline en curso se ve "ejecutando el agente".
     if execution.status is ExecutionStatus.RUNNING_PIPELINE:
         return RunPhase.RUNNING_AGENT, None
 
-    if execution.status is ExecutionStatus.AWAITING_APPROVAL:
-        return RunPhase.COMPLETED, None
+    # Las tres pausas del pipeline a la espera de una persona (investigación,
+    # diseño y publicación final) se muestran como tal. Antes AWAITING_APPROVAL
+    # se resumía como "completed" y las otras dos ni se contemplaban (caían en
+    # las ramas de abajo, que asumen PREPARED): una ejecución que esperaba al
+    # administrador parecía terminada, y nadie aprobaba nada.
+    if execution.status in (
+        ExecutionStatus.AWAITING_RESEARCH_APPROVAL,
+        ExecutionStatus.AWAITING_DESIGN_APPROVAL,
+        ExecutionStatus.AWAITING_APPROVAL,
+    ):
+        return RunPhase.AWAITING_APPROVAL, None
 
     # A partir de aquí, execution.status es PREPARED.
     if latest_agent_run is None:

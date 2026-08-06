@@ -31,6 +31,12 @@ class RunPhase(StrEnum):
     COMMITTING = "committing"
     PUBLISHING_BRANCH = "publishing_branch"
     OPENING_PULL_REQUEST = "opening_pull_request"
+    # El pipeline está pausado esperando una decisión HUMANA (aprobar la
+    # investigación, el diseño o la publicación final). Distinto de
+    # WAITING_APPROVAL, que es la aprobación previa a ejecutar nada: aquí el
+    # trabajo YA está hecho y espera revisión. Mostrarlo como "completed"
+    # escondía que faltaba la persona (incidencia del 2026-08-06).
+    AWAITING_APPROVAL = "awaiting_approval"
     COMPLETED = "completed"
     FAILED = "failed"
 
