@@ -8,6 +8,11 @@ on:
   push:
     branches: ["main", "ai/**"]
   pull_request:
+  # Auditoría semanal de dependencias: los avisos de seguridad aparecen sin
+  # que nadie toque el repositorio, y sin esto solo se detectarían al
+  # siguiente push.
+  schedule:
+    - cron: "30 6 * * 1"
 
 permissions:
   contents: read
@@ -38,6 +43,12 @@ jobs:
       - name: Tests (pytest)
         run: uv run pytest
 
+      # Aviso conocido en cualquier dependencia = CI en rojo. Hoy está limpio;
+      # si esto se pone rojo sin que cambie el código, ha salido un aviso
+      # nuevo y hay que actualizar la dependencia afectada.
+      - name: Auditoría de dependencias (pip-audit)
+        run: uv run pip-audit
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -67,3 +78,10 @@ jobs:
       # `next build` rompería el autodespliegue (ADR 0017), no la CI.
       - name: Build (next build)
         run: npm run build
+
+      # Umbral `critical` a propósito: Next 15 arrastra dos avisos HIGH
+      # transitivos (postcss y sharp) que solo arregla Next 16 — quedan
+      # visibles en el log sin teñir de rojo cada PR. Al migrar a Next 16,
+      # bajar el umbral a `high`.
+      - name: Auditoría de dependencias (npm audit)
+        run: npm audit --omit=dev --audit-level=critical

@@ -44,6 +44,7 @@ dev = [
     # Tests de contrato del adaptador Postgres contra un Postgres real
     # efímero (ADR 0012). Si Docker no está disponible, esos tests se saltan.
     "testcontainers[postgres]>=4.0",
+    "pip-audit>=2.7",
 ]
 
 [build-system]
