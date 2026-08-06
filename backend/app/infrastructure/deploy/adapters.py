@@ -41,7 +41,18 @@ HEALTH_TIMEOUT_SECONDS = 5
 
 
 class SubprocessDeployCommandRunner(DeployCommandRunner):
-    """Ejecuta los comandos fijos del despliegue con subprocess, sin shell."""
+    """Ejecuta los comandos fijos del despliegue con subprocess, sin shell.
+
+    Cada comando recibe SOLO el entorno que necesita, igual que los ejecutores
+    de la fábrica (`sandboxed_command_executor`, `claude_code_executor`): nunca
+    el entorno completo del proceso, que en `afa-deploy.service` incluye todos
+    los secretos de `infra/.env`. `npm run build` y `uv sync` ejecutan scripts
+    de dependencias, y esos scripts no tienen por qué ver ninguna credencial.
+
+    La única excepción es `alembic upgrade head`, que carga `Settings` (código
+    propio, mismo nivel de confianza que este proceso) y por tanto recibe
+    además `alembic_env` — las variables `AFA_*` —.
+    """
 
     def __init__(
         self,
@@ -54,6 +65,7 @@ class SubprocessDeployCommandRunner(DeployCommandRunner):
         npm_binary: str,
         default_branch: str,
         env: dict[str, str],
+        alembic_env: dict[str, str] | None = None,
     ) -> None:
         self._repo = repo_path
         self._backend = backend_path
@@ -63,9 +75,13 @@ class SubprocessDeployCommandRunner(DeployCommandRunner):
         self._npm = npm_binary
         self._branch = default_branch
         self._env = env
+        self._alembic_env = alembic_env or {}
 
     def run(self, command: DeployCommand, *, arg: str | None = None) -> DeployCommandResult:
         argv, cwd = self._resolve(command, arg)
+        entorno = dict(self._env)
+        if command is DeployCommand.ALEMBIC_UPGRADE:
+            entorno.update(self._alembic_env)
         try:
             resultado = subprocess.run(  # noqa: S603 - argv fijo/validado, sin shell
                 argv,
@@ -74,7 +90,7 @@ class SubprocessDeployCommandRunner(DeployCommandRunner):
                 check=False,
                 timeout=COMMAND_TIMEOUT_SECONDS,
                 cwd=str(cwd),
-                env=self._env,
+                env=entorno,
                 shell=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
