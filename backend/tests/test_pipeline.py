@@ -29,6 +29,7 @@ from app.application.use_cases.pipeline_commands import (
     RunPipeline,
     reconcile_interrupted_pipelines,
 )
+from app.application.use_cases.pipeline_design import DesignRoundRunner
 from app.application.use_cases.pipeline_research import ResearchRoundRunner
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.core.exceptions import ConflictError
@@ -469,7 +470,8 @@ def _construir_pipeline(
         diff_reader,
         seguridad,
         revisor,
-        disenador,
+        # El colaborador de diseño se monta aquí igual que en deps.py.
+        DesignRoundRunner(disenador, max_rounds=max_design_rounds),
         publicador,
         forja,
         bloqueo,
@@ -483,7 +485,6 @@ def _construir_pipeline(
         agent_max_budget_usd=5.0,
         delivery_enabled=delivery_enabled,
         max_repairs=max_repairs,
-        max_design_rounds=max_design_rounds,
         # El colaborador de investigación se monta aquí igual que en deps.py:
         # sin investigador o sin auditor, la fase queda sin cablear (None).
         research=None

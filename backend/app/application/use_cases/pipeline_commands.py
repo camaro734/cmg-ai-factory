@@ -38,6 +38,11 @@ from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from app.application.use_cases.pipeline_design import (
+    DESIGN_FAILED,
+    DesignRoundResultKind,
+    DesignRoundRunner,
+)
 from app.application.use_cases.pipeline_research import (
     RESEARCH_FAILED,
     ResearchRoundResultKind,
@@ -53,7 +58,6 @@ from app.domain.entities.execution import ExecutionId, ExecutionRecord, Executio
 from app.domain.entities.pipeline import (
     TERMINAL_PIPELINE_STATUSES,
     DesignPhase,
-    DesignRound,
     DesignStatus,
     PipelinePhaseName,
     PipelinePhaseStatus,
@@ -85,7 +89,6 @@ from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, Pipel
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.report_store import ReportStore
 from app.domain.ports.role_agent import (
-    MockupDesigner,
     ReviewReport,
     RoleAgent,
     RoleAgentContext,
@@ -110,7 +113,6 @@ from app.domain.services import (
     output_safety,
     pipeline_rules,
     preparation_rules,
-    project_briefing,
     research_safety,
     verification_rules,
 )
@@ -210,10 +212,6 @@ REPAIRS_EXHAUSTED = (
     "Agotadas las {n} rondas de corrección sin lograr que las verificaciones pasen. "
     "El pipeline se detiene con el historial completo de intentos."
 )
-DESIGN_FAILED = (
-    "El diseñador no ha producido un mockup válido. El pipeline se detiene sin llegar al developer."
-)
-
 # --- Mensajes de la aprobación de diseño (ADR 0019) -------------------------
 
 NOT_AWAITING_DESIGN_MESSAGE = (
@@ -299,7 +297,7 @@ class RunPipeline:
         diff_reader: WorkspaceDiffReader,
         security_agent: RoleAgent[SecurityVerdict],
         reviewer_agent: RoleAgent[ReviewReport],
-        designer_agent: MockupDesigner,
+        design: DesignRoundRunner,
         publisher: GitPublisher,
         provider: GitProvider,
         lock: CommandLock,
@@ -314,7 +312,6 @@ class RunPipeline:
         *,
         delivery_enabled: bool,
         max_repairs: int = 0,
-        max_design_rounds: int = 0,
         research: ResearchRoundRunner | None = None,
         # Plantilla de equipo (ADR 0018/0021): la fuente del modelo del
         # developer que se lanza, para que el panel no muestre una cosa y se
@@ -331,7 +328,7 @@ class RunPipeline:
         self._diff_reader = diff_reader
         self._security = security_agent
         self._reviewer = reviewer_agent
-        self._designer = designer_agent
+        self._design = design
         self._publisher = publisher
         self._provider = provider
         self._lock = lock
@@ -345,7 +342,6 @@ class RunPipeline:
         self._agent_max_budget_usd = agent_max_budget_usd
         self._delivery_enabled = delivery_enabled
         self._max_repairs = max_repairs
-        self._max_design_rounds = max_design_rounds
         # Fase de investigación (ADR 0020), extraída a su propio colaborador
         # (`ResearchRoundRunner`). Opcional para que un despliegue (o un test)
         # sin investigación no tenga que cablearla: una ejecución que SÍ la
@@ -691,8 +687,8 @@ class RunPipeline:
         """Pide cambios: el diseñador itera sobre el mockup y se vuelve a pausar."""
         record = self._require_awaiting_design(execution_id)
         assert record.design is not None
-        if len(record.design.rounds) >= self._max_design_rounds:
-            raise ConflictError(DESIGN_ROUNDS_EXHAUSTED_MESSAGE.format(n=self._max_design_rounds))
+        if len(record.design.rounds) >= self._design.max_rounds:
+            raise ConflictError(DESIGN_ROUNDS_EXHAUSTED_MESSAGE.format(n=self._design.max_rounds))
         anterior = record.design.current_round
         previous_html = anterior.mockup_html if anterior is not None else None
 
@@ -1259,49 +1255,39 @@ class RunPipeline:
             # constructor del prompt lo delimita como material externo no confiable.
             research_report=_approved_research_text(record),
         )
-        try:
-            mockup = await self._designer.design(
-                contexto,
-                feedback=feedback,
-                previous_html=previous_html,
-                project_briefing=project_briefing.build_project_briefing(prep.project),
-            )
-        except RoleAgentError as exc:
-            fallida = replace(en_curso, status=DesignStatus.FAILED, finished_at=datetime.now(UTC))
-            record = replace(record, design=fallida)
+        # La ronda (mockup nuevo o iteración) la ejecuta el colaborador y
+        # devuelve un resultado puro; aquí se traduce a persistencia y estados.
+        resultado = await self._design.run_round(
+            contexto, prep.project, en_curso, feedback=feedback, previous_html=previous_html
+        )
+
+        if resultado.kind is DesignRoundResultKind.FAILED:
             record = replace(
                 record,
+                design=resultado.phase,
                 phases=pipeline_rules.skip_remaining(
                     record.phases, after=PipelinePhaseName.PREFLIGHT
                 ),
             )
-            # El motivo fino (qué rechazó el mockup) viaja en el error del agente:
-            # se persiste como razón, como hace la fase de seguridad, para que la
-            # fase de diseño fallida sea diagnosticable sin volver a reproducirla.
-            record = self._finalize(record, PipelineStatus.FAILED, reason=str(exc) or DESIGN_FAILED)
-            raise _Halt(record, ExecutionStatus.FAILED) from exc
+            record = self._finalize(
+                record, PipelineStatus.FAILED, reason=resultado.reason or DESIGN_FAILED
+            )
+            raise _Halt(record, ExecutionStatus.FAILED)
 
-        ronda = DesignRound(
-            round=len(existentes) + 1,
-            mockup_html=mockup.html,
-            notes=mockup.notes,
-            feedback=feedback,
-            created_at=datetime.now(UTC),
-        )
-        ahora = datetime.now(UTC)
         record = replace(
             record,
-            design=DesignPhase(
-                status=DesignStatus.AWAITING_APPROVAL,
-                rounds=existentes + (ronda,),
-                started_at=inicio,
-            ),
+            design=resultado.phase,
             status=PipelineStatus.AWAITING_DESIGN_APPROVAL,
-            updated_at=ahora,
+            updated_at=datetime.now(UTC),
         )
         self._pipelines.update(record)
         self._transition(execution, ExecutionStatus.AWAITING_DESIGN_APPROVAL, reason=None)
-        logger.info("pipeline_diseno_espera", execution_id=record.execution_id, round=ronda.round)
+        ronda = resultado.phase.current_round
+        logger.info(
+            "pipeline_diseno_espera",
+            execution_id=record.execution_id,
+            round=ronda.round if ronda is not None else len(resultado.phase.rounds),
+        )
         return record
 
     # --- Fases --------------------------------------------------------------
