@@ -664,7 +664,9 @@ def get_run_pipeline(
             change_inspector,
             agent_runs,
             binary_path=str(settings.claude_binary_path),
-            timeout_seconds=settings.agent_timeout_seconds,
+            # El plazo del pipeline, NO el síncrono: aquí nadie sostiene una
+            # petición HTTP esperando a la ronda.
+            timeout_seconds=settings.pipeline_agent_timeout_seconds,
             max_budget_usd=settings.agent_max_budget_usd,
         ),
         command_executor,

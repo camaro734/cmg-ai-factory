@@ -36,6 +36,10 @@ MIN_API_KEY_LENGTH = 32
 #: HTTP se mantiene abierta todo ese tiempo (ADR 0010): por encima de quince
 #: minutos deja de ser razonable pedírselo a un cliente o a un proxy inverso.
 MAX_AGENT_TIMEOUT_SECONDS = 900
+# El pipeline corre en segundo plano (ADR 0014): ninguna petición HTTP espera
+# a sus rondas, así que el techo del camino síncrono no aplica. Una hora sigue
+# siendo un techo: por encima, algo va mal y hay que trocear la tarea.
+MAX_PIPELINE_AGENT_TIMEOUT_SECONDS = 3600
 
 
 #: Raíces bajo las que trabajan los agentes. Nada de aquí puede estar en el PATH
@@ -216,8 +220,14 @@ class Settings(BaseSettings):
     # resolver `claude` por el PATH en tiempo de ejecución.
     claude_binary_path: Path | None = None
 
-    # Plazo del agente. Por defecto 900 s, y 900 s es también el techo duro.
+    # Plazo del agente en el camino SÍNCRONO (la petición HTTP queda abierta).
+    # Por defecto 900 s, y 900 s es también el techo duro.
     agent_timeout_seconds: int = MAX_AGENT_TIMEOUT_SECONDS
+
+    # Plazo del developer en las rondas del PIPELINE (segundo plano, sin
+    # petición abierta): más holgado, para que una tarea ambiciosa quepa en una
+    # ronda. Una tarea real agotó presupuesto y plazo el 2026-08-06.
+    pipeline_agent_timeout_seconds: int = 2700
 
     # Techo de gasto por ejecución. Sustituye a `--max-turns`, que no existe en
     # la versión instalada de Claude Code (ver ADR 0010).
@@ -764,6 +774,25 @@ class Settings(BaseSettings):
                 "simbólico) a un directorio donde los agentes escriben."
             )
 
+        return value
+
+    @field_validator("pipeline_agent_timeout_seconds")
+    @classmethod
+    def _pipeline_agent_timeout_is_sane(cls, value: int) -> int:
+        """Plazo de las rondas del pipeline: positivo y con su propio techo.
+
+        Aquí no hay petición HTTP esperando (el pipeline corre en segundo
+        plano), así que el techo es más alto que el del camino síncrono; pero
+        sigue habiendo techo: una ronda de más de una hora es una tarea que
+        hay que trocear, no un plazo que subir.
+        """
+        if value <= 0:
+            raise ValueError("AFA_PIPELINE_AGENT_TIMEOUT_SECONDS debe ser positivo.")
+        if value > MAX_PIPELINE_AGENT_TIMEOUT_SECONDS:
+            raise ValueError(
+                "AFA_PIPELINE_AGENT_TIMEOUT_SECONDS no puede superar "
+                f"{MAX_PIPELINE_AGENT_TIMEOUT_SECONDS} segundos."
+            )
         return value
 
     @field_validator("agent_timeout_seconds")
