@@ -38,6 +38,11 @@ from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from app.application.use_cases.pipeline_delivery import (
+    DELIVERY_FAILED,
+    PipelineDeliveryResultKind,
+    PipelineDeliveryRunner,
+)
 from app.application.use_cases.pipeline_design import (
     DESIGN_FAILED,
     DesignRoundResultKind,
@@ -83,8 +88,6 @@ from app.domain.ports.background_runner import BackgroundRunner
 from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
 from app.domain.ports.execution_registry import ExecutionRegistry
-from app.domain.ports.git_provider import GitProvider
-from app.domain.ports.git_publisher import GitPublisher, GitPublishError, is_publishable_branch
 from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
 from app.domain.ports.report_store import ReportStore
@@ -108,7 +111,6 @@ from app.domain.services import (
     agent_target,
     command_run_rules,
     command_target,
-    delivery_rules,
     execution_rules,
     output_safety,
     pipeline_rules,
@@ -192,10 +194,6 @@ SECURITY_VETO = (
 PREPARATION_FAILED = "Falló la preparación de dependencias antes de verificar."
 QA_FAILED = "qa rechaza los resultados: alguna verificación no pasó."
 REVIEWER_ERROR = "El revisor no ha producido un informe válido."
-DELIVERY_APPROVAL_MISSING = (
-    "La entrega exige aprobación humana previa que aún no consta; el pipeline se detiene."
-)
-DELIVERY_FAILED = "La entrega falló. No se ha fusionado nada."
 UNEXPECTED_PHASE_FAILURE = (
     "Fallo inesperado del sistema en la fase '{phase}'. No se ha fusionado nada; "
     "el detalle está en los logs del backend."
@@ -298,8 +296,7 @@ class RunPipeline:
         security_agent: RoleAgent[SecurityVerdict],
         reviewer_agent: RoleAgent[ReviewReport],
         design: DesignRoundRunner,
-        publisher: GitPublisher,
-        provider: GitProvider,
+        delivery: PipelineDeliveryRunner,
         lock: CommandLock,
         agent_runs: AgentRunRegistry,
         pipelines: PipelineRegistry,
@@ -310,7 +307,6 @@ class RunPipeline:
         agent_timeout_seconds: int,
         agent_max_budget_usd: float,
         *,
-        delivery_enabled: bool,
         max_repairs: int = 0,
         research: ResearchRoundRunner | None = None,
         # Plantilla de equipo (ADR 0018/0021): la fuente del modelo del
@@ -329,8 +325,7 @@ class RunPipeline:
         self._security = security_agent
         self._reviewer = reviewer_agent
         self._design = design
-        self._publisher = publisher
-        self._provider = provider
+        self._delivery = delivery
         self._lock = lock
         self._agent_runs = agent_runs
         self._pipelines = pipelines
@@ -340,7 +335,6 @@ class RunPipeline:
         self._binary_path = binary_path
         self._agent_timeout_seconds = agent_timeout_seconds
         self._agent_max_budget_usd = agent_max_budget_usd
-        self._delivery_enabled = delivery_enabled
         self._max_repairs = max_repairs
         # Fase de investigación (ADR 0020), extraída a su propio colaborador
         # (`ResearchRoundRunner`). Opcional para que un despliegue (o un test)
@@ -1520,57 +1514,33 @@ class RunPipeline:
     ) -> PipelineRun:
         record = self._start_phase(record, PipelinePhaseName.DELIVERY)
 
-        if not self._delivery_enabled:
-            # Sin entrega activada, el pipeline termina en `awaiting_approval` sin
-            # ningún efecto externo (ni commit, ni push, ni Pull Request).
+        # La entrega (gating, commit, push, Pull Request) la ejecuta el
+        # colaborador y devuelve un resultado puro; aquí se traduce a fases del
+        # registro y a la detención del pipeline.
+        resultado = await self._delivery.deliver(
+            execution, prep.project, prep.workspace, developer_run
+        )
+
+        if resultado.kind is PipelineDeliveryResultKind.SKIPPED:
             return self._end_phase(
                 record,
                 PipelinePhaseName.DELIVERY,
                 PipelinePhaseStatus.SKIPPED,
-                detail="La entrega no está activada en esta instancia.",
+                detail=resultado.detail,
             )
 
-        if not delivery_rules.approval_satisfied(execution):
+        if resultado.kind is PipelineDeliveryResultKind.FAILED:
             record = self._end_phase(
                 record,
                 PipelinePhaseName.DELIVERY,
                 PipelinePhaseStatus.FAILED,
-                detail=DELIVERY_APPROVAL_MISSING,
+                detail=resultado.detail,
             )
-            raise self._halt(record, PipelinePhaseName.DELIVERY, DELIVERY_APPROVAL_MISSING)
+            raise self._halt(
+                record, PipelinePhaseName.DELIVERY, resultado.reason or DELIVERY_FAILED
+            )
 
-        rama = execution.branch.value
-        base = prep.project.default_branch
-        if not is_publishable_branch(rama) or rama == base:
-            record = self._end_phase(
-                record,
-                PipelinePhaseName.DELIVERY,
-                PipelinePhaseStatus.FAILED,
-                detail=DELIVERY_FAILED,
-            )
-            raise self._halt(record, PipelinePhaseName.DELIVERY, DELIVERY_FAILED)
-
-        try:
-            self._publisher.commit_all(
-                workspace_path=prep.workspace.path,
-                branch=rama,
-                message=delivery_rules.build_commit_message(execution),
-            )
-            self._publisher.push_branch(repository=prep.project.local_path, branch=rama)
-            pull_request = await self._provider.open_pull_request(
-                prep.project.repository,
-                branch=rama,
-                base=base,
-                title=delivery_rules.build_pull_request_title(execution),
-                body=delivery_rules.build_pull_request_body(execution, developer_run),
-            )
-        except GitPublishError as exc:
-            record = self._end_phase(
-                record, PipelinePhaseName.DELIVERY, PipelinePhaseStatus.FAILED, detail=str(exc)
-            )
-            raise self._halt(record, PipelinePhaseName.DELIVERY, DELIVERY_FAILED) from exc
-
-        record = replace(record, pull_request=pull_request)
+        record = replace(record, pull_request=resultado.pull_request)
         return self._end_phase(record, PipelinePhaseName.DELIVERY, PipelinePhaseStatus.SUCCEEDED)
 
     # --- Ejecutores de bajo nivel -------------------------------------------

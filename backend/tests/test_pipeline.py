@@ -29,6 +29,7 @@ from app.application.use_cases.pipeline_commands import (
     RunPipeline,
     reconcile_interrupted_pipelines,
 )
+from app.application.use_cases.pipeline_delivery import PipelineDeliveryRunner
 from app.application.use_cases.pipeline_design import DesignRoundRunner
 from app.application.use_cases.pipeline_research import ResearchRoundRunner
 from app.application.use_cases.plan_work_request import PlanWorkRequest
@@ -472,8 +473,8 @@ def _construir_pipeline(
         revisor,
         # El colaborador de diseño se monta aquí igual que en deps.py.
         DesignRoundRunner(disenador, max_rounds=max_design_rounds),
-        publicador,
-        forja,
+        # El colaborador de entrega se monta aquí igual que en deps.py.
+        PipelineDeliveryRunner(publicador, forja, enabled=delivery_enabled),
         bloqueo,
         agent_run_registry,
         pipeline_registry,
@@ -483,7 +484,6 @@ def _construir_pipeline(
         binary_path="/usr/bin/true",
         agent_timeout_seconds=900,
         agent_max_budget_usd=5.0,
-        delivery_enabled=delivery_enabled,
         max_repairs=max_repairs,
         # El colaborador de investigación se monta aquí igual que en deps.py:
         # sin investigador o sin auditor, la fase queda sin cablear (None).

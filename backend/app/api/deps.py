@@ -40,6 +40,7 @@ from app.application.use_cases.execution_commands import (
 )
 from app.application.use_cases.execution_queries import GetExecution, ListExecutions
 from app.application.use_cases.pipeline_commands import RunPipeline
+from app.application.use_cases.pipeline_delivery import PipelineDeliveryRunner
 from app.application.use_cases.pipeline_design import DesignRoundRunner
 from app.application.use_cases.pipeline_queries import GetPipeline
 from app.application.use_cases.pipeline_research import ResearchRoundRunner
@@ -581,8 +582,7 @@ def get_run_pipeline(
         role_agents.security,
         role_agents.reviewer,
         DesignRoundRunner(role_agents.designer, max_rounds=settings.max_design_rounds),
-        publisher,
-        provider,
+        PipelineDeliveryRunner(publisher, provider, enabled=settings.delivery_enabled),
         # El MISMO bloqueo por ejecución y global que el agente y el Command
         # Runner: el pipeline lo sostiene entero para no solaparse con ninguno.
         lock,
@@ -594,7 +594,6 @@ def get_run_pipeline(
         binary_path=str(settings.claude_binary_path),
         agent_timeout_seconds=settings.agent_timeout_seconds,
         agent_max_budget_usd=settings.agent_max_budget_usd,
-        delivery_enabled=settings.delivery_enabled,
         max_repairs=settings.pipeline_max_repairs,
         # Fase de investigación (ADR 0020): el Investigador produce el informe y
         # el MISMO agente de seguridad lo audita (implementa `ResearchAuditor`).
