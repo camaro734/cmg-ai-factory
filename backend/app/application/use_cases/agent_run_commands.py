@@ -47,6 +47,7 @@ from app.domain.ports.background_runner import BackgroundRunner
 from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
 from app.domain.ports.execution_registry import ExecutionRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
+from app.domain.ports.team_roster import TeamRoster
 from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
@@ -154,6 +155,10 @@ class RunClaudeAgent:
         # entregar no es responsabilidad del adaptador de Claude: quien
         # construye la dependencia decide si hay entrega automática o ninguna.
         on_success: Callable[[str, str], None] | None = None,
+        # Plantilla de equipo (ADR 0018/0021): la fuente del modelo que se
+        # lanza, para que el panel no muestre una cosa y se ejecute otra.
+        # Opcional con fallback a `preferred_agents` (ver `_resolve_model`).
+        team_roster: TeamRoster | None = None,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -169,6 +174,7 @@ class RunClaudeAgent:
         self._max_budget_usd = max_budget_usd
         self._background = background
         self._on_success = on_success
+        self._team_roster = team_roster
 
     def execute(
         self,
@@ -426,14 +432,21 @@ class RunClaudeAgent:
             # Ni registro, ni proceso, ni pista de cuál era el valor correcto.
             raise ConflictError(MISMATCH_MESSAGE)
 
-    @staticmethod
-    def _resolve_model(proyecto: ProjectMetadata, ejecucion: ExecutionRecord) -> str:
-        """Modelo del catálogo para el rol de la ejecución. Nunca del cliente.
+    def _resolve_model(self, proyecto: ProjectMetadata, ejecucion: ExecutionRecord) -> str:
+        """Modelo para el rol de la ejecución. Nunca del cliente.
 
         El rol lo fijó el Orchestrator al planificar, así que aquí no se elige
-        nada: se busca. Si el catálogo no declara un modelo de Anthropic para ese
-        rol, no se lanza nada — este adaptador solo sabe lanzar Claude Code.
+        nada: se busca. Manda la **plantilla de equipo** (el panel, ADR
+        0018/0021) cuando declara para ese rol el proveedor que este adaptador
+        exige; si no la hay —o su proveedor es otro, como un `qa` asignado a un
+        proveedor sin adaptador de código—, se cae a `preferred_agents` del
+        proyecto. Sin modelo de Anthropic en ninguna de las dos, no se lanza
+        nada: este adaptador solo sabe lanzar Claude Code.
         """
+        if self._team_roster is not None:
+            miembro = self._team_roster.member(ejecucion.agent)
+            if miembro is not None and miembro.provider == agent_run_rules.REQUIRED_PROVIDER:
+                return miembro.model
         for preferido in proyecto.preferred_agents:
             if preferido.role is ejecucion.agent and preferido.provider == (
                 agent_run_rules.REQUIRED_PROVIDER

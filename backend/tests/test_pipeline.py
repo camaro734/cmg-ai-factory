@@ -66,6 +66,7 @@ from app.domain.ports.role_agent import (
     SecurityFindingKind,
     SecurityVerdict,
 )
+from app.domain.ports.team_roster import TeamMember, TeamRoster
 from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
 from app.domain.services import execution_rules
 from app.infrastructure.git.local_workspace_change_inspector import LocalWorkspaceChangeInspector
@@ -454,6 +455,7 @@ def _construir_pipeline(
     investigador: ResearchInvestigator | None = None,
     auditor: ResearchAuditor | None = None,
     max_research_rounds: int = 2,
+    team_roster: TeamRoster | None = None,
 ) -> RunPipeline:
     return RunPipeline(
         catalogo,
@@ -484,6 +486,7 @@ def _construir_pipeline(
         researcher_agent=investigador,
         research_auditor=auditor,
         max_research_rounds=max_research_rounds,
+        team_roster=team_roster,
     )
 
 
@@ -523,6 +526,7 @@ def entorno(
         auditor: ResearchAuditor | None = None,
         max_research_rounds: int = 2,
         sin_investigador: bool = False,
+        team_roster: TeamRoster | None = None,
     ) -> RunPipeline:
         return _construir_pipeline(
             catalogo=catalogo_temporal,
@@ -549,6 +553,7 @@ def entorno(
             investigador=None if sin_investigador else (investigador or InvestigadorFalso()),
             auditor=None if sin_investigador else (auditor or AuditorInvestigacionFalso()),
             max_research_rounds=max_research_rounds,
+            team_roster=team_roster,
         )
 
     return {
@@ -1780,3 +1785,62 @@ def test_el_informe_del_revisor_cita_la_investigacion_aprobada(
 
     assert revisor.research_summary is not None
     assert "ronda 1" in revisor.research_summary
+
+
+# --- El modelo del developer sale de la plantilla de equipo (ADR 0018/0021) --
+
+
+class RosterFijo(TeamRoster):
+    """Plantilla de mentira con un único miembro declarado."""
+
+    def __init__(self, miembro: TeamMember) -> None:
+        self._miembro = miembro
+
+    def members(self) -> tuple[TeamMember, ...]:
+        return (self._miembro,)
+
+    def member(self, role: AgentRole) -> TeamMember | None:
+        return self._miembro if role is self._miembro.role else None
+
+    def reassign(self, role: AgentRole, *, provider: str, model: str) -> TeamMember:
+        raise NotImplementedError
+
+
+def _miembro_developer(provider: str, model: str) -> TeamMember:
+    return TeamMember(
+        role=AgentRole.DEVELOPER,
+        name="developer",
+        description="",
+        provider=provider,
+        model=model,
+        execution="claude_code_adapter",
+        provider_locked=True,
+    )
+
+
+def test_el_developer_se_lanza_con_el_modelo_de_la_plantilla(
+    entorno: dict[str, object],
+) -> None:
+    """El panel dice 'modelo-del-panel'; preferred_agents dice MODELO. Manda el panel."""
+    fabricar = entorno["fabricar"]
+    agente = EjecutorAgenteFalso()
+    roster = RosterFijo(_miembro_developer("anthropic", "modelo-del-panel"))
+    pipeline = fabricar(agente=agente, team_roster=roster)  # type: ignore[operator]
+
+    _lanzar(entorno, pipeline)
+
+    assert agente.invocaciones, "El developer no llegó a lanzarse."
+    assert "modelo-del-panel" in agente.invocaciones[0].argv
+
+
+def test_sin_plantilla_el_developer_usa_preferred_agents(
+    entorno: dict[str, object],
+) -> None:
+    fabricar = entorno["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(agente=agente)  # type: ignore[operator]
+
+    _lanzar(entorno, pipeline)
+
+    assert agente.invocaciones, "El developer no llegó a lanzarse."
+    assert MODELO in agente.invocaciones[0].argv

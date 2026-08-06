@@ -346,6 +346,7 @@ def get_run_claude_agent(
     lock: Annotated[CommandLock, Depends(get_command_lock)],
     planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
     changes: Annotated[WorkspaceChangeInspector, Depends(get_workspace_change_inspector)],
+    roster: Annotated[TeamRoster, Depends(get_team_roster)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RunClaudeAgent:
     """Construye el caso de uso, o rechaza si el adaptador no está configurado.
@@ -372,6 +373,7 @@ def get_run_claude_agent(
         binary_path=str(settings.claude_binary_path),
         timeout_seconds=settings.agent_timeout_seconds,
         max_budget_usd=settings.agent_max_budget_usd,
+        team_roster=roster,
     )
 
 
@@ -464,6 +466,7 @@ def get_run_claude_agent_in_background(
     planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
     changes: Annotated[WorkspaceChangeInspector, Depends(get_workspace_change_inspector)],
     background: Annotated[BackgroundRunner, Depends(get_background_runner)],
+    roster: Annotated[TeamRoster, Depends(get_team_roster)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RunClaudeAgent:
     """Construye el caso de uso configurado para `start()`.
@@ -493,6 +496,7 @@ def get_run_claude_agent_in_background(
         max_budget_usd=settings.agent_max_budget_usd,
         background=background,
         on_success=_build_auto_delivery(request.app),
+        team_roster=roster,
     )
 
 
@@ -547,6 +551,7 @@ def get_run_pipeline(
     planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
     background: Annotated[BackgroundRunner, Depends(get_background_runner)],
     docs_reader: Annotated[ProjectDocsReader, Depends(get_project_docs_reader)],
+    roster: Annotated[TeamRoster, Depends(get_team_roster)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RunPipeline:
     """Construye el caso de uso, o rechaza si el pipeline no puede operar.
@@ -596,6 +601,7 @@ def get_run_pipeline(
         research_auditor=role_agents.security,
         docs_reader=docs_reader,
         max_research_rounds=settings.max_research_rounds,
+        team_roster=roster,
     )
 
 
