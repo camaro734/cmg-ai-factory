@@ -71,6 +71,10 @@ projects:
       - run_tests
       - open_pull_request
 
+    # OJO: el modelo de `developer` (y `qa`) declarado aquí es el que el
+    # pipeline y el Execution Engine LANZAN de verdad con el Claude Code
+    # Adapter — no el que muestre el panel de Equipo (agents/*/agent.yaml).
+    # Si difieren, manda este fichero. Unificación pendiente en el catálogo.
     preferred_agents:
       - role: cto
         provider: anthropic

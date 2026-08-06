@@ -29,8 +29,9 @@ dependencies = [
     "cryptography>=43",
 ]
 
-# OpenAI y Kimi siguen sin cliente propio: OpenAI habla JSON por HTTPS con la
-# librería estándar (ver `openai_provider.py`) y Kimi es solo un stub.
+# OpenAI, Gemini y Kimi no usan SDK propio: hablan JSON por HTTPS con la
+# librería estándar (`openai_provider.py`, `gemini_provider.py`,
+# `kimi_provider.py`), así que no aparecen aquí como dependencias.
 
 [dependency-groups]
 dev = [

@@ -1,9 +1,10 @@
 # Diseño multi-agente
 
-> Documento de diseño. La **planificación** determinista y los **agentes de rol
-> sobre LLM** (CTO, seguridad, revisor) ya están implementados; ver
-> [ADR 0013](adr/0013-agentes-de-rol-sobre-llm.md). El **motor** que orqueste el
-> ciclo completo todavía no existe.
+> La planificación determinista, los agentes de rol sobre LLM
+> ([ADR 0013](adr/0013-agentes-de-rol-sobre-llm.md)) y el **motor que orquesta
+> el ciclo completo** —el pipeline del [ADR 0014](adr/0014-pipeline.md), con su
+> bucle de corrección ([ADR 0015](adr/0015-bucle-de-correccion.md))— están
+> implementados y en uso.
 
 ## Modelo
 
@@ -20,15 +21,24 @@ datos tipados, ver [ADR 0013](adr/0013-agentes-de-rol-sobre-llm.md)) o
 Adapter, [ADR 0010](adr/0010-claude-code-adapter.md)). Un agente de rol sobre LLM
 **nunca** modifica ficheros ni ejecuta comandos.
 
-## Roles previstos
+## Roles
 
 | Rol | Cometido | Escribe código |
 |---|---|---|
 | `cto` | Descompone la petición, decide alcance y prioridades. | No |
-| `security` | Ejecuta el preflight, revisa el diff en busca de riesgos. | No |
-| `developer` | Implementa el cambio en un worktree aislado. | Sí |
+| `researcher` | Investigación previa aprobable, con búsqueda web saneada ([ADR 0020](adr/0020-rol-investigador.md)). | No |
+| `designer` | Fase de diseño aprobable con mockup ([ADR 0019](adr/0019-rol-disenador-y-fase-de-diseno.md)). | No |
+| `security` | Revisa el diff real del workspace; su veto detiene el pipeline. | No |
+| `developer` | Implementa el cambio en un worktree aislado (Claude Code Adapter). | Sí |
 | `reviewer` | Revisa el diff y redacta el informe. | No |
-| `qa` | Escribe y ejecuta pruebas, vigila la cobertura. | Solo tests |
+| `qa` | En el pipeline, hoy es una **regla determinista** que evalúa los resultados de las verificaciones; su `agent.yaml` declara la ambición futura (escribir tests vía adaptador). | Hoy no |
+
+**De dónde sale el modelo de cada rol.** Los roles sobre LLM usan el catálogo
+de `agents/<rol>/agent.yaml` más las reasignaciones del panel (ADR 0018/0021).
+**Excepción conocida**: el modelo con el que se lanza el **developer** lo
+resuelven el pipeline y el Execution Engine desde `preferred_agents` de
+`config/projects.yaml`, no desde el panel — si ambos difieren, el panel muestra
+una cosa y se lanza otra. Está pendiente unificarlo en el catálogo.
 
 ## Planificación (implementada)
 
@@ -86,8 +96,9 @@ el ERP no tiene suite de pruebas y el catálogo no declara la capacidad
 del informe, así que hasta que el ERP tenga pruebas ese paso quedará
 documentado como no realizable, no simulado.
 
-`preferred_agents` deja declarado por proyecto qué modelo usa cada rol. Hoy es
-metadato: el Task Runner todavía no existe.
+`preferred_agents` declara por proyecto el modelo del developer (y qa) para el
+Claude Code Adapter. **No es solo metadato**: es lo que el pipeline lanza de
+verdad (ver "De dónde sale el modelo de cada rol", más arriba).
 
 ## Acceso a la API
 

@@ -1,9 +1,11 @@
-"""STUBS de proveedores de LLM. NO hay integración real.
+"""STUBS de proveedores de LLM: el fallback ruidoso cuando no hay credencial.
 
-Ninguna de estas clases realiza llamadas de red ni lee credenciales. Existen
-solo para fijar la forma de los adaptadores futuros (OpenAI, Claude, Kimi).
-Cada método lanza NotImplementedAdapterError a propósito: si algo las invoca
-por error, falla de forma ruidosa en lugar de fingir que funciona.
+Los adaptadores reales existen (`openai_provider.py`, `anthropic_provider.py`,
+`gemini_provider.py`, `kimi_provider.py`); el `ProviderResolver` monta estos
+stubs solo cuando un proveedor no tiene credencial ni en el panel ni en el
+entorno. Ninguna de estas clases realiza llamadas de red ni lee credenciales:
+cada método lanza NotImplementedAdapterError a propósito, para que un proveedor
+sin configurar falle de forma ruidosa en lugar de fingir que funciona.
 """
 
 from __future__ import annotations
@@ -28,13 +30,13 @@ class _UnimplementedProvider(LLMProvider):
 
 
 class OpenAIProviderStub(_UnimplementedProvider):
-    """TODO: implementar con el SDK de OpenAI."""
+    """Fallback sin credencial; el adaptador real es `openai_provider.py`."""
 
     name = "openai"
 
 
 class AnthropicProviderStub(_UnimplementedProvider):
-    """TODO: implementar con el SDK de Anthropic (Claude)."""
+    """Fallback sin credencial; el adaptador real es `anthropic_provider.py`."""
 
     name = "anthropic"
 
