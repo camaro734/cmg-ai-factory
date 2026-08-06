@@ -8,6 +8,7 @@ import { renderMarkdown } from "@/lib/markdown";
 import type {
   DesignPhase,
   Pipeline,
+  ResearchPhase,
   PipelinePhase,
   PipelinePhaseName,
   PipelinePhaseStatus,
@@ -56,6 +57,7 @@ const PHASE_STATUS_LABELS: Record<PipelinePhaseStatus, string> = {
 
 const PIPELINE_STATUS_LABELS: Record<string, string> = {
   running: "En curso",
+  awaiting_research_approval: "Esperando aprobación de la investigación",
   awaiting_design_approval: "Esperando aprobación del diseño",
   awaiting_approval: "Esperando aprobación",
   security_vetoed: "Vetado por seguridad",
@@ -68,6 +70,8 @@ const TERMINAL_STATUSES = new Set(["awaiting_approval", "security_vetoed", "fail
 
 function pipelineStatusBadgeClass(status: string): string {
   switch (status) {
+    case "awaiting_research_approval":
+      return "badge badge--accent";
     case "awaiting_design_approval":
       return "badge badge--accent";
     case "awaiting_approval":
@@ -317,6 +321,17 @@ export function PipelineView({
         </div>
       ) : null}
 
+      {pipeline.research ? (
+        <ResearchSection
+          research={pipeline.research}
+          executionId={executionId}
+          isAdmin={isAdmin}
+          awaiting={pipeline.status === "awaiting_research_approval"}
+          planContext={designPlanContext}
+          onUpdated={setPipeline}
+        />
+      ) : null}
+
       {pipeline.design ? (
         <DesignSection
           design={pipeline.design}
@@ -403,6 +418,253 @@ export function PipelineView({
     </section>
     {deployId ? <DeployView deployId={deployId} /> : null}
     </>
+  );
+}
+
+const RESEARCH_STATUS_LABELS: Record<string, string> = {
+  running: "Investigando…",
+  awaiting_approval: "Esperando tu aprobación",
+  approved: "Investigación aprobada",
+  skipped: "Investigación saltada",
+  vetoed: "Informe vetado por seguridad",
+  failed: "El investigador falló",
+};
+
+/**
+ * Fase de investigación previa (ADR 0020). Muestra el informe de la ronda actual:
+ * hallazgos con sus fuentes enlazadas, recomendaciones, riesgos y referencias
+ * descartadas. Todo el contenido llega ya saneado y auditado por Seguridad; las
+ * fuentes se abren en pestaña nueva sin referer. Cuando el pipeline espera
+ * aprobación, ofrece aprobar, pedir más (texto libre → el investigador amplía,
+ * máximo de rondas en el servidor) o saltar la investigación.
+ */
+function ResearchSection({
+  research,
+  executionId,
+  isAdmin,
+  awaiting,
+  planContext,
+  onUpdated,
+}: {
+  research: ResearchPhase;
+  executionId: string;
+  isAdmin: boolean;
+  awaiting: boolean;
+  planContext: DesignPlanContext | null;
+  onUpdated: (pipeline: Pipeline) => void;
+}) {
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState<null | "approve" | "changes" | "skip">(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const current =
+    research.rounds.length > 0 ? research.rounds[research.rounds.length - 1] : null;
+
+  const act = useCallback(
+    async (action: "approve" | "changes" | "skip") => {
+      if (!planContext) {
+        return;
+      }
+      if (action === "changes" && !feedback.trim()) {
+        setError("Describe qué quieres ampliar o aclarar del informe.");
+        return;
+      }
+      setBusy(action);
+      setError(null);
+      try {
+        const body: Record<string, unknown> = {
+          description: planContext.description,
+          project_hint: planContext.projectHint,
+          plan_fingerprint: planContext.planFingerprint,
+        };
+        if (action === "changes") {
+          body.feedback = feedback.trim();
+        }
+        const response = await fetch(
+          `/api/executions/${encodeURIComponent(executionId)}/pipeline/research/${action}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+        );
+        const result = (await response.json()) as Pipeline | { error: string };
+        if (!response.ok) {
+          throw new Error(
+            "error" in result && result.error
+              ? result.error
+              : "No se ha podido continuar con la investigación.",
+          );
+        }
+        setFeedback("");
+        onUpdated(result as Pipeline);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : "Ha ocurrido un error.");
+      } finally {
+        setBusy(null);
+      }
+    },
+    [planContext, feedback, executionId, onUpdated],
+  );
+
+  const report = current?.report ?? null;
+
+  return (
+    <section className="design-panel research-panel" aria-labelledby="research-heading">
+      <div className="panel__header">
+        <div className="panel__title-group">
+          <h3 id="research-heading">Investigación</h3>
+          <p className="panel__subtitle">
+            {research.status === "approved" && research.approved_round !== null
+              ? `Aprobada en la ronda ${research.approved_round} de ${research.rounds.length}.`
+              : `Informe de investigación previa (ronda ${research.rounds.length}).`}
+          </p>
+        </div>
+        <span className="badge badge--accent">
+          {RESEARCH_STATUS_LABELS[research.status] ?? research.status}
+        </span>
+      </div>
+
+      {report ? (
+        <div className="research-report">
+          {report.findings.length > 0 ? (
+            <div className="agent-result__section">
+              <h5 className="agent-result__subtitle">Hallazgos</h5>
+              <ul className="research-report__findings">
+                {report.findings.map((finding, index) => (
+                  <li key={index}>
+                    <p>{finding.claim}</p>
+                    <p className="plan-result__hint">
+                      Relevancia: {finding.relevance}
+                      {" — Fuente: "}
+                      {finding.source_url ? (
+                        <a href={finding.source_url} target="_blank" rel="noreferrer noopener">
+                          {finding.source_url}
+                        </a>
+                      ) : (
+                        "conocimiento del modelo / documentación interna"
+                      )}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {report.recommendations.length > 0 ? (
+            <div className="agent-result__section">
+              <h5 className="agent-result__subtitle">Recomendaciones</h5>
+              <ul>
+                {report.recommendations.map((item, index) => (
+                  <li key={index}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {report.risks.length > 0 ? (
+            <div className="agent-result__section">
+              <h5 className="agent-result__subtitle">Riesgos a evitar</h5>
+              <ul>
+                {report.risks.map((item, index) => (
+                  <li key={index}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {report.discarded.length > 0 ? (
+            <div className="agent-result__section">
+              <h5 className="agent-result__subtitle">Referencias descartadas</h5>
+              <ul>
+                {report.discarded.map((item, index) => (
+                  <li key={index}>
+                    {item.reference} — {item.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <p className="plan-result__hint">
+            {report.used_web_search
+              ? `Búsquedas web ejecutadas: ${report.queries_used}.`
+              : "Sin búsqueda web: informe basado solo en conocimiento del modelo."}
+            {report.limitations ? ` Limitaciones: ${report.limitations}` : null}
+          </p>
+          {current?.feedback ? (
+            <p className="design-panel__notes design-panel__notes--feedback">
+              Ampliación pedida en esta ronda: {current.feedback}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className="plan-result__hint">Generando el informe…</p>
+      )}
+
+      {awaiting && !isAdmin ? (
+        <p className="alert alert--warning" role="note">
+          El informe está listo. Un administrador debe aprobarlo, pedir más o saltarlo.
+        </p>
+      ) : null}
+
+      {awaiting && isAdmin && !planContext ? (
+        <p className="alert alert--warning" role="note">
+          Para aprobar, pedir más o saltar la investigación, hazlo desde el planificador donde
+          lanzaste la tarea (la descripción vive en el cliente, no se persiste).
+        </p>
+      ) : null}
+
+      {awaiting && isAdmin && planContext ? (
+        <div className="design-panel__actions">
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button button--accent"
+              onClick={() => act("approve")}
+              disabled={busy !== null}
+            >
+              {busy === "approve" ? "Aprobando…" : "Aprobar investigación"}
+            </button>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => act("skip")}
+              disabled={busy !== null}
+            >
+              {busy === "skip" ? "Saltando…" : "Saltar"}
+            </button>
+          </div>
+          <label className="form-field" htmlFor="research-feedback">
+            <span>Pedir más</span>
+            <textarea
+              id="research-feedback"
+              value={feedback}
+              onChange={(event) => setFeedback(event.target.value)}
+              rows={3}
+              placeholder="Describe qué ampliar o aclarar y el investigador lo añadirá…"
+              disabled={busy !== null}
+            />
+          </label>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => act("changes")}
+              disabled={busy !== null || !feedback.trim()}
+            >
+              {busy === "changes" ? "Enviando…" : "Pedir más"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div className="alert alert--error alert--spaced" role="alert">
+          {error}
+        </div>
+      ) : null}
+    </section>
   );
 }
 

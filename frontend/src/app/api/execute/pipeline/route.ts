@@ -34,6 +34,7 @@ export async function POST(request: Request) {
     unblocked?: boolean;
     unblock_justification?: string;
     visual?: boolean | null;
+    research?: boolean | null;
   };
 
   try {
@@ -78,6 +79,8 @@ export async function POST(request: Request) {
       // Tarea visual (ADR 0019): preferencia del usuario; el servidor recalcula
       // el valor autoritativo y lo persiste en la ejecución.
       visual: body.visual ?? null,
+      // Investigación previa (ADR 0020): misma semántica que `visual`.
+      research: body.research ?? null,
     });
 
     let approvedExecution = execution;

@@ -8,6 +8,7 @@ export async function POST(request: Request) {
       description?: string;
       project_hint?: string;
       visual?: boolean | null;
+      research?: boolean | null;
     };
 
     const description = body.description?.trim();
@@ -25,6 +26,8 @@ export async function POST(request: Request) {
       project_hint: projectHint,
       // Toggle "Tarea visual" (ADR 0019): null/omitido deja decidir a la heurística.
       visual: body.visual ?? null,
+      // Toggle "Investigar antes" (ADR 0020): misma semántica que `visual`.
+      research: body.research ?? null,
     });
 
     return NextResponse.json(plan);

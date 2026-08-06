@@ -82,6 +82,7 @@ function buildPipeline(overrides: Partial<Pipeline> = {}): Pipeline {
     resolved_attempt: 0,
     budget_usd: 5,
     design: null,
+    research: null,
     ...overrides,
   };
 }
@@ -368,6 +369,104 @@ describe("PipelineView", () => {
     await screen.findByTitle("Mockup del diseño");
     expect(
       screen.queryByRole("button", { name: "Aprobar diseño" }),
+    ).not.toBeInTheDocument();
+  });
+
+  // --- Fase de investigación previa (ADR 0020) -------------------------------
+
+  function researchPipeline(): Pipeline {
+    return buildPipeline({
+      status: "awaiting_research_approval",
+      finished_at: null,
+      phases: PHASE_ORDER.map((name) =>
+        phase(name, name === "prepare_workspace" || name === "preflight" ? "succeeded" : "pending"),
+      ),
+      report: null,
+      pull_request: null,
+      research: {
+        status: "awaiting_approval",
+        approved_round: null,
+        started_at: "2026-07-20T10:00:00Z",
+        finished_at: null,
+        rounds: [
+          {
+            round: 1,
+            report: {
+              findings: [
+                {
+                  claim: "La librería X soporta streaming",
+                  relevance: "Evita cargar el fichero entero",
+                  source_url: "https://example.org/docs",
+                },
+              ],
+              recommendations: ["Usar la librería X"],
+              risks: ["El API cambió en la v2"],
+              discarded: [{ reference: "Blog sin fecha", reason: "fuente no primaria" }],
+              used_web_search: true,
+              queries_used: 2,
+              limitations: null,
+            },
+            feedback: null,
+            created_at: "2026-07-20T10:00:03Z",
+          },
+        ],
+      },
+    });
+  }
+
+  it("muestra el informe con sus fuentes enlazadas y los botones para un admin", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(researchPipeline()));
+
+    render(
+      <PipelineView executionId="exec-1" isAdmin designPlanContext={DESIGN_CONTEXT} />,
+    );
+
+    expect(await screen.findByText("La librería X soporta streaming")).toBeInTheDocument();
+    // La fuente del hallazgo es un enlace real que se abre sin referer.
+    const source = screen.getByRole("link", { name: "https://example.org/docs" });
+    expect(source.getAttribute("href")).toBe("https://example.org/docs");
+    expect(source.getAttribute("rel")).toContain("noreferrer");
+    expect(screen.getByText("Usar la librería X")).toBeInTheDocument();
+    expect(screen.getByText("Búsquedas web ejecutadas: 2.")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Aprobar investigación" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pedir más" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Saltar" })).toBeInTheDocument();
+  });
+
+  it("aprobar la investigación llama a su endpoint", async () => {
+    const fetchMock = global.fetch as ReturnType<typeof vi.fn>;
+    fetchMock.mockImplementation((url: string, options?: { method?: string }) => {
+      if (options?.method === "POST") {
+        return jsonResponse(buildPipeline({ status: "running", finished_at: null }));
+      }
+      return jsonResponse(researchPipeline());
+    });
+
+    render(
+      <PipelineView executionId="exec-1" isAdmin designPlanContext={DESIGN_CONTEXT} />,
+    );
+
+    const button = await screen.findByRole("button", { name: "Aprobar investigación" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+
+    const postCall = fetchMock.mock.calls.find(
+      ([, options]) => (options as { method?: string } | undefined)?.method === "POST",
+    );
+    expect(postCall?.[0]).toBe("/api/executions/exec-1/pipeline/research/approve");
+  });
+
+  it("un no-admin ve el informe pero no puede decidir sobre la investigación", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockReturnValue(jsonResponse(researchPipeline()));
+
+    render(<PipelineView executionId="exec-1" designPlanContext={DESIGN_CONTEXT} />);
+
+    expect(await screen.findByText("La librería X soporta streaming")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Aprobar investigación" }),
     ).not.toBeInTheDocument();
   });
 });

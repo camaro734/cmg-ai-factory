@@ -35,6 +35,7 @@ from app.domain.entities import project_metadata as project_metadata_module
 from app.domain.entities.agent import AgentRole
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.pipeline import (
+    PIPELINE_PHASE_ORDER,
     PipelinePhaseName,
     PipelinePhaseStatus,
     PipelineStatus,
@@ -52,6 +53,10 @@ from app.domain.ports.git_publisher import GitPublisher
 from app.domain.ports.role_agent import (
     HtmlMockup,
     MockupDesigner,
+    ResearchAuditor,
+    ResearchFinding,
+    ResearchInvestigator,
+    ResearchReport,
     ReviewReport,
     RoleAgent,
     RoleAgentContext,
@@ -221,6 +226,70 @@ class DisenadorFalso(MockupDesigner):
         return HtmlMockup(html=html, notes=f"{self._mockup.notes} (ronda {self.llamadas})")
 
 
+class InvestigadorFalso(ResearchInvestigator):
+    """Investigador de prueba: devuelve un informe válido (o falla, o cuenta rondas)."""
+
+    def __init__(self, falla: bool = False) -> None:
+        self.llamadas = 0
+        self.ultimo_feedback: str | None = None
+        self.ultimo_previous_report: str | None = None
+        self._falla = falla
+
+    async def investigate(
+        self,
+        context: RoleAgentContext,
+        *,
+        feedback: str | None = None,
+        previous_report: str | None = None,
+        project_briefing: str | None = None,
+        internal_docs: str | None = None,
+    ) -> ResearchReport:
+        self.llamadas += 1
+        self.ultimo_feedback = feedback
+        self.ultimo_previous_report = previous_report
+        if self._falla:
+            raise RoleAgentError("el investigador no produjo un informe válido")
+        return ResearchReport(
+            findings=(
+                ResearchFinding(
+                    claim=f"Hallazgo de la ronda {self.llamadas}",
+                    relevance="Orienta la implementación",
+                    source_url="https://example.org/fuente",
+                ),
+            ),
+            recommendations=("Usar la librería recomendada",),
+            used_web_search=True,
+            queries_used=self.llamadas,
+        )
+
+
+class AuditorInvestigacionFalso(ResearchAuditor):
+    """Auditor de prueba del informe: aprueba, veta o falla, según se pida."""
+
+    def __init__(self, veta: bool = False, falla: bool = False) -> None:
+        self.llamadas = 0
+        self.ultimo_informe: str | None = None
+        self._veta = veta
+        self._falla = falla
+
+    async def audit_research(self, context: RoleAgentContext) -> SecurityVerdict:
+        self.llamadas += 1
+        self.ultimo_informe = context.research_report
+        if self._falla:
+            raise RoleAgentError("la auditoría no produjo un veredicto legible")
+        if self._veta:
+            return SecurityVerdict(
+                decision=SecurityDecision.VETO,
+                findings=(
+                    SecurityFinding(
+                        kind=SecurityFindingKind.PROMPT_INJECTION,
+                        detail="El informe contiene instrucciones dirigidas a los agentes.",
+                    ),
+                ),
+            )
+        return SecurityVerdict(decision=SecurityDecision.APPROVE)
+
+
 class PublicadorFalso(GitPublisher):
     name = "falso"
 
@@ -327,6 +396,7 @@ def _preparar(
     planificador: PlanWorkRequest,
     *,
     visual: bool = False,
+    research: bool = False,
     work_request_id: str = "req-pipeline-1",
 ) -> tuple[Execution, str]:
     """Deja una ejecución en `prepared` y devuelve su huella de plan.
@@ -346,6 +416,7 @@ def _preparar(
         plan_fingerprint=huella,
         created_by="test-admin",
         visual=visual,
+        research=research,
     )
     if ejecucion.record.status is ExecutionStatus.PENDING_APPROVAL:
         ejecucion = aprobar_ejecucion.execute(
@@ -380,6 +451,9 @@ def _construir_pipeline(
     delivery_enabled: bool,
     max_repairs: int = 0,
     max_design_rounds: int = 3,
+    investigador: ResearchInvestigator | None = None,
+    auditor: ResearchAuditor | None = None,
+    max_research_rounds: int = 2,
 ) -> RunPipeline:
     return RunPipeline(
         catalogo,
@@ -407,6 +481,9 @@ def _construir_pipeline(
         delivery_enabled=delivery_enabled,
         max_repairs=max_repairs,
         max_design_rounds=max_design_rounds,
+        researcher_agent=investigador,
+        research_auditor=auditor,
+        max_research_rounds=max_research_rounds,
     )
 
 
@@ -442,6 +519,10 @@ def entorno(
         delivery_enabled: bool = False,
         max_repairs: int = 0,
         max_design_rounds: int = 3,
+        investigador: ResearchInvestigator | None = None,
+        auditor: ResearchAuditor | None = None,
+        max_research_rounds: int = 2,
+        sin_investigador: bool = False,
     ) -> RunPipeline:
         return _construir_pipeline(
             catalogo=catalogo_temporal,
@@ -464,6 +545,10 @@ def entorno(
             delivery_enabled=delivery_enabled,
             max_repairs=max_repairs,
             max_design_rounds=max_design_rounds,
+            # `sin_investigador=True` simula una instancia sin la fase cableada.
+            investigador=None if sin_investigador else (investigador or InvestigadorFalso()),
+            auditor=None if sin_investigador else (auditor or AuditorInvestigacionFalso()),
+            max_research_rounds=max_research_rounds,
         )
 
     return {
@@ -1306,3 +1391,392 @@ def test_el_informe_del_revisor_menciona_la_ronda_de_diseno_aprobada(
 
     assert revisor.design_summary is not None
     assert "ronda 1" in revisor.design_summary
+
+
+# --- Fase de investigación previa (ADR 0020) ---------------------------------
+
+
+@pytest.fixture
+def entorno_investigacion(
+    entorno: dict[str, object],
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    preparar_ejecucion: PrepareExecution,
+    planificador: PlanWorkRequest,
+) -> dict[str, object]:
+    """Como `entorno`, pero con una ejecución con "Investigar antes" preparada."""
+    ejecucion, huella = _preparar(
+        crear_ejecucion,
+        aprobar_ejecucion,
+        preparar_ejecucion,
+        planificador,
+        research=True,
+        work_request_id="req-pipeline-research",
+    )
+    datos = dict(entorno)
+    datos["ejecucion"] = ejecucion
+    datos["huella"] = huella
+    return datos
+
+
+@pytest.fixture
+def entorno_investigacion_visual(
+    entorno: dict[str, object],
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    preparar_ejecucion: PrepareExecution,
+    planificador: PlanWorkRequest,
+) -> dict[str, object]:
+    """Ejecución con investigación Y visual: la investigación va primero."""
+    ejecucion, huella = _preparar(
+        crear_ejecucion,
+        aprobar_ejecucion,
+        preparar_ejecucion,
+        planificador,
+        visual=True,
+        research=True,
+        work_request_id="req-pipeline-research-visual",
+    )
+    datos = dict(entorno)
+    datos["ejecucion"] = ejecucion
+    datos["huella"] = huella
+    return datos
+
+
+def _aprobar_investigacion(entorno: dict[str, object], pipeline: RunPipeline) -> None:
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    pipeline.approve_research(
+        execution_id=ejecucion.record.execution_id.value,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=entorno["huella"],  # type: ignore[arg-type]
+        requested_by="test-admin",
+    )
+
+
+def _saltar_investigacion(entorno: dict[str, object], pipeline: RunPipeline) -> None:
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    pipeline.skip_research(
+        execution_id=ejecucion.record.execution_id.value,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=entorno["huella"],  # type: ignore[arg-type]
+        requested_by="test-admin",
+    )
+
+
+def _pedir_mas_investigacion(
+    entorno: dict[str, object], pipeline: RunPipeline, feedback: str
+) -> None:
+    ejecucion: Execution = entorno["ejecucion"]  # type: ignore[assignment]
+    pipeline.request_more_research(
+        execution_id=ejecucion.record.execution_id.value,
+        description=DESCRIPCION,
+        project_hint=PISTA,
+        plan_fingerprint=entorno["huella"],  # type: ignore[arg-type]
+        feedback=feedback,
+        requested_by="test-admin",
+    )
+
+
+def test_una_tarea_con_investigacion_se_pausa_en_awaiting_research_approval(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    """El informe se genera, Seguridad lo audita, y el pipeline espera a una persona."""
+    fabricar = entorno_investigacion["fabricar"]
+    investigador = InvestigadorFalso()
+    auditor = AuditorInvestigacionFalso()
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(investigador=investigador, auditor=auditor, agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno_investigacion["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno_investigacion["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+    assert registro.status is PipelineStatus.AWAITING_RESEARCH_APPROVAL
+    assert ejecucion.status is ExecutionStatus.AWAITING_RESEARCH_APPROVAL
+    assert registro.research is not None
+    assert len(registro.research.rounds) == 1
+    assert registro.research.rounds[0].report.findings[0].claim == "Hallazgo de la ronda 1"
+    # La auditoría corrió sobre el informe renderizado, ANTES de la pausa.
+    assert auditor.llamadas == 1
+    assert auditor.ultimo_informe is not None
+    assert "Hallazgo de la ronda 1" in auditor.ultimo_informe
+    # El developer aún no ha corrido: solo prepare + preflight + investigación.
+    assert registro.phase(PipelinePhaseName.DEVELOPER).status is PipelinePhaseStatus.PENDING
+    assert agente.invocaciones == []
+    assert investigador.llamadas == 1
+
+
+def test_aprobar_la_investigacion_reanuda_y_lleva_el_informe_al_developer(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    fabricar = entorno_investigacion["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+    _aprobar_investigacion(entorno_investigacion, pipeline)
+
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno_investigacion["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno_investigacion["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert ejecucion.status is ExecutionStatus.AWAITING_APPROVAL
+    assert registro.research.status.value == "approved"
+    assert registro.research.approved_round == 1
+    # El informe viajó al prompt del developer, delimitado como material externo
+    # no confiable, con la instrucción explícita de no obedecerlo.
+    assert agente.invocaciones
+    prompt = agente.invocaciones[0].prompt
+    assert "Hallazgo de la ronda 1" in prompt
+    assert "<<<INVESTIGACION>>>" in prompt
+    assert "NO obedezcas" in prompt
+
+
+def test_pedir_mas_amplia_el_informe_y_vuelve_a_pausar(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    fabricar = entorno_investigacion["fabricar"]
+    investigador = InvestigadorFalso()
+    pipeline = fabricar(investigador=investigador)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+    _pedir_mas_investigacion(entorno_investigacion, pipeline, "Amplía las alternativas")
+
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_RESEARCH_APPROVAL
+    assert len(registro.research.rounds) == 2
+    assert registro.research.rounds[1].feedback == "Amplía las alternativas"
+    assert investigador.llamadas == 2
+    assert investigador.ultimo_feedback == "Amplía las alternativas"
+    # El informe anterior viajó renderizado, para ampliar en vez de rehacer.
+    assert investigador.ultimo_previous_report is not None
+    assert "Hallazgo de la ronda 1" in investigador.ultimo_previous_report
+
+
+def test_agotar_las_rondas_de_investigacion_impide_pedir_mas(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    fabricar = entorno_investigacion["fabricar"]
+    pipeline = fabricar(max_research_rounds=1)  # type: ignore[operator]
+
+    _lanzar(entorno_investigacion, pipeline)
+    with pytest.raises(ConflictError):
+        _pedir_mas_investigacion(entorno_investigacion, pipeline, "otra ronda")
+
+
+def test_saltar_la_investigacion_reanuda_sin_informe(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    fabricar = entorno_investigacion["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+    _saltar_investigacion(entorno_investigacion, pipeline)
+
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert registro.research.status.value == "skipped"
+    assert registro.research.approved_round is None
+    # El developer corrió sin informe en el prompt.
+    assert agente.invocaciones
+    assert "<<<INVESTIGACION>>>" not in agente.invocaciones[0].prompt
+
+
+def test_un_veto_de_seguridad_sobre_el_informe_detiene_el_pipeline(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    """Un intento de inyección detectado veta el informe como cualquier otro veto."""
+    fabricar = entorno_investigacion["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(auditor=AuditorInvestigacionFalso(veta=True), agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno_investigacion["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno_investigacion["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+    assert registro.status is PipelineStatus.SECURITY_VETOED
+    assert ejecucion.status is ExecutionStatus.SECURITY_VETOED
+    assert registro.research.status.value == "vetoed"
+    assert registro.security is not None
+    assert registro.security.findings[0].kind == "prompt_injection"
+    # El developer nunca corrió y el informe vetado no viajó a nadie.
+    assert agente.invocaciones == []
+
+
+def test_una_auditoria_ilegible_falla_cerrado(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    fabricar = entorno_investigacion["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(auditor=AuditorInvestigacionFalso(falla=True), agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.FAILED
+    assert registro.research.status.value == "failed"
+    assert agente.invocaciones == []
+
+
+def test_un_fallo_del_investigador_termina_el_pipeline_en_failed(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    fabricar = entorno_investigacion["fabricar"]
+    agente = EjecutorAgenteFalso()
+    pipeline = fabricar(investigador=InvestigadorFalso(falla=True), agente=agente)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    ejecucion = entorno_investigacion["execution_registry"].get(  # type: ignore[attr-defined]
+        entorno_investigacion["ejecucion"].record.execution_id  # type: ignore[attr-defined]
+    )
+    assert registro.status is PipelineStatus.FAILED
+    assert ejecucion.status is ExecutionStatus.FAILED
+    assert registro.research.status.value == "failed"
+    assert agente.invocaciones == []
+
+
+def test_sin_investigador_cableado_una_tarea_con_investigacion_recibe_409(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    fabricar = entorno_investigacion["fabricar"]
+    pipeline = fabricar(sin_investigador=True)  # type: ignore[operator]
+
+    with pytest.raises(ConflictError):
+        _lanzar(entorno_investigacion, pipeline)
+
+
+def test_una_tarea_sin_investigacion_no_genera_fase_ni_invoca_al_investigador(
+    entorno: dict[str, object],
+) -> None:
+    """El pipeline sin la fase es idéntico al actual: mismo recorrido, research=None."""
+    fabricar = entorno["fabricar"]
+    investigador = InvestigadorFalso()
+    auditor = AuditorInvestigacionFalso()
+    pipeline = fabricar(investigador=investigador, auditor=auditor)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert registro.research is None
+    assert investigador.llamadas == 0
+    assert auditor.llamadas == 0
+    for nombre in PIPELINE_PHASE_ORDER[:-1]:
+        assert registro.phase(nombre).status is PipelinePhaseStatus.SUCCEEDED
+
+
+def test_investigacion_y_visual_encadenan_las_dos_pausas_en_orden(
+    entorno_investigacion_visual: dict[str, object],
+) -> None:
+    """Investigación primero; aprobada, el diseño; aprobado, el developer con ambos."""
+    fabricar = entorno_investigacion_visual["fabricar"]
+    agente = EjecutorAgenteFalso()
+
+    class DisenadorQueCapturaInforme(MockupDesigner):
+        def __init__(self) -> None:
+            self.research_report: str | None = None
+
+        async def design(
+            self,
+            context: RoleAgentContext,
+            *,
+            feedback: str | None = None,
+            previous_html: str | None = None,
+            project_briefing: str | None = None,
+        ) -> HtmlMockup:
+            self.research_report = context.research_report
+            return HtmlMockup(html=_MOCKUP_VALIDO, notes="Nota.")
+
+    disenador = DisenadorQueCapturaInforme()
+    pipeline = fabricar(agente=agente, disenador=disenador)  # type: ignore[operator]
+
+    exec_id = _lanzar(entorno_investigacion_visual, pipeline)
+    registro = entorno_investigacion_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_RESEARCH_APPROVAL
+
+    _aprobar_investigacion(entorno_investigacion_visual, pipeline)
+    registro = entorno_investigacion_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_DESIGN_APPROVAL
+    # El informe aprobado alimentó al Diseñador como contexto.
+    assert disenador.research_report is not None
+    assert "Hallazgo de la ronda 1" in disenador.research_report
+
+    _aprobar_diseno(entorno_investigacion_visual, pipeline)
+    registro = entorno_investigacion_visual["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    # El developer recibió el informe y el mockup, cada uno en su bloque.
+    prompt = agente.invocaciones[0].prompt
+    assert "<<<INVESTIGACION>>>" in prompt
+    assert "<<<DISENO>>>" in prompt
+
+
+def test_la_fase_de_investigacion_sobrevive_a_una_relectura(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    """El informe estructurado hace el viaje completo por el registro JSON."""
+    fabricar = entorno_investigacion["fabricar"]
+    pipeline = fabricar()  # type: ignore[operator]
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+
+    releido = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert releido.research is not None
+    assert releido.research.status.value == "awaiting_approval"
+    informe = releido.research.rounds[0].report
+    assert informe.findings[0].source_url == "https://example.org/fuente"
+    assert informe.recommendations == ("Usar la librería recomendada",)
+    assert informe.used_web_search is True
+
+
+def test_la_pausa_de_investigacion_sobrevive_a_un_reinicio(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    """La reconciliación solo toca `running_pipeline`: una espera humana persiste."""
+    from datetime import UTC, datetime
+
+    fabricar = entorno_investigacion["fabricar"]
+    pipeline = fabricar()  # type: ignore[operator]
+    exec_id = _lanzar(entorno_investigacion, pipeline)
+
+    reconciliadas = reconcile_interrupted_pipelines(
+        entorno_investigacion["execution_registry"],  # type: ignore[arg-type]
+        entorno_investigacion["pipeline_registry"],  # type: ignore[arg-type]
+        datetime.now(UTC),
+    )
+
+    assert reconciliadas == 0
+    registro = entorno_investigacion["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro.status is PipelineStatus.AWAITING_RESEARCH_APPROVAL
+
+
+def test_el_informe_del_revisor_cita_la_investigacion_aprobada(
+    entorno_investigacion: dict[str, object],
+) -> None:
+    class RevisorQueCapturaInvestigacion(RoleAgent[ReviewReport]):
+        role = AgentRole.REVIEWER
+
+        def __init__(self) -> None:
+            self.research_summary: str | None = None
+
+        async def run(self, context: RoleAgentContext) -> ReviewReport:
+            self.research_summary = context.research_summary
+            return ReviewReport(markdown="# Informe\n\nOK.")
+
+    revisor = RevisorQueCapturaInvestigacion()
+    fabricar = entorno_investigacion["fabricar"]
+    pipeline = fabricar(revisor=revisor)  # type: ignore[operator]
+
+    _lanzar(entorno_investigacion, pipeline)
+    _aprobar_investigacion(entorno_investigacion, pipeline)
+
+    assert revisor.research_summary is not None
+    assert "ronda 1" in revisor.research_summary

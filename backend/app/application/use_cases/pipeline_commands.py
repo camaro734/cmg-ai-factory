@@ -56,6 +56,9 @@ from app.domain.entities.pipeline import (
     PipelineStatus,
     RepairRound,
     ReportArtifact,
+    ResearchPhase,
+    ResearchRound,
+    ResearchStatus,
     SecurityFindingRecord,
     SecurityOutcome,
     VerificationRecord,
@@ -76,9 +79,12 @@ from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher, GitPublishError, is_publishable_branch
 from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
+from app.domain.ports.project_docs_reader import ProjectDocsReader
 from app.domain.ports.report_store import ReportStore
 from app.domain.ports.role_agent import (
     MockupDesigner,
+    ResearchAuditor,
+    ResearchInvestigator,
     ReviewReport,
     RoleAgent,
     RoleAgentContext,
@@ -103,6 +109,7 @@ from app.domain.services import (
     pipeline_rules,
     preparation_rules,
     project_briefing,
+    research_safety,
     verification_rules,
 )
 
@@ -217,6 +224,33 @@ DESIGN_ROUNDS_EXHAUSTED_MESSAGE = (
     "saltar el diseño."
 )
 
+# --- Mensajes de la fase de investigación (ADR 0020) ------------------------
+
+RESEARCH_FAILED = (
+    "El investigador no ha producido un informe válido. El pipeline se detiene "
+    "sin llegar al developer."
+)
+RESEARCH_VETO = (
+    "Seguridad ha vetado el informe de investigación. El pipeline se detiene con "
+    "los hallazgos registrados."
+)
+RESEARCH_AUDIT_FAILED = (
+    "Seguridad no ha podido auditar el informe de investigación: sin auditoría, "
+    "el informe no entra al pipeline."
+)
+NOT_AWAITING_RESEARCH_MESSAGE = (
+    "La ejecución no está esperando la aprobación de una investigación. No se "
+    "puede aprobar, ampliar ni saltar la investigación ahora."
+)
+NO_RESEARCH_MESSAGE = "No hay ningún informe pendiente de aprobar para esa ejecución."
+RESEARCH_ROUNDS_EXHAUSTED_MESSAGE = (
+    "Se han agotado las {n} rondas de investigación. Solo cabe aprobar el informe "
+    "actual o saltar la investigación."
+)
+RESEARCH_NOT_CONFIGURED_MESSAGE = (
+    "La fase de investigación no está configurada en esta instancia. Contacta con un administrador."
+)
+
 
 class _Halt(Exception):  # noqa: N818 - control de flujo interno, no un error hacia fuera
     """Detiene el pipeline en un desenlace ya escrito en `record`.
@@ -287,6 +321,10 @@ class RunPipeline:
         delivery_enabled: bool,
         max_repairs: int = 0,
         max_design_rounds: int = 0,
+        researcher_agent: ResearchInvestigator | None = None,
+        research_auditor: ResearchAuditor | None = None,
+        docs_reader: ProjectDocsReader | None = None,
+        max_research_rounds: int = 0,
     ) -> None:
         self._catalog = catalog
         self._executions = executions
@@ -313,6 +351,13 @@ class RunPipeline:
         self._delivery_enabled = delivery_enabled
         self._max_repairs = max_repairs
         self._max_design_rounds = max_design_rounds
+        # Fase de investigación (ADR 0020). Opcionales para que un despliegue (o
+        # un test) sin investigación no tenga que cablearlos: una ejecución que SÍ
+        # la pida sobre una instancia sin investigador responde 409, no un 500.
+        self._researcher = researcher_agent
+        self._research_auditor = research_auditor
+        self._docs_reader = docs_reader
+        self._max_research_rounds = max_research_rounds
 
     # --- Lanzamiento en segundo plano ---------------------------------------
 
@@ -333,6 +378,12 @@ class RunPipeline:
         la reconciliación al arrancar lo dejaría en `failed` limpio.
         """
         prep = self._prepare(execution_id, description, project_hint, plan_fingerprint)
+
+        # Una tarea con investigación (ADR 0020) exige el investigador y su
+        # auditor cableados. Se comprueba aquí, en síncrono: 409 claro, no un
+        # pipeline que nace para morir en background.
+        if prep.execution.research and (self._researcher is None or self._research_auditor is None):
+            raise ConflictError(RESEARCH_NOT_CONFIGURED_MESSAGE)
 
         exec_lock = self._acquire(prep.execution.execution_id.value, LOCKED_MESSAGE)
         try:
@@ -366,17 +417,21 @@ class RunPipeline:
             exec_lock.__exit__(None, None, None)
             raise
 
-        # Tarea visual (ADR 0019): la ronda inicial genera el mockup y se detiene
-        # en `awaiting_design_approval`, soltando el bloqueo, a la espera humana. El
-        # resto del pipeline lo reanuda un endpoint de aprobación. Una tarea no
-        # visual recorre el pipeline entero en este mismo trabajo (ADR 0014/0015).
+        # Tarea con investigación (ADR 0020): la ronda inicial genera el informe y
+        # se detiene en `awaiting_research_approval`. Tarea visual (ADR 0019): el
+        # mockup, y `awaiting_design_approval`. Con ambas, la investigación va
+        # PRIMERO: el diseño llega al reanudarla. Una tarea sin fases aprobables
+        # recorre el pipeline entero en este mismo trabajo (ADR 0014/0015).
         visual = prep.execution.visual
+        research = prep.execution.research
 
         def job() -> None:
             import asyncio
 
             try:
-                if visual:
+                if research:
+                    asyncio.run(self._run_research(prep, corriendo, record, requested_by))
+                elif visual:
                     asyncio.run(self._run_design(prep, corriendo, record, requested_by))
                 else:
                     asyncio.run(self._run(prep, corriendo, record, requested_by))
@@ -390,8 +445,179 @@ class RunPipeline:
             project=prep.project.key.value,
             requested_by=requested_by,
             visual=visual,
+            research=research,
         )
         self._background.submit(job)
+        return record
+
+    # --- Reanudación de la fase de investigación (ADR 0020) ------------------
+
+    def approve_research(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        requested_by: str,
+    ) -> PipelineRun:
+        """Aprueba el informe actual y reanuda el pipeline (diseño o developer).
+
+        El informe aprobado viaja como contexto: al Diseñador si la tarea es
+        visual, y al Developer siempre, delimitado como material externo no
+        confiable. Como `start`, valida y toma los bloqueos en síncrono.
+        """
+        record = self._require_awaiting_research(execution_id)
+        assert record.research is not None
+        aprobada = record.research.current_round
+        if aprobada is None:
+            raise ConflictError(NO_RESEARCH_MESSAGE)
+
+        aprobado = replace(
+            record.research,
+            status=ResearchStatus.APPROVED,
+            approved_round=aprobada.round,
+            finished_at=datetime.now(UTC),
+        )
+        record = replace(record, research=aprobado, status=PipelineStatus.RUNNING)
+
+        prep = self._prepare(
+            execution_id,
+            description,
+            project_hint,
+            plan_fingerprint,
+            research_report=_approved_research_text(record),
+            expected_status=ExecutionStatus.AWAITING_RESEARCH_APPROVAL,
+        )
+        return self._resume_after_research(prep, record, requested_by, action="aprobada")
+
+    def skip_research(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        requested_by: str,
+    ) -> PipelineRun:
+        """Salta la investigación y reanuda el pipeline sin informe."""
+        record = self._require_awaiting_research(execution_id)
+        assert record.research is not None
+
+        saltada = replace(
+            record.research, status=ResearchStatus.SKIPPED, finished_at=datetime.now(UTC)
+        )
+        record = replace(record, research=saltada, status=PipelineStatus.RUNNING)
+
+        prep = self._prepare(
+            execution_id,
+            description,
+            project_hint,
+            plan_fingerprint,
+            expected_status=ExecutionStatus.AWAITING_RESEARCH_APPROVAL,
+        )
+        return self._resume_after_research(prep, record, requested_by, action="saltada")
+
+    def request_more_research(
+        self,
+        execution_id: str,
+        description: str,
+        project_hint: ProjectKey | None,
+        plan_fingerprint: str,
+        feedback: str,
+        requested_by: str,
+    ) -> PipelineRun:
+        """Pide más: el investigador amplía el informe y se vuelve a pausar."""
+        record = self._require_awaiting_research(execution_id)
+        assert record.research is not None
+        if len(record.research.rounds) >= self._max_research_rounds:
+            raise ConflictError(
+                RESEARCH_ROUNDS_EXHAUSTED_MESSAGE.format(n=self._max_research_rounds)
+            )
+        anterior = record.research.current_round
+        previous_report = (
+            research_safety.render_report(anterior.report) if anterior is not None else None
+        )
+
+        prep = self._prepare(
+            execution_id,
+            description,
+            project_hint,
+            plan_fingerprint,
+            expected_status=ExecutionStatus.AWAITING_RESEARCH_APPROVAL,
+        )
+        record = replace(record, status=PipelineStatus.RUNNING)
+
+        exec_lock, global_lock, corriendo = self._take_locks_and_run(prep, record)
+
+        def job() -> None:
+            import asyncio
+
+            try:
+                asyncio.run(
+                    self._run_research(
+                        prep,
+                        corriendo,
+                        record,
+                        requested_by,
+                        feedback=feedback,
+                        previous_report=previous_report,
+                        initial=False,
+                    )
+                )
+            finally:
+                global_lock.__exit__(None, None, None)
+                exec_lock.__exit__(None, None, None)
+
+        logger.info(
+            "pipeline_investigacion_ampliacion",
+            execution_id=record.execution_id,
+            requested_by=requested_by,
+        )
+        self._background.submit(job)
+        return record
+
+    def _resume_after_research(
+        self, prep: _Prepared, record: PipelineRun, requested_by: str, *, action: str
+    ) -> PipelineRun:
+        """Reanuda tras la decisión sobre la investigación: diseño o developer.
+
+        En una tarea visual, la fase de diseño va DESPUÉS de la investigación
+        (ADR 0020): el informe aprobado alimenta al Diseñador y el pipeline
+        volverá a pausarse en `awaiting_design_approval`. En una no visual, se
+        continúa directo con el developer.
+        """
+        exec_lock, global_lock, corriendo = self._take_locks_and_run(prep, record)
+        visual = prep.execution.visual
+
+        def job() -> None:
+            import asyncio
+
+            try:
+                if visual:
+                    # Preparar y preflight ya corrieron en la ronda inicial.
+                    asyncio.run(
+                        self._run_design(prep, corriendo, record, requested_by, initial=False)
+                    )
+                else:
+                    asyncio.run(self._run_continuation(prep, corriendo, record, requested_by))
+            finally:
+                global_lock.__exit__(None, None, None)
+                exec_lock.__exit__(None, None, None)
+
+        logger.info(
+            "pipeline_investigacion_reanudada",
+            execution_id=record.execution_id,
+            action=action,
+            requested_by=requested_by,
+            visual=visual,
+        )
+        self._background.submit(job)
+        return record
+
+    def _require_awaiting_research(self, execution_id: str) -> PipelineRun:
+        """El registro del pipeline, si espera la aprobación de una investigación."""
+        record = self._pipelines.get(execution_id)
+        if record is None or record.status is not PipelineStatus.AWAITING_RESEARCH_APPROVAL:
+            raise ConflictError(NOT_AWAITING_RESEARCH_MESSAGE)
         return record
 
     # --- Reanudación de la fase de diseño (ADR 0019) ------------------------
@@ -422,6 +648,7 @@ class RunPipeline:
             project_hint,
             plan_fingerprint,
             approved_design=aprobada.mockup_html,
+            research_report=_approved_research_text(record),
             expected_status=ExecutionStatus.AWAITING_DESIGN_APPROVAL,
         )
 
@@ -451,6 +678,7 @@ class RunPipeline:
             description,
             project_hint,
             plan_fingerprint,
+            research_report=_approved_research_text(record),
             expected_status=ExecutionStatus.AWAITING_DESIGN_APPROVAL,
         )
 
@@ -587,16 +815,17 @@ class RunPipeline:
         plan_fingerprint: str,
         *,
         approved_design: str | None = None,
+        research_report: str | None = None,
         expected_status: ExecutionStatus = ExecutionStatus.PREPARED,
     ) -> _Prepared:
         ejecucion = self._load_execution(execution_id)
         if ejecucion.status is not expected_status or ejecucion.workspace_id is None:
-            mensaje = (
-                NOT_PREPARED_MESSAGE
-                if expected_status is ExecutionStatus.PREPARED
-                else NOT_AWAITING_DESIGN_MESSAGE
-            )
-            raise ConflictError(mensaje)
+            mensajes_por_estado = {
+                ExecutionStatus.PREPARED: NOT_PREPARED_MESSAGE,
+                ExecutionStatus.AWAITING_DESIGN_APPROVAL: NOT_AWAITING_DESIGN_MESSAGE,
+                ExecutionStatus.AWAITING_RESEARCH_APPROVAL: NOT_AWAITING_RESEARCH_MESSAGE,
+            }
+            raise ConflictError(mensajes_por_estado[expected_status])
 
         workspace = self._workspaces.get(ejecucion.workspace_id)
         if workspace is None:
@@ -622,6 +851,7 @@ class RunPipeline:
             steps=ejecucion.steps,
             description=descripcion,
             approved_design=approved_design,
+            research_report=research_report,
         )
 
         entrada = command_target.find_worktree(
@@ -769,6 +999,163 @@ class RunPipeline:
 
         await self._guarded(execution, record.execution_id, body)
 
+    async def _run_research(
+        self,
+        prep: _Prepared,
+        execution: ExecutionRecord,
+        record: PipelineRun,
+        requested_by: str,
+        *,
+        feedback: str | None = None,
+        previous_report: str | None = None,
+        initial: bool = True,
+    ) -> None:
+        """Fase de investigación (ADR 0020): genera el informe y pausa el pipeline.
+
+        En la ronda inicial recorre preparar → preflight → investigación. Al
+        ampliar ("pedir más") solo repite la investigación. Al terminar con
+        éxito, queda en `awaiting_research_approval` sin estado terminal: el
+        trabajo acaba y suelta el bloqueo, a la espera humana.
+        """
+
+        async def body() -> None:
+            actual = record
+            if initial:
+                actual = self._phase_prepare_workspace(actual)
+                actual = self._phase_preflight(prep, actual)
+            await self._phase_research(
+                prep, execution, actual, feedback=feedback, previous_report=previous_report
+            )
+
+        await self._guarded(execution, record.execution_id, body)
+
+    async def _phase_research(
+        self,
+        prep: _Prepared,
+        execution: ExecutionRecord,
+        record: PipelineRun,
+        *,
+        feedback: str | None,
+        previous_report: str | None,
+    ) -> PipelineRun:
+        """Genera (o amplía) el informe, lo audita Seguridad, y pausa el pipeline.
+
+        El investigador es un agente de rol de solo lectura cuya única ventana
+        extra es el puerto de búsqueda web (ADR 0020). Su informe pasa SIEMPRE
+        por la auditoría del agente de Seguridad antes de esperar aprobación: un
+        veto (inyección de instrucciones, fuentes inapropiadas) detiene el
+        pipeline como cualquier otro, y una auditoría ilegible falla cerrado.
+        """
+        assert self._researcher is not None and self._research_auditor is not None
+
+        existentes = record.research.rounds if record.research is not None else ()
+        inicio = (
+            record.research.started_at
+            if record.research is not None and record.research.started_at is not None
+            else datetime.now(UTC)
+        )
+        en_curso = ResearchPhase(
+            status=ResearchStatus.RUNNING, rounds=existentes, started_at=inicio
+        )
+        record = replace(record, research=en_curso, updated_at=datetime.now(UTC))
+        self._pipelines.update(record)
+
+        contexto = RoleAgentContext(
+            request=WorkRequest(
+                id=execution.work_request_id,
+                description=prep.description,
+                project_hint=prep.project_hint,
+            ),
+            project=prep.project.key,
+        )
+        try:
+            informe = await self._researcher.investigate(
+                contexto,
+                feedback=feedback,
+                previous_report=previous_report,
+                project_briefing=project_briefing.build_project_briefing(prep.project),
+                internal_docs=self._internal_docs(prep),
+            )
+        except RoleAgentError as exc:
+            record = self._fail_research(record, en_curso, str(exc) or RESEARCH_FAILED)
+            raise _Halt(record, ExecutionStatus.FAILED) from exc
+
+        # Auditoría de seguridad sobre el informe renderizado (fail-closed).
+        texto = research_safety.render_report(informe)
+        try:
+            verdict = await self._research_auditor.audit_research(
+                replace(contexto, research_report=texto)
+            )
+        except RoleAgentError as exc:
+            detalle = f"{RESEARCH_AUDIT_FAILED} ({exc})"
+            record = self._fail_research(record, en_curso, detalle)
+            raise _Halt(record, ExecutionStatus.FAILED) from exc
+
+        if verdict.blocks_delivery:
+            vetada = replace(en_curso, status=ResearchStatus.VETOED, finished_at=datetime.now(UTC))
+            record = replace(
+                record,
+                research=vetada,
+                security=_to_security_outcome(verdict),
+                phases=pipeline_rules.skip_remaining(
+                    record.phases, after=PipelinePhaseName.PREFLIGHT
+                ),
+            )
+            record = self._finalize(record, PipelineStatus.SECURITY_VETOED, reason=RESEARCH_VETO)
+            raise _Halt(record, ExecutionStatus.SECURITY_VETOED)
+
+        ronda = ResearchRound(
+            round=len(existentes) + 1,
+            report=informe,
+            feedback=feedback,
+            created_at=datetime.now(UTC),
+        )
+        ahora = datetime.now(UTC)
+        record = replace(
+            record,
+            research=ResearchPhase(
+                status=ResearchStatus.AWAITING_APPROVAL,
+                rounds=existentes + (ronda,),
+                started_at=inicio,
+            ),
+            status=PipelineStatus.AWAITING_RESEARCH_APPROVAL,
+            updated_at=ahora,
+        )
+        self._pipelines.update(record)
+        self._transition(execution, ExecutionStatus.AWAITING_RESEARCH_APPROVAL, reason=None)
+        logger.info(
+            "pipeline_investigacion_espera", execution_id=record.execution_id, round=ronda.round
+        )
+        return record
+
+    def _fail_research(
+        self, record: PipelineRun, en_curso: ResearchPhase, reason: str
+    ) -> PipelineRun:
+        """Cierra la fase de investigación en fallo y el pipeline en `failed`."""
+        fallida = replace(en_curso, status=ResearchStatus.FAILED, finished_at=datetime.now(UTC))
+        record = replace(
+            record,
+            research=fallida,
+            phases=pipeline_rules.skip_remaining(record.phases, after=PipelinePhaseName.PREFLIGHT),
+        )
+        return self._finalize(record, PipelineStatus.FAILED, reason=reason)
+
+    def _internal_docs(self, prep: _Prepared) -> str | None:
+        """Documentación interna del proyecto, si hay lector cableado.
+
+        Solo lectura y acotada por el adaptador. Un fallo al leer no tumba la
+        investigación: se sigue sin documentación interna.
+        """
+        if self._docs_reader is None:
+            return None
+        try:
+            return self._docs_reader.read(prep.project.local_path)
+        except OSError:
+            logger.warning(
+                "investigacion_docs_ilegibles", execution_id=prep.execution.execution_id.value
+            )
+            return None
+
     async def _run_continuation(
         self,
         prep: _Prepared,
@@ -903,6 +1290,9 @@ class RunPipeline:
                 project_hint=prep.project_hint,
             ),
             project=prep.project.key,
+            # El informe de investigación aprobado (ADR 0020), si lo hay: el
+            # constructor del prompt lo delimita como material externo no confiable.
+            research_report=_approved_research_text(record),
         )
         try:
             mockup = await self._designer.design(
@@ -1151,6 +1541,7 @@ class RunPipeline:
                 VerificationOutcome(name=v.name, passed=v.passed) for v in final_verifications
             ),
             design_summary=_design_summary(record),
+            research_summary=_research_summary(record),
         )
         try:
             report = await self._reviewer.run(contexto)
@@ -1764,6 +2155,40 @@ class RunPipeline:
         )
         self._executions.update(actualizado)
         return actualizado
+
+
+def _approved_research_text(record: PipelineRun) -> str | None:
+    """El informe aprobado, renderizado para viajar en prompts, o `None`.
+
+    Solo un informe APROBADO viaja: uno saltado o pendiente no alimenta a nadie.
+    """
+    research = record.research
+    if (
+        research is None
+        or research.status is not ResearchStatus.APPROVED
+        or research.approved_round is None
+    ):
+        return None
+    ronda = research.rounds[research.approved_round - 1]
+    return research_safety.render_report(ronda.report)
+
+
+def _research_summary(record: PipelineRun) -> str | None:
+    """Resumen de la fase de investigación para el revisor (ADR 0020), o `None`."""
+    research = record.research
+    if research is None:
+        return None
+    if research.status is ResearchStatus.APPROVED and research.approved_round is not None:
+        ronda = research.rounds[research.approved_round - 1]
+        detalle = f"{len(ronda.report.findings)} hallazgos"
+        if ronda.report.used_web_search:
+            detalle += f", {ronda.report.queries_used} búsquedas web"
+        else:
+            detalle += ", sin búsqueda web"
+        return f"Investigación aprobada en la ronda {research.approved_round} ({detalle})."
+    if research.status is ResearchStatus.SKIPPED:
+        return "La fase de investigación se saltó: se implementó sin informe."
+    return None
 
 
 def _design_summary(record: PipelineRun) -> str | None:

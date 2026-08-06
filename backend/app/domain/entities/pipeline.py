@@ -25,6 +25,7 @@ from app.domain.entities.agent_run import WorkspaceChanges
 from app.domain.entities.project_key import ProjectKey
 from app.domain.exceptions import DomainValidationError
 from app.domain.ports.git_provider import PullRequest
+from app.domain.ports.role_agent import ResearchReport
 
 
 class PipelinePhaseName(StrEnum):
@@ -87,6 +88,9 @@ class PipelineStatus(StrEnum):
     """Estado global del pipeline. Refleja el de la ejecución que lo lleva.
 
     - `running`: alguna fase está en curso.
+    - `awaiting_research_approval`: en una tarea con "Investigar antes", el
+      informe de investigación está listo y espera a una persona (aprobar /
+      pedir más / saltar, ADR 0020). NO es terminal.
     - `awaiting_design_approval`: en una tarea visual, el mockup está listo y
       espera a una persona (aprobar / pedir cambios / saltar, ADR 0019). NO es
       terminal: la máquina vuelve a entrar por decisión humana.
@@ -96,6 +100,7 @@ class PipelineStatus(StrEnum):
     """
 
     RUNNING = "running"
+    AWAITING_RESEARCH_APPROVAL = "awaiting_research_approval"
     AWAITING_DESIGN_APPROVAL = "awaiting_design_approval"
     AWAITING_APPROVAL = "awaiting_approval"
     SECURITY_VETOED = "security_vetoed"
@@ -109,6 +114,90 @@ TERMINAL_PIPELINE_STATUSES: frozenset[PipelineStatus] = frozenset(
         PipelineStatus.FAILED,
     }
 )
+
+
+class ResearchStatus(StrEnum):
+    """Estado de la fase de investigación (ADR 0020).
+
+    - `running`: el investigador está generando o ampliando el informe.
+    - `awaiting_approval`: hay un informe y espera la decisión de una persona.
+    - `approved`: una persona aprobó el informe de la ronda `approved_round`.
+    - `skipped`: una persona decidió continuar sin informe.
+    - `vetoed`: el agente de Seguridad vetó el informe (inyección o fuentes
+      inapropiadas); el pipeline se detuvo como con cualquier otro veto.
+    - `failed`: el investigador no produjo un informe válido; el pipeline falló.
+    """
+
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    APPROVED = "approved"
+    SKIPPED = "skipped"
+    VETOED = "vetoed"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchRound:
+    """Una ronda de la fase de investigación: el informe y lo que lo originó.
+
+    `report` viene ya saneado por `research_safety` (contenido externo sin HTML
+    activo, acotado por fuente, con sus URLs registradas) y auditado por el
+    agente de Seguridad antes de esperar aprobación. `feedback` es el "pedir
+    más" de la persona que originó esta ronda (`None` en la inicial).
+    """
+
+    round: int
+    report: ResearchReport
+    feedback: str | None = None
+    created_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.round < 1:
+            raise DomainValidationError("Una ronda de investigación se numera desde 1.")
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchPhase:
+    """La fase de investigación de una tarea, con sus rondas (ADR 0020).
+
+    Vive en un campo propio del `PipelineRun`, fuera de `PIPELINE_PHASE_ORDER`,
+    por el mismo criterio que la fase de diseño (ADR 0019): el orden canónico de
+    las ocho fases del ADR 0014 queda intacto y un registro anterior se sigue
+    leyendo sin cambios. `approved_round` apunta a la ronda aprobada; `None`
+    mientras se espera, si se saltó, si se vetó o si falló.
+    """
+
+    status: ResearchStatus
+    rounds: tuple[ResearchRound, ...] = ()
+    approved_round: int | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if tuple(r.round for r in self.rounds) != tuple(range(1, len(self.rounds) + 1)):
+            raise DomainValidationError(
+                "Las rondas de investigación deben numerarse consecutivamente desde 1."
+            )
+        if self.status is ResearchStatus.AWAITING_APPROVAL and not self.rounds:
+            raise DomainValidationError(
+                "Esperar aprobación de investigación exige al menos un informe."
+            )
+        if self.status is ResearchStatus.APPROVED:
+            if not self.rounds:
+                raise DomainValidationError("Una investigación aprobada exige al menos un informe.")
+            if self.approved_round is None or not (1 <= self.approved_round <= len(self.rounds)):
+                raise DomainValidationError(
+                    "Una investigación aprobada debe apuntar a una de sus rondas."
+                )
+        elif self.approved_round is not None:
+            raise DomainValidationError(
+                "Solo una investigación aprobada puede registrar la ronda aprobada."
+            )
+
+    @property
+    def current_round(self) -> ResearchRound | None:
+        """La última ronda generada, o `None` si aún no hay ninguna."""
+        return self.rounds[-1] if self.rounds else None
 
 
 class DesignStatus(StrEnum):
@@ -377,6 +466,9 @@ class PipelineRun:
     #: visual: no toca `PIPELINE_PHASE_ORDER`, así que un registro anterior se lee
     #: sin cambios.
     design: DesignPhase | None = None
+    #: Fase de investigación previa (ADR 0020). `None` en una tarea sin
+    #: "Investigar antes", con el mismo criterio de compatibilidad que `design`.
+    research: ResearchPhase | None = None
 
     def __post_init__(self) -> None:
         if not self.execution_id.strip():
@@ -432,6 +524,15 @@ class PipelineRun:
         ):
             raise DomainValidationError(
                 "Un pipeline en espera de diseño debe registrar un mockup pendiente de aprobar."
+            )
+
+        # Misma coherencia para la pausa de investigación (ADR 0020).
+        if self.status is PipelineStatus.AWAITING_RESEARCH_APPROVAL and (
+            self.research is None or self.research.status is not ResearchStatus.AWAITING_APPROVAL
+        ):
+            raise DomainValidationError(
+                "Un pipeline en espera de investigación debe registrar un informe "
+                "pendiente de aprobar."
             )
 
     def phase(self, name: PipelinePhaseName) -> PipelinePhaseResult:

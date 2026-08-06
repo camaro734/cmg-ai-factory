@@ -241,6 +241,22 @@ class Settings(BaseSettings):
     # siempre genera el mockup inicial), pero impide pedir cambios.
     max_design_rounds: int = 3
 
+    # --- Fase de investigación previa (ADR 0020) ----------------------------
+
+    # Máximo de búsquedas web por informe del Investigador. Cada búsqueda gasta
+    # cuota del buscador y engorda el prompt del informe; el techo duro es 20.
+    research_max_queries: int = 8
+
+    # Tope de rondas de investigación (informe inicial + "pedir más"). Por
+    # defecto **2**, como las rondas de diseño pero más corto: ampliar un informe
+    # gasta búsquedas además de invocaciones. `0` no desactiva la fase (una tarea
+    # con investigación siempre genera el informe inicial), pero impide ampliar.
+    max_research_rounds: int = 2
+
+    # Timeout propio de cada búsqueda web del Investigador, en segundos. Una
+    # búsqueda no es una generación: esperar más de un minuto no aporta.
+    research_search_timeout_seconds: int = 15
+
     # --- Ejecuciones en segundo plano (fase 1) ------------------------------
 
     # Interruptor del lanzamiento en segundo plano del agente. Por defecto
@@ -601,6 +617,30 @@ class Settings(BaseSettings):
         """Acota las rondas de diseño a [0, 5] (ADR 0019). El techo es duro."""
         if not 0 <= value <= 5:
             raise ValueError("AFA_MAX_DESIGN_ROUNDS debe estar entre 0 y 5.")
+        return value
+
+    @field_validator("research_max_queries")
+    @classmethod
+    def _research_queries_within_bounds(cls, value: int) -> int:
+        """Acota las búsquedas por informe a [1, 20] (ADR 0020). Techo duro."""
+        if not 1 <= value <= 20:
+            raise ValueError("AFA_RESEARCH_MAX_QUERIES debe estar entre 1 y 20.")
+        return value
+
+    @field_validator("max_research_rounds")
+    @classmethod
+    def _research_rounds_within_bounds(cls, value: int) -> int:
+        """Acota las rondas de investigación a [0, 5] (ADR 0020). Techo duro."""
+        if not 0 <= value <= 5:
+            raise ValueError("AFA_MAX_RESEARCH_ROUNDS debe estar entre 0 y 5.")
+        return value
+
+    @field_validator("research_search_timeout_seconds")
+    @classmethod
+    def _research_timeout_within_bounds(cls, value: int) -> int:
+        """El timeout de una búsqueda web va de 1 a 60 segundos (ADR 0020)."""
+        if not 1 <= value <= 60:
+            raise ValueError("AFA_RESEARCH_SEARCH_TIMEOUT_SECONDS debe estar entre 1 y 60.")
         return value
 
     @field_validator("command_runner_path")

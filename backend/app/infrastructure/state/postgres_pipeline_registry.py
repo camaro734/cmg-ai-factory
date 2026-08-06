@@ -29,6 +29,9 @@ from app.domain.entities.pipeline import (
     PipelineStatus,
     RepairRound,
     ReportArtifact,
+    ResearchPhase,
+    ResearchRound,
+    ResearchStatus,
     SecurityFindingRecord,
     SecurityOutcome,
     VerificationRecord,
@@ -37,6 +40,7 @@ from app.domain.entities.project_key import ProjectKey
 from app.domain.exceptions import DomainValidationError
 from app.domain.ports.git_provider import PullRequest
 from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
+from app.domain.ports.role_agent import DiscardedReference, ResearchFinding, ResearchReport
 from app.infrastructure.db.models import RECORD_VERSION, PipelineRunModel
 from app.infrastructure.db.timestamps import aware, aware_or_none
 
@@ -135,6 +139,7 @@ def _to_model(record: PipelineRun) -> PipelineRunModel:
         resolved_attempt=record.resolved_attempt,
         budget_usd=record.budget_usd,
         design=_design_to_dict(record.design),
+        research=_research_to_dict(record.research),
         record_version=RECORD_VERSION,
     )
 
@@ -179,6 +184,84 @@ def _design_from(value: object) -> DesignPhase | None:
         approved_round=(None if aprobada is None else int(aprobada)),
         started_at=aware_or_none(_parse(value.get("started_at"))),
         finished_at=aware_or_none(_parse(value.get("finished_at"))),
+    )
+
+
+def _research_to_dict(research: ResearchPhase | None) -> dict[str, Any] | None:
+    if research is None:
+        return None
+    return {
+        "status": research.status.value,
+        "approved_round": research.approved_round,
+        "started_at": None if research.started_at is None else research.started_at.isoformat(),
+        "finished_at": None if research.finished_at is None else research.finished_at.isoformat(),
+        "rounds": [
+            {
+                "round": r.round,
+                "report": _report_to_dict(r.report),
+                "feedback": r.feedback,
+                "created_at": None if r.created_at is None else r.created_at.isoformat(),
+            }
+            for r in research.rounds
+        ],
+    }
+
+
+def _report_to_dict(report: ResearchReport) -> dict[str, Any]:
+    return {
+        "findings": [
+            {"claim": f.claim, "relevance": f.relevance, "source_url": f.source_url}
+            for f in report.findings
+        ],
+        "recommendations": list(report.recommendations),
+        "risks": list(report.risks),
+        "discarded": [{"reference": d.reference, "reason": d.reason} for d in report.discarded],
+        "used_web_search": report.used_web_search,
+        "queries_used": report.queries_used,
+        "limitations": report.limitations,
+    }
+
+
+def _research_from(value: object) -> ResearchPhase | None:
+    if not isinstance(value, dict):
+        return None
+    aprobada = value.get("approved_round")
+    return ResearchPhase(
+        status=ResearchStatus(str(value["status"])),
+        rounds=tuple(
+            ResearchRound(
+                round=int(r["round"]),
+                report=_report_from(r["report"]),
+                feedback=(None if r.get("feedback") is None else str(r["feedback"])),
+                created_at=aware_or_none(_parse(r.get("created_at"))),
+            )
+            for r in value.get("rounds", ())
+        ),
+        approved_round=(None if aprobada is None else int(aprobada)),
+        started_at=aware_or_none(_parse(value.get("started_at"))),
+        finished_at=aware_or_none(_parse(value.get("finished_at"))),
+    )
+
+
+def _report_from(value: Any) -> ResearchReport:
+    return ResearchReport(
+        findings=tuple(
+            ResearchFinding(
+                claim=str(f["claim"]),
+                relevance=str(f["relevance"]),
+                source_url=(None if f.get("source_url") is None else str(f["source_url"])),
+            )
+            for f in value.get("findings", ())
+        ),
+        recommendations=tuple(str(r) for r in value.get("recommendations", ())),
+        risks=tuple(str(r) for r in value.get("risks", ())),
+        discarded=tuple(
+            DiscardedReference(reference=str(d["reference"]), reason=str(d["reason"]))
+            for d in value.get("discarded", ())
+        ),
+        used_web_search=bool(value.get("used_web_search", False)),
+        queries_used=int(value.get("queries_used", 0)),
+        limitations=(None if value.get("limitations") is None else str(value["limitations"])),
     )
 
 
@@ -298,6 +381,7 @@ def _to_entity(model: PipelineRunModel) -> PipelineRun | None:
             resolved_attempt=(None if resolved is None else int(resolved)),
             budget_usd=float(model.budget_usd or 0.0),
             design=_design_from(model.design),
+            research=_research_from(model.research),
         )
     except (DomainValidationError, KeyError, TypeError, ValueError) as exc:
         logger.warning(

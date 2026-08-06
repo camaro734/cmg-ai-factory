@@ -27,6 +27,7 @@ from app.infrastructure.ai_providers.http_model_catalog import HttpProviderModel
 from app.infrastructure.auth.api_key_authenticator import ApiKeyAuthenticator
 from app.infrastructure.config_files.yaml_agent_catalog import YamlAgentCatalog
 from app.infrastructure.config_files.yaml_project_catalog import YamlProjectCatalog
+from app.infrastructure.docs.local_project_docs_reader import LocalProjectDocsReader
 from app.infrastructure.git.git_publisher import LocalGitPublisher
 from app.infrastructure.git.github_cli_provider import GitHubCliProvider
 from app.infrastructure.git.local_pull_request_diff_reader import LocalPullRequestDiffReader
@@ -42,6 +43,7 @@ from app.infrastructure.llm.role_agent_factory import build_role_agents
 from app.infrastructure.process.claude_code_executor import ClaudeCodeExecutor
 from app.infrastructure.process.sandboxed_command_executor import SandboxedCommandExecutor
 from app.infrastructure.process.thread_background_runner import ThreadBackgroundRunner
+from app.infrastructure.search.brave_search import LazyResolvedWebSearch
 from app.infrastructure.security.master_key import decode_master_key
 from app.infrastructure.state.backends import build_state_backends
 from app.infrastructure.state.disabled_credential_vault import DisabledCredentialVault
@@ -259,19 +261,37 @@ def create_app() -> FastAPI:
     # (ni panel ni entorno), el proxy resuelve al stub, que falla ruidosamente.
     app.state.llm_provider = app.state.llm_resolver.resolve("openai")
 
+    # Búsqueda web del Investigador (ADR 0020). Mismo patrón perezoso que los
+    # proveedores de LLM: la credencial de Brave Search se re-lee del cofre en
+    # cada búsqueda, así que darla de alta o rotarla desde el panel surte efecto
+    # sin reiniciar. Sin credencial, el Investigador degrada a conocimiento del
+    # modelo y lo declara en su informe. El lector de documentación interna es de
+    # solo lectura sobre el repositorio del proyecto.
+    app.state.web_search = LazyResolvedWebSearch(
+        registry=app.state.ai_provider_registry,
+        vault=app.state.credential_vault,
+        timeout_seconds=settings.research_search_timeout_seconds,
+    )
+    app.state.project_docs_reader = LocalProjectDocsReader()
+
     # Catálogo de agentes de rol (ADR 0013). Se valida al arrancar: un agent.yaml
-    # o un prompt.md inválido impide construir la aplicación. Los tres agentes
-    # sobre LLM (CTO, seguridad, revisor) se cablean con el mismo resolver
-    # perezoso, así que activar o rotar la clave desde el panel les surte efecto
-    # sin reiniciar. developer y qa quedan en el catálogo como metadatos: su
-    # ejecución real es el Claude Code Adapter, no un LLMProvider.
+    # o un prompt.md inválido impide construir la aplicación. Los agentes sobre
+    # LLM (CTO, seguridad, revisor, diseñador, investigador) se cablean con el
+    # mismo resolver perezoso, así que activar o rotar la clave desde el panel
+    # les surte efecto sin reiniciar. developer y qa quedan en el catálogo como
+    # metadatos: su ejecución real es el Claude Code Adapter, no un LLMProvider.
     # Las reasignaciones del panel viven fuera del árbol desplegable (ADR 0021)
     # y se aplican por encima de los agent.yaml en cada recarga del catálogo.
     app.state.team_overrides = FileTeamOverrides(settings.team_overrides_path)
     app.state.agent_catalog = YamlAgentCatalog(
         settings.agents_config_dir, overrides_source=app.state.team_overrides.load
     )
-    app.state.role_agents = build_role_agents(app.state.agent_catalog, app.state.llm_resolver)
+    app.state.role_agents = build_role_agents(
+        app.state.agent_catalog,
+        app.state.llm_resolver,
+        web_search=app.state.web_search,
+        research_max_queries=settings.research_max_queries,
+    )
 
     # En desarrollo el frontend corre en otro origen; se restringe por configuración.
     #

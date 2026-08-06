@@ -62,6 +62,9 @@ class AIProviderId(StrEnum):
     AWS_BEDROCK = "aws_bedrock"
     OLLAMA = "ollama"
     CUSTOM_OPENAI_COMPATIBLE = "custom_openai_compatible"
+    # Búsqueda web del rol Investigador (ADR 0020). No es un proveedor de LLM:
+    # su credencial alimenta el puerto de búsqueda (`domain/ports/web_search`).
+    BRAVE_SEARCH = "brave_search"
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +208,14 @@ AI_PROVIDER_CATALOG: tuple[AIProviderDefinition, ...] = (
         default_base_url=None,
         default_model=None,
         requires_base_url=True,
+        supports_voice_settings=False,
+    ),
+    AIProviderDefinition(
+        provider_id=AIProviderId.BRAVE_SEARCH,
+        display_name="Brave Search (búsqueda web)",
+        default_base_url="https://api.search.brave.com/res/v1",
+        default_model=None,
+        requires_base_url=False,
         supports_voice_settings=False,
     ),
 )

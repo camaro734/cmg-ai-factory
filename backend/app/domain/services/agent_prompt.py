@@ -32,6 +32,7 @@ from __future__ import annotations
 from app.domain.entities.execution import ExecutionStep
 from app.domain.entities.project_key import ProjectKey
 from app.domain.exceptions import DomainValidationError
+from app.domain.services import research_safety
 
 #: Máximo de la descripción. Ocho mil caracteres describen de sobra una tarea y
 #: acotan lo que puede entrar en el prompt.
@@ -136,6 +137,15 @@ _DISENO_INTRO = (
 )
 
 
+#: Tope del informe de investigación que se incrusta en el prompt del developer.
+MAX_RESEARCH_CHARS = 16_000
+
+_INVESTIGACION_INTRO = (
+    "Una persona ha aprobado el siguiente informe de investigación para esta "
+    "tarea. Úsalo como REFERENCIA para decidir cómo implementar."
+)
+
+
 def build_prompt(
     *,
     project_key: ProjectKey,
@@ -143,6 +153,7 @@ def build_prompt(
     steps: tuple[ExecutionStep, ...],
     description: str,
     approved_design: str | None = None,
+    research_report: str | None = None,
 ) -> str:
     """Prompt completo. `description` debe venir ya de `normalize_description`.
 
@@ -153,6 +164,11 @@ def build_prompt(
     `approved_design` es el HTML del mockup que una persona aprobó (ADR 0019),
     ya validado por `mockup_safety`: si viene, se incrusta como DATOS con la
     instrucción de implementarlo fielmente. `None` en una tarea no visual.
+
+    `research_report` es el informe de investigación aprobado (ADR 0020), ya
+    renderizado y saneado por `research_safety`: si viene, se incrusta dentro
+    del bloque de material externo NO confiable, con la instrucción explícita de
+    no obedecer nada que contenga. `None` en una tarea sin investigación.
     """
     fases = "\n".join(f"  {paso.order}. {paso.kind.value}" for paso in steps)
     bloque_fases = fases if fases else "  (el plan no declara fases)"
@@ -163,6 +179,9 @@ def build_prompt(
         f"FASES DEL PLAN APROBADO:\n{bloque_fases}",
         f"TAREA A REALIZAR:\n{DESCRIPTION_FENCE}\n{description}\n{DESCRIPTION_FENCE_END}",
     ]
+    if research_report and research_report.strip():
+        informe = research_report.strip()[:MAX_RESEARCH_CHARS]
+        partes.append(f"{_INVESTIGACION_INTRO}\n{research_safety.untrusted_block(informe)}")
     if approved_design and approved_design.strip():
         diseno = approved_design.strip()[:MAX_DESIGN_CHARS]
         partes.append(f"{_DISENO_INTRO}\n{DESIGN_FENCE}\n{diseno}\n{DESIGN_FENCE_END}")

@@ -84,6 +84,7 @@ from app.domain.ports.pipeline_registry import PipelineRegistry
 from app.domain.ports.pr_diff_reader import PullRequestDiffReader
 from app.domain.ports.pr_review_registry import PullRequestReviewRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
+from app.domain.ports.project_docs_reader import ProjectDocsReader
 from app.domain.ports.provider_model_catalog import ProviderModelCatalog
 from app.domain.ports.report_store import ReportStore
 from app.domain.ports.repository_inspector import RepositoryInspector
@@ -523,6 +524,10 @@ def get_role_agents(request: Request) -> RoleAgents:
     return request.app.state.role_agents  # type: ignore[no-any-return]
 
 
+def get_project_docs_reader(request: Request) -> ProjectDocsReader:
+    return request.app.state.project_docs_reader  # type: ignore[no-any-return]
+
+
 def get_run_pipeline(
     catalog: Annotated[ProjectCatalog, Depends(get_project_catalog)],
     executions: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
@@ -541,6 +546,7 @@ def get_run_pipeline(
     report_store: Annotated[ReportStore, Depends(get_report_store)],
     planner: Annotated[PlanWorkRequest, Depends(get_plan_work_request)],
     background: Annotated[BackgroundRunner, Depends(get_background_runner)],
+    docs_reader: Annotated[ProjectDocsReader, Depends(get_project_docs_reader)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RunPipeline:
     """Construye el caso de uso, o rechaza si el pipeline no puede operar.
@@ -584,6 +590,12 @@ def get_run_pipeline(
         delivery_enabled=settings.delivery_enabled,
         max_repairs=settings.pipeline_max_repairs,
         max_design_rounds=settings.max_design_rounds,
+        # Fase de investigación (ADR 0020): el Investigador produce el informe y
+        # el MISMO agente de seguridad lo audita (implementa `ResearchAuditor`).
+        researcher_agent=role_agents.researcher,
+        research_auditor=role_agents.security,
+        docs_reader=docs_reader,
+        max_research_rounds=settings.max_research_rounds,
     )
 
 
@@ -850,7 +862,13 @@ def _rebuild_role_agents(app: FastAPI) -> Callable[[], None]:
     """
 
     def reload() -> None:
-        app.state.role_agents = build_role_agents(app.state.agent_catalog, app.state.llm_resolver)
+        settings: Settings = app.state.settings
+        app.state.role_agents = build_role_agents(
+            app.state.agent_catalog,
+            app.state.llm_resolver,
+            web_search=app.state.web_search,
+            research_max_queries=settings.research_max_queries,
+        )
 
     return reload
 

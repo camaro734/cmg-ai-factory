@@ -87,6 +87,8 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
   // Toggle "Tarea visual" (ADR 0019): al marcarlo, se fuerza la fase de diseño;
   // sin marcar, la heurística del planner decide.
   const [visualTask, setVisualTask] = useState(false);
+  // Toggle "Investigar antes" (ADR 0020): fuerza la fase de investigación previa.
+  const [researchTask, setResearchTask] = useState(false);
   const [plan, setPlan] = useState<ExecutionPlan | null>(null);
   // Nota de lo que quedó pendiente tras un troceo del bloqueo (ADR 0016).
   const [resolutionPendingNote, setResolutionPendingNote] = useState<string | null>(null);
@@ -171,6 +173,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           description: finalDescription,
           project_hint: project,
           visual: visualTask ? true : null,
+          research: researchTask ? true : null,
         }),
       });
 
@@ -348,9 +351,11 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           risk: plan.risk,
           confirmed: plan.risk === "high" ? highRiskConfirmed : undefined,
           confirmation_phrase: plan.risk === "high" ? highRiskPhrase : undefined,
-          // Tarea visual (ADR 0019): se reenvía el valor ya decidido en el plan,
-          // para que el servidor lo recalcule igual y persista la fase de diseño.
+          // Tarea visual (ADR 0019) e investigación previa (ADR 0020): se reenvía
+          // el valor ya decidido en el plan, para que el servidor lo recalcule
+          // igual y persista las fases.
           visual: plan.visual,
+          research: plan.research,
         }),
       });
 
@@ -390,6 +395,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           description,
           project_hint: project,
           visual: visualTask ? true : null,
+          research: researchTask ? true : null,
         }),
       });
       const planResult = (await planResponse.json()) as ExecutionPlan | { error: string };
@@ -418,6 +424,7 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
           confirmed: fresh.risk === "high" ? highRiskConfirmed : undefined,
           confirmation_phrase: fresh.risk === "high" ? highRiskPhrase : undefined,
           visual: fresh.visual,
+          research: fresh.research,
         }),
       });
       const result = (await response.json()) as ExecutePipelineResult | { error: string };
@@ -500,6 +507,19 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
             <span>
               Tarea visual: genera un mockup aprobable antes de programar. Si no lo marcas, la
               fábrica lo deduce del texto.
+            </span>
+          </label>
+
+          <label className="task-planner__visual-toggle" htmlFor="research-task">
+            <input
+              id="research-task"
+              type="checkbox"
+              checked={researchTask}
+              onChange={(event) => setResearchTask(event.target.checked)}
+            />
+            <span>
+              Investigar antes: el Investigador prepara un informe aprobable (con fuentes) antes
+              del diseño y del developer. Si no lo marcas, la fábrica lo deduce del texto.
             </span>
           </label>
 
@@ -592,6 +612,15 @@ export function TaskPlanner({ projects, isAdmin }: TaskPlannerProps) {
                   <span className="plan-result__meta-label">Diseño</span>
                   <span className="badge badge--accent">
                     Tarea visual: incluye fase de diseño
+                  </span>
+                </div>
+              ) : null}
+
+              {plan.research ? (
+                <div className="plan-result__meta-item">
+                  <span className="plan-result__meta-label">Investigación</span>
+                  <span className="badge badge--accent">
+                    Investigar antes: incluye fase de investigación
                   </span>
                 </div>
               ) : null}

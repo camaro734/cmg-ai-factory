@@ -30,6 +30,7 @@ class AuthStyle(StrEnum):
     HEADER_API_KEY = "header_api_key"  # api-key: <credencial> (Azure OpenAI)
     QUERY_KEY = "query_key"  # ?key=<credencial> (Google Gemini)
     OPTIONAL_BEARER = "optional_bearer"  # Bearer si hay credencial; si no, sin cabecera (Ollama)
+    HEADER_X_SUBSCRIPTION_TOKEN = "header_x_subscription_token"  # Brave Search
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +64,13 @@ HTTP_PROFILES: dict[AIProviderId, ProviderHttpProfile] = {
     AIProviderId.AWS_BEDROCK: ProviderHttpProfile(AuthStyle.BEARER, "/foundation-models"),
     AIProviderId.OLLAMA: ProviderHttpProfile(AuthStyle.OPTIONAL_BEARER, "/api/tags"),
     AIProviderId.CUSTOM_OPENAI_COMPATIBLE: ProviderHttpProfile(AuthStyle.BEARER, "/models"),
+    # Búsqueda web del Investigador (ADR 0020): una búsqueda mínima de solo
+    # lectura es la comprobación más ligera que documenta la API de Brave.
+    AIProviderId.BRAVE_SEARCH: ProviderHttpProfile(
+        AuthStyle.HEADER_X_SUBSCRIPTION_TOKEN,
+        "/web/search?q=ping&count=1",
+        extra_headers={"Accept": "application/json"},
+    ),
 }
 
 

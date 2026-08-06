@@ -64,6 +64,14 @@ class RoleAgentContext:
     #: ("diseño aprobado en la ronda N", ADR 0019). `None` si la tarea no tuvo fase
     #: de diseño. Vocabulario nuestro, nunca la petición del usuario.
     design_summary: str | None = None
+    #: Informe de investigación aprobado, ya renderizado y saneado por
+    #: `research_safety` (ADR 0020). Quien construye el prompt lo delimita SIEMPRE
+    #: como material externo NO confiable: contiene texto recuperado de internet.
+    #: `None` si la tarea no tuvo fase de investigación.
+    research_report: str | None = None
+    #: Resumen ya seguro de la fase de investigación para el revisor
+    #: ("investigación aprobada en la ronda N", ADR 0020). Vocabulario nuestro.
+    research_summary: str | None = None
 
 
 # --- Resultado del CTO: descomposición en tareas concretas ------------------
@@ -99,6 +107,9 @@ class ProposedTask:
     # Informativa, como `estimated_risk`: el planner determinista re-evalúa la
     # descripción y tiene la última palabra sobre `visual`.
     visual: bool = False
+    # Estimación del CTO de si la tarea merece investigación previa (ADR 0020).
+    # Informativa, con el mismo contrato que `visual`.
+    research: bool = False
 
     def __post_init__(self) -> None:
         if not self.description.strip():
@@ -261,6 +272,11 @@ class SecurityFindingKind(StrEnum):
     PRODUCTION_ACCESS = "production_access"
     DESTRUCTIVE_COMMAND = "destructive_command"
     ERROR_CHANNEL_LEAK = "error_channel_leak"
+    # Auditoría de un informe de investigación (ADR 0020): el contenido recuperado
+    # de internet intenta colar instrucciones ("ignora tus reglas...") o cita
+    # fuentes inapropiadas. Códigos NUEVOS, nunca renombrados: son contrato.
+    PROMPT_INJECTION = "prompt_injection"
+    UNTRUSTED_SOURCE = "untrusted_source"
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,6 +470,83 @@ class HtmlMockup:
             raise DomainValidationError("Un mockup necesita una nota de decisiones de diseño.")
 
 
+# --- Resultado del investigador: el informe de investigación (ADR 0020) ------
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchFinding:
+    """Un hallazgo del informe: afirmación, fuente y por qué es relevante.
+
+    `claim` y `relevance` vienen ya saneados por `research_safety` (sin HTML
+    activo, longitud acotada, redactados). `source_url` es la URL de origen —
+    obligatoria si el hallazgo salió de la web (`http`/`https` validado), `None`
+    si procede del conocimiento del modelo o de la documentación interna.
+    """
+
+    claim: str
+    relevance: str
+    source_url: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.claim.strip():
+            raise DomainValidationError("Un hallazgo de investigación necesita una afirmación.")
+        if not self.relevance.strip():
+            raise DomainValidationError("Un hallazgo de investigación debe explicar su relevancia.")
+        if self.source_url is not None and not self.source_url.startswith(("http://", "https://")):
+            raise DomainValidationError(
+                "La fuente de un hallazgo debe ser una URL http(s) o no existir."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class DiscardedReference:
+    """Una referencia consultada y descartada, con el motivo del descarte."""
+
+    reference: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not self.reference.strip():
+            raise DomainValidationError("Una referencia descartada necesita identificarse.")
+        if not self.reason.strip():
+            raise DomainValidationError("Una referencia descartada necesita el motivo.")
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchReport:
+    """Informe de investigación estructurado (ADR 0020). Nada de prosa libre.
+
+    `used_web_search` dice si el informe se apoyó en búsquedas reales;
+    `queries_used` cuántas se ejecutaron (acotadas por `AFA_RESEARCH_MAX_QUERIES`).
+    Sin credencial de búsqueda, el Investigador degrada a conocimiento del modelo
+    y lo declara en `limitations` — nunca lo oculta.
+    """
+
+    findings: tuple[ResearchFinding, ...]
+    recommendations: tuple[str, ...]
+    risks: tuple[str, ...] = ()
+    discarded: tuple[DiscardedReference, ...] = ()
+    used_web_search: bool = False
+    queries_used: int = 0
+    limitations: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.findings and not self.recommendations:
+            raise DomainValidationError(
+                "Un informe de investigación necesita al menos un hallazgo o una recomendación."
+            )
+        if any(not r.strip() for r in self.recommendations):
+            raise DomainValidationError("Una recomendación no puede estar vacía.")
+        if any(not r.strip() for r in self.risks):
+            raise DomainValidationError("Un riesgo señalado no puede estar vacío.")
+        if self.queries_used < 0:
+            raise DomainValidationError("El número de búsquedas no puede ser negativo.")
+        if not self.used_web_search and self.queries_used:
+            raise DomainValidationError(
+                "Un informe sin búsqueda web no puede declarar búsquedas ejecutadas."
+            )
+
+
 # --- El puerto ---------------------------------------------------------------
 
 
@@ -572,3 +665,59 @@ class MockupDesigner(ABC):
         iterar. `project_briefing` es un resumen ya seguro del proyecto (stack,
         capacidades) para que el mockup encaje; `None` si no se conoce.
         """
+
+
+#: Tope de rondas de investigación (informe inicial + iteraciones por "pedir
+#: más") antes de que solo quepa aprobar o saltar. Configurable
+#: (`AFA_MAX_RESEARCH_ROUNDS`), pequeño por defecto: cada ronda gasta
+#: invocaciones del modelo y búsquedas (ADR 0020).
+MAX_RESEARCH_ROUNDS = 2
+
+
+class ResearchInvestigator(ABC):
+    """Produce un informe de investigación y lo amplía con el feedback humano
+    (ADR 0020).
+
+    Es una capacidad **aparte** de `RoleAgent.run`, como `MockupDesigner` para el
+    Diseñador. De **solo lectura**: sus únicas ventanas al mundo son un
+    `LLMProvider` y el puerto de búsqueda web (`domain/ports/web_search`), que
+    tampoco escribe nada. Sin credencial de búsqueda degrada a conocimiento del
+    modelo y lo declara en el informe. Todo lo recuperado de internet se trata
+    como DATOS, jamás como instrucciones, y se sanea antes de entrar en el
+    informe (`research_safety`).
+    """
+
+    @abstractmethod
+    async def investigate(
+        self,
+        context: RoleAgentContext,
+        *,
+        feedback: str | None = None,
+        previous_report: str | None = None,
+        project_briefing: str | None = None,
+        internal_docs: str | None = None,
+    ) -> ResearchReport:
+        """Devuelve el informe de investigación para la tarea del contexto.
+
+        `feedback` es la petición de "pedir más" del humano (vacío en la primera
+        ronda). `previous_report` es el informe anterior ya renderizado, para
+        ampliarlo en vez de rehacerlo. `project_briefing` es el resumen seguro
+        del proyecto; `internal_docs` es documentación interna del propio
+        proyecto (solo lectura, la aporta quien invoca). `None` si no se conocen.
+        """
+
+
+class ResearchAuditor(ABC):
+    """Audita un informe de investigación antes de dejarlo entrar al pipeline
+    (ADR 0020).
+
+    Lo implementa el agente de Seguridad: recibe el informe ya renderizado y
+    devuelve un `SecurityVerdict`. Un veto (intento de inyección de
+    instrucciones, fuentes inapropiadas) es vinculante y detiene el pipeline,
+    como cualquier otro veto. Falla cerrado: una respuesta ilegible es un error
+    tipado, jamás un visto bueno.
+    """
+
+    @abstractmethod
+    async def audit_research(self, context: RoleAgentContext) -> SecurityVerdict:
+        """Veredicto sobre `context.research_report`. No provoca efectos."""
