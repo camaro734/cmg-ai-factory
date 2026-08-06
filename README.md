@@ -36,16 +36,23 @@ Funciona hoy:
 - Validación de configuración al arrancar y logging estructurado
 
 - **Proveedores de IA**: alta, prueba de conexión, rotación y baja de las claves
-  de OpenAI y Anthropic **desde el panel de administración** (ver más abajo)
+  (OpenAI, Anthropic, Gemini, Kimi...) **desde el panel de administración**, con
+  cifrado AES-GCM en reposo (ver más abajo)
+- **Pipeline completo** (ADR 0014): investigación previa opcional, diseño
+  aprobable, developer, seguridad, verificaciones, QA, revisor y bucle de
+  corrección automática (ADR 0015)
+- **Entrega** (ADR 0011): verificar, commit, push y Pull Request, todo en el
+  servidor; y **aprobación de un clic con autodespliegue** (ADR 0017)
+- **Persistencia opcional en PostgreSQL** (ADR 0012) — activa en producción;
+  `command_runs`, `deliveries` y `pr_reviews` siguen siempre en ficheros
+- **Plantilla de equipo editable** desde el panel (ADR 0018); las
+  reasignaciones viven fuera del árbol desplegable (ADR 0021)
+- **Backup diario** de PostgreSQL + `state/` (`infra/BACKUP_SETUP.md`)
 
-Definido pero sin implementar (stubs): proveedor Kimi y GitHub; persistencia de
-tareas.
-
-El adaptador de Claude **está desactivado mientras no se declare
-`AFA_CLAUDE_BINARY_PATH`** y no se prepare a mano su sesión OAuth en
-`/opt/cmg-ai-factory/state/agent-home/.claude`. Sin eso, el endpoint responde
-409. Ninguna credencial se pasa por variables de entorno. Ver
-[ADR 0010](docs/adr/0010-claude-code-adapter.md).
+El adaptador de Claude requiere declarar `AFA_CLAUDE_BINARY_PATH` y preparar a
+mano su sesión OAuth en `/opt/cmg-ai-factory/state/agent-home/.claude`. Sin
+eso, el endpoint responde 409. Ninguna credencial se pasa por variables de
+entorno. Ver [ADR 0010](docs/adr/0010-claude-code-adapter.md).
 
 El agente **no hace commit, ni push, ni abre Pull Requests, y no tiene `Bash`**:
 deja los cambios en el workspace para que los revise una persona. Las
@@ -53,8 +60,10 @@ verificaciones se lanzan aparte, con el Command Runner.
 
 Autenticación por API key con roles `admin`, `operator` y `viewer`.
 
-> ⚠️ **Faltan TLS y rate limiting.** La plataforma solo debe escucharse en
-> `localhost` hasta que existan. Ver
+> ⚠️ **La plataforma escucha solo en `localhost`.** En producción, el acceso
+> externo pasa por nginx con TLS (Let's Encrypt) y basic auth por delante del
+> frontend. **Sigue faltando rate limiting** y autenticación por usuario en el
+> panel (hoy una única clave compartida de servidor). Ver
 > [ADR 0002](docs/adr/0002-autenticacion-diferida.md) y
 > [ADR 0005](docs/adr/0005-autenticacion-api-keys.md).
 
@@ -73,10 +82,10 @@ Autenticación por API key con roles `admin`, `operator` y `viewer`.
 backend/    FastAPI, arquitectura limpia (domain / application / infrastructure / api)
 frontend/   Next.js 15 + TypeScript
 infra/      Docker Compose y Dockerfiles de desarrollo
-agents/     Definiciones declarativas de agentes (sin motor de ejecución)
+agents/     Definiciones declarativas de agentes (la base de la plantilla de equipo)
 config/     Catálogo de proyectos gestionados
 docs/       Arquitectura, diseño multi-agente y ADRs
-scripts/    Controles de seguridad (preflight)
+scripts/    Controles de seguridad (preflight) y backup
 ```
 
 ## Arquitectura
@@ -155,8 +164,9 @@ Detalle en [ADR 0006](docs/adr/0006-project-manager.md).
 
 ## Proveedores de IA (claves de LLM)
 
-Las claves de los proveedores de LLM (OpenAI, Anthropic) **se gestionan desde el
-panel de administración**, no desde `.env`. Un administrador da de alta la clave,
+Las claves de los proveedores (OpenAI, Anthropic, Google Gemini, Kimi,
+ElevenLabs, Brave Search) **se gestionan desde el panel de administración**, no
+desde `.env`. Un administrador da de alta la clave,
 prueba la conexión, la rota o la retira; el secreto se **cifra en el servidor**
 (`AFA_CREDENTIALS_MASTER_KEY`) y nunca vuelve al navegador —el panel solo muestra
 una pista con los últimos caracteres—. Cada cambio queda en el registro de
@@ -186,7 +196,3 @@ desde el panel. Las variables `AFA_*_API_KEY` quedan solo como respaldo.
 - [Política de seguridad](docs/SECURITY_POLICY.md)
 - [Reglas para agentes](AGENTS.md)
 - [Decisiones de arquitectura (ADR)](docs/adr/)
-
-Prueba automática de entrega realizada correctamente.
-
-Prueba final de entrega automática.

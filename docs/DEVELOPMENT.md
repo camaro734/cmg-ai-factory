@@ -50,7 +50,10 @@ despliega nada.**
 
 ## Configuración
 
-Los ajustes del backend se leen del entorno con el prefijo `AFA_`:
+Los ajustes del backend se leen del entorno con el prefijo `AFA_`. La
+referencia completa y comentada de todas las variables es
+[`infra/.env.example`](../infra/.env.example) — esta tabla solo recoge lo
+mínimo para arrancar:
 
 | Variable | Por defecto | Descripción |
 |---|---|---|
@@ -75,10 +78,22 @@ formado o declara un proyecto con acceso a producción, el proceso no levanta.
 
 Y lee `AGENTS.md` y `docs/SECURITY_POLICY.md`. No son opcionales.
 
-## Aviso: faltan TLS y rate limiting
+## Aviso: la plataforma escucha solo en `localhost`
 
-La autenticación ya existe (API keys, [ADR 0005](adr/0005-autenticacion-api-keys.md)),
-pero sin TLS la clave viajaría en claro fuera de loopback, y sin rate limiting no
-hay defensa frente a un cliente abusivo. La plataforma solo debe escucharse en
-`localhost` hasta que ambos existan. Ver
-[ADR 0002](adr/0002-autenticacion-diferida.md).
+La autenticación ya existe (API keys, [ADR 0005](adr/0005-autenticacion-api-keys.md))
+y en producción el acceso externo pasa por nginx con TLS y basic auth por
+delante del frontend. Aun así, backend y frontend deben seguir escuchando solo
+en loopback: **falta rate limiting** (sin defensa frente a un cliente abusivo)
+y la autenticación del panel es una única clave compartida de servidor, no por
+usuario. Ver [ADR 0002](adr/0002-autenticacion-diferida.md).
+
+## Despliegue real
+
+Producción no usa Docker: corre con systemd (`afa-backend`, `afa-frontend`,
+como usuario `aifactory`, desde `/opt/cmg-ai-factory/platform`), con nginx +
+Let's Encrypt delante. El autodespliegue es la unidad `afa-deploy.service`
+([ADR 0017](adr/0017-aprobacion-un-clic-y-autodespliegue.md),
+`infra/SELF_DEPLOY_SETUP.md`) y el backup diario `afa-backup.timer`
+(`infra/BACKUP_SETUP.md`). Tras cambiar de rama o mergear a mano, comprueba
+`alembic current` frente a `alembic heads` **antes** de reiniciar: una
+migración sin aplicar impide arrancar el backend.

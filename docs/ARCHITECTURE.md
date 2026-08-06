@@ -401,11 +401,27 @@ Implementado:
 - Validación de configuración en el arranque
 - Logging estructurado (JSON fuera de desarrollo)
 
-Definido pero **sin implementar** (stubs que lanzan `NotImplementedAdapterError`):
+Y sobre esa base, lo llegado con los ADRs 0012–0021 (este documento describe el
+núcleo; el detalle vive en cada ADR):
 
-- Proveedores de LLM: OpenAI, Anthropic (Claude), Kimi
-- Proveedor Git: GitHub
-- `TaskRepository` (sin persistencia)
+- **Persistencia opcional en PostgreSQL** (ADR 0012): con `AFA_DATABASE_URL`,
+  ocho registros pasan a base de datos; `command_runs`, `deliveries`,
+  `pr_reviews` y el cofre de credenciales siguen siempre en ficheros. El
+  esquema se gestiona con Alembic — tras cambiar de rama a mano, comprobar
+  `alembic current` vs `alembic heads` antes de reiniciar.
+- **Proveedores de LLM reales** (OpenAI, Anthropic, Gemini, Kimi) con claves
+  gestionadas desde el panel, cifradas con AES-GCM y resolución perezosa; el
+  stub queda solo como fallback ruidoso sin credencial.
+- **Agentes de rol sobre LLM** (ADR 0013) y **pipeline del ciclo completo**
+  (ADR 0014) con bucle de corrección (ADR 0015), gobernanza de bloqueos
+  (ADR 0016), aprobación de un clic y autodespliegue (ADR 0017).
+- **Plantilla de equipo editable** desde el panel (ADR 0018), con las
+  reasignaciones persistidas fuera del árbol desplegable (ADR 0021).
+- Roles **Diseñador** (ADR 0019) e **Investigador** (ADR 0020) con sus fases
+  aprobables.
+
+Sin implementar: la persistencia de tareas (`TaskRepository`) del scaffold
+original quedó superada por el modelo de ejecuciones y pipelines.
 
 ## Autenticación y autorización
 
@@ -505,5 +521,6 @@ Respuestas: sin credencial o con credencial desconocida, **401 idéntico**;
 autenticado sin permiso, **403**. Los logs registran `principal_id`, rol, ruta y
 resultado — nunca la clave, ni fragmentos, ni hashes.
 
-> ⚠️ **Sigue faltando TLS y rate limiting.** La plataforma solo debe escucharse
-> en `127.0.0.1` hasta que existan. Ver `docs/adr/0002-autenticacion-diferida.md`.
+> ⚠️ La plataforma escucha solo en `127.0.0.1`; en producción hay nginx con TLS
+> y basic auth por delante. **Sigue faltando rate limiting** y autenticación por
+> usuario en el panel. Ver `docs/adr/0002-autenticacion-diferida.md`.
