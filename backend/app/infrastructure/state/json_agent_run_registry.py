@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.logging import get_logger
 from app.domain.entities.agent_run import (
@@ -37,14 +37,19 @@ from app.domain.ports.agent_run_registry import (
     AgentRunAlreadyExistsError,
     AgentRunRegistry,
 )
+from app.infrastructure.state.json_records import (
+    DIRECTORY_MODE,
+    FILE_MODE,
+    MANAGED_BY,
+    datetime_or_none,
+    int_or_none,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonAgentRunRegistry(AgentRunRegistry):
@@ -74,21 +79,7 @@ class JsonAgentRunRegistry(AgentRunRegistry):
             raise
 
     def update(self, record: AgentRunRecord) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        # Temporal en el MISMO directorio: os.replace solo es atómico dentro del
-        # mismo sistema de ficheros.
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(self._serialize(record))
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(record.agent_run_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(self._root, self._path_for(record.agent_run_id), self._to_dict(record))
 
     def get(self, agent_run_id: AgentRunId) -> AgentRunRecord | None:
         return self._load(self._path_for(agent_run_id))
@@ -146,16 +137,8 @@ class JsonAgentRunRegistry(AgentRunRegistry):
 
     def _load(self, path: Path) -> AgentRunRecord | None:
         """Lee un registro. None si falta, es ilegible o no es nuestro."""
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_agente_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("registro_de_agente_ajeno", file=path.name)
+        datos: dict[str, Any] | None = read_json_record(path, log_label="registro_de_agente")
+        if datos is None:
             return None
 
         try:
@@ -174,9 +157,9 @@ class JsonAgentRunRegistry(AgentRunRegistry):
                 prompt_digest=str(datos["prompt_digest"]),
                 plan_fingerprint=str(datos["plan_fingerprint"]),
                 prompt_chars=int(datos["prompt_chars"]),
-                finished_at=_datetime_or_none(datos.get("finished_at")),
-                exit_code=_int_or_none(datos.get("exit_code")),
-                duration_ms=_int_or_none(datos.get("duration_ms")),
+                finished_at=datetime_or_none(datos.get("finished_at")),
+                exit_code=int_or_none(datos.get("exit_code")),
+                duration_ms=int_or_none(datos.get("duration_ms")),
                 output=CommandOutput(
                     stdout=str(salida.get("stdout", "")),
                     stderr=str(salida.get("stderr", "")),
@@ -226,11 +209,3 @@ def _changes_from(value: object) -> WorkspaceChanges | None:
         paths=tuple(str(ruta) for ruta in value.get("paths", ())),
         paths_truncated=bool(value.get("paths_truncated", False)),
     )
-
-
-def _datetime_or_none(value: object) -> datetime | None:
-    return datetime.fromisoformat(str(value)) if value is not None else None
-
-
-def _int_or_none(value: object) -> int | None:
-    return None if value is None else int(str(value))

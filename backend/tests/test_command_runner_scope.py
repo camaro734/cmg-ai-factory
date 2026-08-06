@@ -42,6 +42,10 @@ MODULOS_DEL_RUNNER = (
 #: puerto `CommandExecutor`.
 EJECUTOR = "backend/app/infrastructure/process/sandboxed_command_executor.py"
 
+#: Lo común de los ejecutores (matar el grupo, salida acotada): el ejecutor
+#: delega ahí la limpieza al vencer el plazo.
+HERRAMIENTAS_DE_PROCESO = "backend/app/infrastructure/process/subprocess_tools.py"
+
 #: Capacidades explícitamente fuera de alcance.
 PROHIBIDO = (
     "httpx",
@@ -117,7 +121,10 @@ def test_el_ejecutor_pone_al_proceso_en_su_propia_sesion() -> None:
     contenido = _contenido(EJECUTOR)
 
     assert "start_new_session=True" in contenido
-    assert "killpg" in contenido
+    # Matar el grupo entero vive en `subprocess_tools`, compartido con el
+    # ejecutor de Claude Code: el ejecutor delega ahí al vencer el plazo.
+    assert "wait_or_kill_group" in contenido
+    assert "killpg" in _contenido(HERRAMIENTAS_DE_PROCESO)
 
 
 @pytest.mark.parametrize("modulo", MODULOS_DEL_RUNNER)

@@ -15,11 +15,9 @@ no adoptar ficheros ajenos.
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.logging import get_logger
 from app.domain.entities.command_run import CommandOutput, CommandRunStatus
@@ -36,14 +34,15 @@ from app.domain.entities.project_command import CommandName
 from app.domain.entities.project_key import ProjectKey
 from app.domain.ports.delivery_registry import DeliveryRegistry
 from app.domain.ports.git_provider import PullRequest
+from app.infrastructure.state.json_records import (
+    MANAGED_BY,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonDeliveryRegistry(DeliveryRegistry):
@@ -53,21 +52,9 @@ class JsonDeliveryRegistry(DeliveryRegistry):
         self._root = root
 
     def save(self, delivery: Delivery) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        # Temporal en el MISMO directorio: os.replace solo es atómico dentro
-        # del mismo sistema de ficheros.
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(self._serialize(delivery))
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(delivery.execution_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(
+            self._root, self._path_for(delivery.execution_id), self._to_dict(delivery)
+        )
 
     def get(self, execution_id: str) -> Delivery | None:
         return self._load(self._path_for(execution_id))
@@ -76,9 +63,6 @@ class JsonDeliveryRegistry(DeliveryRegistry):
 
     def _path_for(self, execution_id: str) -> Path:
         return self._root / f"{execution_id}.json"
-
-    def _serialize(self, delivery: Delivery) -> str:
-        return json.dumps(self._to_dict(delivery), indent=2, ensure_ascii=False)
 
     @staticmethod
     def _to_dict(delivery: Delivery) -> dict[str, object]:
@@ -127,16 +111,8 @@ class JsonDeliveryRegistry(DeliveryRegistry):
 
     def _load(self, path: Path) -> Delivery | None:
         """Lee una entrega. None si falta, es ilegible o no es nuestra."""
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_entrega_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("registro_de_entrega_ajeno", file=path.name)
+        datos: dict[str, Any] | None = read_json_record(path, log_label="registro_de_entrega")
+        if datos is None:
             return None
 
         try:

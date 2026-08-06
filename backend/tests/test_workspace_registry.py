@@ -15,12 +15,8 @@ import pytest
 from app.domain.entities.ai_branch import AiBranch
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.workspace import WorkspaceId, WorkspaceRecord
-from app.infrastructure.state.json_workspace_registry import (
-    DIRECTORY_MODE,
-    FILE_MODE,
-    MANAGED_BY,
-    JsonWorkspaceRegistry,
-)
+from app.infrastructure.state.json_records import DIRECTORY_MODE, FILE_MODE, MANAGED_BY
+from app.infrastructure.state.json_workspace_registry import JsonWorkspaceRegistry
 
 ID = "erp--feat-algo--0123456789ab"
 

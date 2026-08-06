@@ -26,9 +26,9 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.logging import get_logger
 from app.domain.entities.agent import AgentRole
@@ -46,14 +46,20 @@ from app.domain.ports.execution_registry import (
     ExecutionAlreadyExistsError,
     ExecutionRegistry,
 )
+from app.infrastructure.state.json_records import (
+    DIRECTORY_MODE,
+    FILE_MODE,
+    MANAGED_BY,
+    datetime_or_none,
+    iso_or_none,
+    read_json_record,
+    str_or_none,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonExecutionRegistry(ExecutionRegistry):
@@ -85,21 +91,7 @@ class JsonExecutionRegistry(ExecutionRegistry):
             raise
 
     def update(self, record: ExecutionRecord) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        # Temporal en el MISMO directorio: os.replace solo es atómico dentro del
-        # mismo sistema de ficheros.
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(self._serialize(record))
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(record.execution_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(self._root, self._path_for(record.execution_id), self._to_dict(record))
 
     def get(self, execution_id: ExecutionId) -> ExecutionRecord | None:
         return self._load(self._path_for(execution_id))
@@ -141,9 +133,9 @@ class JsonExecutionRegistry(ExecutionRegistry):
             "created_at": record.created_at.isoformat(),
             "created_by": record.created_by,
             "updated_at": record.updated_at.isoformat(),
-            "approved_at": _iso_or_none(record.approved_at),
+            "approved_at": iso_or_none(record.approved_at),
             "approved_by": record.approved_by,
-            "cancelled_at": _iso_or_none(record.cancelled_at),
+            "cancelled_at": iso_or_none(record.cancelled_at),
             "cancelled_by": record.cancelled_by,
             "workspace_id": (
                 record.workspace_id.value if record.workspace_id is not None else None
@@ -156,16 +148,8 @@ class JsonExecutionRegistry(ExecutionRegistry):
 
     def _load(self, path: Path) -> ExecutionRecord | None:
         """Lee un registro. None si falta, es ilegible o no es nuestro."""
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_ejecucion_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("registro_de_ejecucion_ajeno", file=path.name)
+        datos: dict[str, Any] | None = read_json_record(path, log_label="registro_de_ejecucion")
+        if datos is None:
             return None
 
         try:
@@ -186,12 +170,12 @@ class JsonExecutionRegistry(ExecutionRegistry):
                 created_at=datetime.fromisoformat(str(datos["created_at"])),
                 created_by=str(datos["created_by"]),
                 updated_at=datetime.fromisoformat(str(datos["updated_at"])),
-                approved_at=_datetime_or_none(datos.get("approved_at")),
-                approved_by=_str_or_none(datos.get("approved_by")),
-                cancelled_at=_datetime_or_none(datos.get("cancelled_at")),
-                cancelled_by=_str_or_none(datos.get("cancelled_by")),
+                approved_at=datetime_or_none(datos.get("approved_at")),
+                approved_by=str_or_none(datos.get("approved_by")),
+                cancelled_at=datetime_or_none(datos.get("cancelled_at")),
+                cancelled_by=str_or_none(datos.get("cancelled_by")),
                 workspace_id=(WorkspaceId(str(workspace_id)) if workspace_id is not None else None),
-                failure_reason=_str_or_none(datos.get("failure_reason")),
+                failure_reason=str_or_none(datos.get("failure_reason")),
                 unblocked=bool(datos.get("unblocked", False)),
                 visual=bool(datos.get("visual", False)),
                 research=bool(datos.get("research", False)),
@@ -216,15 +200,3 @@ def _steps_from(value: object) -> tuple[ExecutionStep, ...]:
         ExecutionStep(order=int(step["order"]), kind=PlanStepKind(str(step["kind"])))
         for step in value
     )
-
-
-def _iso_or_none(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
-
-
-def _datetime_or_none(value: object) -> datetime | None:
-    return datetime.fromisoformat(str(value)) if value is not None else None
-
-
-def _str_or_none(value: object) -> str | None:
-    return str(value) if value is not None else None
