@@ -146,7 +146,7 @@ def _construir(
 # --- Camino feliz -----------------------------------------------------------
 
 
-def test_despliegue_feliz_sin_migraciones_ni_frontend(
+def test_despliegue_feliz_sin_frontend(
     deploys: JsonDeployRegistry, pipelines: JsonPipelineRegistry
 ) -> None:
     runner = RunnerFalso(changed="backend/app/core/config.py")
@@ -160,7 +160,11 @@ def test_despliegue_feliz_sin_migraciones_ni_frontend(
     assert record is not None
     assert record.status is DeployStatus.SUCCEEDED
     assert record.from_commit == "sha-old"
-    assert record.phase(DeployPhaseName.MIGRATIONS).status is DeployPhaseStatus.SKIPPED
+    # Las migraciones corren SIEMPRE, toque o no el diff `alembic/versions`:
+    # el diff no ve una migración que ya estaba en el checkout sin aplicar
+    # (incidencia del 2026-08-06). `upgrade head` al día es un no-op barato.
+    assert record.phase(DeployPhaseName.MIGRATIONS).status is DeployPhaseStatus.SUCCEEDED
+    assert DeployCommand.ALEMBIC_UPGRADE in [c for c, _ in runner.llamadas]
     assert record.phase(DeployPhaseName.FRONTEND_BUILD).status is DeployPhaseStatus.SKIPPED
     assert record.phase(DeployPhaseName.HEALTHCHECK).status is DeployPhaseStatus.SUCCEEDED
     assert record.phase(DeployPhaseName.ROLLBACK).status is DeployPhaseStatus.SKIPPED

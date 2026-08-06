@@ -76,10 +76,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # El import es perezoso: con adaptadores JSON, `engine` es None y SQLAlchemy ni
     # se importa, igual que en `build_state_backends`.
     if engine is not None:
+        from app.core.config import REPO_ROOT
         from app.infrastructure.db.base import Base
-        from app.infrastructure.db.readiness import verify_database_ready
+        from app.infrastructure.db.readiness import local_migration_heads, verify_database_ready
 
-        verify_database_ready(engine, frozenset(Base.metadata.tables))
+        # También la revisión de Alembic: una migración sin aplicar tras un
+        # cambio de rama a mano aborta aquí con el comando exacto, no con un
+        # UndefinedColumn críptico en la primera consulta (incidencia 2026-08-06).
+        verify_database_ready(
+            engine,
+            frozenset(Base.metadata.tables),
+            expected_heads=local_migration_heads(REPO_ROOT / "backend" / "alembic"),
+        )
 
     # Reconciliación de pipelines interrumpidos (ADR 0014). Un proceso nuevo
     # significa que cualquier pipeline que figurara en curso murió con el anterior:

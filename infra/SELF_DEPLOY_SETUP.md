@@ -42,9 +42,13 @@ el servicio en pie: el log completo queda en la UI.
 ## Notas
 
 - El backend se conecta a un **PostgreSQL nativo** en `localhost` y las migraciones
-  se aplican con `alembic upgrade head` **solo** si el cambio trae migraciones
-  nuevas. Las migraciones son aditivas y compatibles hacia atrás por convención,
-  para que una reversión de código no rompa un esquema ya migrado.
+  se aplican con `alembic upgrade head` en **todos** los despliegues (es
+  idempotente; al día es un no-op). Antes solo corría si el diff traía
+  migraciones nuevas, y ese hueco no cubría una migración ya presente en el
+  checkout sin aplicar (incidencia del 2026-08-06). El arranque del backend
+  comprueba además la revisión de Alembic y aborta con un mensaje accionable si
+  falta alguna. Las migraciones son aditivas y compatibles hacia atrás por
+  convención, para que una reversión de código no rompa un esquema ya migrado.
 - El checkout de producción es `/opt/cmg-ai-factory/platform` (rama `main`). El
   despliegue hace `fetch` + `merge --ff-only origin/main`; una reversión es
   `git reset --hard` al commit anterior.
