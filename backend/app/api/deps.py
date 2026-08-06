@@ -41,6 +41,7 @@ from app.application.use_cases.execution_commands import (
 from app.application.use_cases.execution_queries import GetExecution, ListExecutions
 from app.application.use_cases.pipeline_commands import RunPipeline
 from app.application.use_cases.pipeline_queries import GetPipeline
+from app.application.use_cases.pipeline_research import ResearchRoundRunner
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.application.use_cases.pr_review_commands import GeneratePullRequestReview
 from app.application.use_cases.pr_review_queries import GetPullRequestReview
@@ -597,10 +598,12 @@ def get_run_pipeline(
         max_design_rounds=settings.max_design_rounds,
         # Fase de investigación (ADR 0020): el Investigador produce el informe y
         # el MISMO agente de seguridad lo audita (implementa `ResearchAuditor`).
-        researcher_agent=role_agents.researcher,
-        research_auditor=role_agents.security,
-        docs_reader=docs_reader,
-        max_research_rounds=settings.max_research_rounds,
+        research=ResearchRoundRunner(
+            role_agents.researcher,
+            role_agents.security,
+            docs_reader=docs_reader,
+            max_rounds=settings.max_research_rounds,
+        ),
         team_roster=roster,
     )
 

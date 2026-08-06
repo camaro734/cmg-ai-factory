@@ -29,6 +29,7 @@ from app.application.use_cases.pipeline_commands import (
     RunPipeline,
     reconcile_interrupted_pipelines,
 )
+from app.application.use_cases.pipeline_research import ResearchRoundRunner
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.core.exceptions import ConflictError
 from app.domain.entities import project_metadata as project_metadata_module
@@ -483,9 +484,11 @@ def _construir_pipeline(
         delivery_enabled=delivery_enabled,
         max_repairs=max_repairs,
         max_design_rounds=max_design_rounds,
-        researcher_agent=investigador,
-        research_auditor=auditor,
-        max_research_rounds=max_research_rounds,
+        # El colaborador de investigación se monta aquí igual que en deps.py:
+        # sin investigador o sin auditor, la fase queda sin cablear (None).
+        research=None
+        if investigador is None or auditor is None
+        else ResearchRoundRunner(investigador, auditor, max_rounds=max_research_rounds),
         team_roster=team_roster,
     )
 

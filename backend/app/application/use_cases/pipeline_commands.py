@@ -38,6 +38,11 @@ from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from app.application.use_cases.pipeline_research import (
+    RESEARCH_FAILED,
+    ResearchRoundResultKind,
+    ResearchRoundRunner,
+)
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.core.exceptions import ConflictError, NotFoundError
 from app.core.logging import get_logger
@@ -57,7 +62,6 @@ from app.domain.entities.pipeline import (
     RepairRound,
     ReportArtifact,
     ResearchPhase,
-    ResearchRound,
     ResearchStatus,
     SecurityFindingRecord,
     SecurityOutcome,
@@ -79,12 +83,9 @@ from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublisher, GitPublishError, is_publishable_branch
 from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
 from app.domain.ports.project_catalog import ProjectCatalog
-from app.domain.ports.project_docs_reader import ProjectDocsReader
 from app.domain.ports.report_store import ReportStore
 from app.domain.ports.role_agent import (
     MockupDesigner,
-    ResearchAuditor,
-    ResearchInvestigator,
     ReviewReport,
     RoleAgent,
     RoleAgentContext,
@@ -227,17 +228,9 @@ DESIGN_ROUNDS_EXHAUSTED_MESSAGE = (
 
 # --- Mensajes de la fase de investigación (ADR 0020) ------------------------
 
-RESEARCH_FAILED = (
-    "El investigador no ha producido un informe válido. El pipeline se detiene "
-    "sin llegar al developer."
-)
 RESEARCH_VETO = (
     "Seguridad ha vetado el informe de investigación. El pipeline se detiene con "
     "los hallazgos registrados."
-)
-RESEARCH_AUDIT_FAILED = (
-    "Seguridad no ha podido auditar el informe de investigación: sin auditoría, "
-    "el informe no entra al pipeline."
 )
 NOT_AWAITING_RESEARCH_MESSAGE = (
     "La ejecución no está esperando la aprobación de una investigación. No se "
@@ -322,10 +315,7 @@ class RunPipeline:
         delivery_enabled: bool,
         max_repairs: int = 0,
         max_design_rounds: int = 0,
-        researcher_agent: ResearchInvestigator | None = None,
-        research_auditor: ResearchAuditor | None = None,
-        docs_reader: ProjectDocsReader | None = None,
-        max_research_rounds: int = 0,
+        research: ResearchRoundRunner | None = None,
         # Plantilla de equipo (ADR 0018/0021): la fuente del modelo del
         # developer que se lanza, para que el panel no muestre una cosa y se
         # ejecute otra. Opcional con fallback a `preferred_agents`.
@@ -356,13 +346,11 @@ class RunPipeline:
         self._delivery_enabled = delivery_enabled
         self._max_repairs = max_repairs
         self._max_design_rounds = max_design_rounds
-        # Fase de investigación (ADR 0020). Opcionales para que un despliegue (o
-        # un test) sin investigación no tenga que cablearlos: una ejecución que SÍ
-        # la pida sobre una instancia sin investigador responde 409, no un 500.
-        self._researcher = researcher_agent
-        self._research_auditor = research_auditor
-        self._docs_reader = docs_reader
-        self._max_research_rounds = max_research_rounds
+        # Fase de investigación (ADR 0020), extraída a su propio colaborador
+        # (`ResearchRoundRunner`). Opcional para que un despliegue (o un test)
+        # sin investigación no tenga que cablearla: una ejecución que SÍ la
+        # pida sobre una instancia sin investigador responde 409, no un 500.
+        self._research = research
         self._team_roster = team_roster
 
     # --- Lanzamiento en segundo plano ---------------------------------------
@@ -388,7 +376,7 @@ class RunPipeline:
         # Una tarea con investigación (ADR 0020) exige el investigador y su
         # auditor cableados. Se comprueba aquí, en síncrono: 409 claro, no un
         # pipeline que nace para morir en background.
-        if prep.execution.research and (self._researcher is None or self._research_auditor is None):
+        if prep.execution.research and self._research is None:
             raise ConflictError(RESEARCH_NOT_CONFIGURED_MESSAGE)
 
         exec_lock = self._acquire(prep.execution.execution_id.value, LOCKED_MESSAGE)
@@ -534,10 +522,9 @@ class RunPipeline:
         """Pide más: el investigador amplía el informe y se vuelve a pausar."""
         record = self._require_awaiting_research(execution_id)
         assert record.research is not None
-        if len(record.research.rounds) >= self._max_research_rounds:
-            raise ConflictError(
-                RESEARCH_ROUNDS_EXHAUSTED_MESSAGE.format(n=self._max_research_rounds)
-            )
+        max_rounds = self._research.max_rounds if self._research is not None else 0
+        if len(record.research.rounds) >= max_rounds:
+            raise ConflictError(RESEARCH_ROUNDS_EXHAUSTED_MESSAGE.format(n=max_rounds))
         anterior = record.research.current_round
         previous_report = (
             research_safety.render_report(anterior.report) if anterior is not None else None
@@ -1058,7 +1045,7 @@ class RunPipeline:
         veto (inyección de instrucciones, fuentes inapropiadas) detiene el
         pipeline como cualquier otro, y una auditoría ilegible falla cerrado.
         """
-        assert self._researcher is not None and self._research_auditor is not None
+        assert self._research is not None
 
         existentes = record.research.rounds if record.research is not None else ()
         inicio = (
@@ -1080,35 +1067,37 @@ class RunPipeline:
             ),
             project=prep.project.key,
         )
-        try:
-            informe = await self._researcher.investigate(
-                contexto,
-                feedback=feedback,
-                previous_report=previous_report,
-                project_briefing=project_briefing.build_project_briefing(prep.project),
-                internal_docs=self._internal_docs(prep),
-            )
-        except RoleAgentError as exc:
-            record = self._fail_research(record, en_curso, str(exc) or RESEARCH_FAILED)
-            raise _Halt(record, ExecutionStatus.FAILED) from exc
+        # La ronda entera (investigador → render → auditoría de seguridad) la
+        # ejecuta el colaborador y devuelve un resultado puro; aquí se traduce
+        # a persistencia, transiciones y detención del pipeline.
+        resultado = await self._research.run_round(
+            contexto,
+            prep.project,
+            en_curso,
+            feedback=feedback,
+            previous_report=previous_report,
+            execution_id=record.execution_id,
+        )
 
-        # Auditoría de seguridad sobre el informe renderizado (fail-closed).
-        texto = research_safety.render_report(informe)
-        try:
-            verdict = await self._research_auditor.audit_research(
-                replace(contexto, research_report=texto)
-            )
-        except RoleAgentError as exc:
-            detalle = f"{RESEARCH_AUDIT_FAILED} ({exc})"
-            record = self._fail_research(record, en_curso, detalle)
-            raise _Halt(record, ExecutionStatus.FAILED) from exc
-
-        if verdict.blocks_delivery:
-            vetada = replace(en_curso, status=ResearchStatus.VETOED, finished_at=datetime.now(UTC))
+        if resultado.kind is ResearchRoundResultKind.FAILED:
             record = replace(
                 record,
-                research=vetada,
-                security=_to_security_outcome(verdict),
+                research=resultado.phase,
+                phases=pipeline_rules.skip_remaining(
+                    record.phases, after=PipelinePhaseName.PREFLIGHT
+                ),
+            )
+            record = self._finalize(
+                record, PipelineStatus.FAILED, reason=resultado.reason or RESEARCH_FAILED
+            )
+            raise _Halt(record, ExecutionStatus.FAILED)
+
+        if resultado.kind is ResearchRoundResultKind.VETOED:
+            assert resultado.verdict is not None
+            record = replace(
+                record,
+                research=resultado.phase,
+                security=_to_security_outcome(resultado.verdict),
                 phases=pipeline_rules.skip_remaining(
                     record.phases, after=PipelinePhaseName.PREFLIGHT
                 ),
@@ -1116,57 +1105,21 @@ class RunPipeline:
             record = self._finalize(record, PipelineStatus.SECURITY_VETOED, reason=RESEARCH_VETO)
             raise _Halt(record, ExecutionStatus.SECURITY_VETOED)
 
-        ronda = ResearchRound(
-            round=len(existentes) + 1,
-            report=informe,
-            feedback=feedback,
-            created_at=datetime.now(UTC),
-        )
-        ahora = datetime.now(UTC)
         record = replace(
             record,
-            research=ResearchPhase(
-                status=ResearchStatus.AWAITING_APPROVAL,
-                rounds=existentes + (ronda,),
-                started_at=inicio,
-            ),
+            research=resultado.phase,
             status=PipelineStatus.AWAITING_RESEARCH_APPROVAL,
-            updated_at=ahora,
+            updated_at=datetime.now(UTC),
         )
         self._pipelines.update(record)
         self._transition(execution, ExecutionStatus.AWAITING_RESEARCH_APPROVAL, reason=None)
+        ronda = resultado.phase.current_round
         logger.info(
-            "pipeline_investigacion_espera", execution_id=record.execution_id, round=ronda.round
+            "pipeline_investigacion_espera",
+            execution_id=record.execution_id,
+            round=ronda.round if ronda is not None else len(resultado.phase.rounds),
         )
         return record
-
-    def _fail_research(
-        self, record: PipelineRun, en_curso: ResearchPhase, reason: str
-    ) -> PipelineRun:
-        """Cierra la fase de investigación en fallo y el pipeline en `failed`."""
-        fallida = replace(en_curso, status=ResearchStatus.FAILED, finished_at=datetime.now(UTC))
-        record = replace(
-            record,
-            research=fallida,
-            phases=pipeline_rules.skip_remaining(record.phases, after=PipelinePhaseName.PREFLIGHT),
-        )
-        return self._finalize(record, PipelineStatus.FAILED, reason=reason)
-
-    def _internal_docs(self, prep: _Prepared) -> str | None:
-        """Documentación interna del proyecto, si hay lector cableado.
-
-        Solo lectura y acotada por el adaptador. Un fallo al leer no tumba la
-        investigación: se sigue sin documentación interna.
-        """
-        if self._docs_reader is None:
-            return None
-        try:
-            return self._docs_reader.read(prep.project.local_path)
-        except OSError:
-            logger.warning(
-                "investigacion_docs_ilegibles", execution_id=prep.execution.execution_id.value
-            )
-            return None
 
     async def _run_continuation(
         self,
