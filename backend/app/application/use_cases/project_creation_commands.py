@@ -37,9 +37,7 @@ from app.domain.ports.project_scaffolder import ProjectScaffolder
 
 logger = get_logger(__name__)
 
-SLUG_TAKEN_MESSAGE = (
-    "Ya existe un proyecto creado desde la fábrica con ese identificador."
-)
+SLUG_TAKEN_MESSAGE = "Ya existe un proyecto creado desde la fábrica con ese identificador."
 
 
 class CreateProject:
@@ -56,9 +54,7 @@ class CreateProject:
         self._registry = registry
         self._repo_owner = repo_owner
 
-    async def execute(
-        self, request: NewProjectRequest, *, requested_by: str
-    ) -> ScaffoldedProject:
+    async def execute(self, request: NewProjectRequest, *, requested_by: str) -> ScaffoldedProject:
         if self._registry.slug_exists(request.slug):
             raise DomainValidationError(SLUG_TAKEN_MESSAGE)
 

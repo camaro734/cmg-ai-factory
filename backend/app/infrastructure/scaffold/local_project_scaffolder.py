@@ -217,19 +217,9 @@ para el registro de este proyecto.
 def _docker_compose(request: NewProjectRequest) -> str:
     services: list[str] = []
     if request.stack.has_backend:
-        services.append(
-            "  backend:\n"
-            "    build: ./backend\n"
-            "    ports:\n"
-            '      - "8000:8000"\n'
-        )
+        services.append('  backend:\n    build: ./backend\n    ports:\n      - "8000:8000"\n')
     if request.stack.has_frontend:
-        services.append(
-            "  frontend:\n"
-            "    build: ./frontend\n"
-            "    ports:\n"
-            '      - "3000:3000"\n'
-        )
+        services.append('  frontend:\n    build: ./frontend\n    ports:\n      - "3000:3000"\n')
     cuerpo = "\n".join(services) if services else "  {}\n"
     return f"services:\n{cuerpo}"
 
