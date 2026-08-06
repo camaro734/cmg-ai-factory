@@ -19,9 +19,6 @@ solo para leer una fecha o una pista; el valor completo sigue viviendo cifrado.
 from __future__ import annotations
 
 import base64
-import json
-import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -33,10 +30,14 @@ from app.domain.ports.credential_vault import (
     CredentialVaultError,
 )
 from app.infrastructure.security import symmetric_crypto
+from app.infrastructure.state.json_records import (
+    MANAGED_BY,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 # Versión 2: añade la pista en claro (`credential_hint`). Los registros v1 se
 # leen igual — la pista sale `None`— porque `metadata` la lee con `.get`.
 RECORD_VERSION = 2
@@ -44,9 +45,6 @@ RECORD_VERSION = 2
 # Cuántos caracteres finales de la credencial se guardan como pista. Cuatro es
 # suficiente para reconocer una clave y demasiado poco para reconstruirla.
 HINT_LENGTH = 4
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class EncryptedFileCredentialVault(CredentialVault):
@@ -60,15 +58,15 @@ class EncryptedFileCredentialVault(CredentialVault):
         if not secret.strip():
             raise CredentialVaultError("La credencial no puede estar vacía.")
 
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
         ciphertext = symmetric_crypto.encrypt(
             self._master_key,
             secret.encode("utf-8"),
             associated_data=self._associated_data(provider_id),
         )
 
-        contenido = json.dumps(
+        write_json_record(
+            self._root,
+            self._path_for(provider_id),
             {
                 "managed_by": MANAGED_BY,
                 "version": RECORD_VERSION,
@@ -80,21 +78,7 @@ class EncryptedFileCredentialVault(CredentialVault):
                 "credential_hint": secret.strip()[-HINT_LENGTH:],
                 "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
             },
-            indent=2,
-            ensure_ascii=False,
         )
-
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(contenido)
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(provider_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
 
     def read(self, provider_id: AIProviderId) -> str | None:
         registro = self._load(provider_id)
@@ -147,16 +131,4 @@ class EncryptedFileCredentialVault(CredentialVault):
         return self._root / f"{provider_id.value}.json"
 
     def _load(self, provider_id: AIProviderId) -> dict[str, object] | None:
-        try:
-            datos = json.loads(self._path_for(provider_id).read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_credencial_ilegible", provider_id=provider_id.value)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("registro_de_credencial_ajeno", provider_id=provider_id.value)
-            return None
-
-        return datos
+        return read_json_record(self._path_for(provider_id), log_label="registro_de_credencial")

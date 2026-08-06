@@ -20,9 +20,6 @@ saber es un dato, no un 500. Tampoco se borra nada automáticamente (ADR 0007).
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -31,14 +28,15 @@ from app.domain.entities.ai_branch import AiBranch
 from app.domain.entities.project_key import ProjectKey
 from app.domain.entities.workspace import WorkspaceId, WorkspaceRecord
 from app.domain.ports.workspace_registry import WorkspaceRegistry
+from app.infrastructure.state.json_records import (
+    MANAGED_BY,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonWorkspaceRegistry(WorkspaceRegistry):
@@ -48,23 +46,7 @@ class JsonWorkspaceRegistry(WorkspaceRegistry):
         self._root = root
 
     def save(self, record: WorkspaceRecord) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        contenido = json.dumps(self._to_dict(record), indent=2, ensure_ascii=False)
-
-        # Temporal en el MISMO directorio: os.replace solo es atómico dentro
-        # del mismo sistema de ficheros.
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(contenido)
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(record.workspace_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(self._root, self._path_for(record.workspace_id), self._to_dict(record))
 
     def get(self, workspace_id: WorkspaceId) -> WorkspaceRecord | None:
         return self._load(self._path_for(workspace_id))
@@ -102,17 +84,9 @@ class JsonWorkspaceRegistry(WorkspaceRegistry):
 
     def _load(self, path: Path) -> WorkspaceRecord | None:
         """Lee un registro. None si falta, es ilegible o no es nuestro."""
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_workspace_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            # Sin la marca no es un workspace de la fábrica: no gestionado.
-            logger.warning("registro_de_workspace_ajeno", file=path.name)
+        # Sin la marca `managed_by` no es un workspace de la fábrica: no gestionado.
+        datos = read_json_record(path, log_label="registro_de_workspace")
+        if datos is None:
             return None
 
         try:

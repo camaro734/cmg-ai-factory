@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.logging import get_logger
 from app.domain.entities.execution import ExecutionId
@@ -28,14 +28,17 @@ from app.domain.ports.pr_review_registry import (
     PullRequestReviewAlreadyExistsError,
     PullRequestReviewRegistry,
 )
+from app.infrastructure.state.json_records import (
+    DIRECTORY_MODE,
+    FILE_MODE,
+    MANAGED_BY,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonPullRequestReviewRegistry(PullRequestReviewRegistry):
@@ -63,19 +66,7 @@ class JsonPullRequestReviewRegistry(PullRequestReviewRegistry):
             raise
 
     def update(self, review: PullRequestReview) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(self._serialize(review))
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(review.execution_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(self._root, self._path_for(review.execution_id), self._to_dict(review))
 
     def get(self, execution_id: ExecutionId) -> PullRequestReview | None:
         return self._load(self._path_for(execution_id.value))
@@ -115,16 +106,8 @@ class JsonPullRequestReviewRegistry(PullRequestReviewRegistry):
 
     def _load(self, path: Path) -> PullRequestReview | None:
         """Lee un registro. None si falta, es ilegible o no es nuestro."""
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("revision_pr_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("revision_pr_ajena", file=path.name)
+        datos: dict[str, Any] | None = read_json_record(path, log_label="revision_pr")
+        if datos is None:
             return None
 
         try:

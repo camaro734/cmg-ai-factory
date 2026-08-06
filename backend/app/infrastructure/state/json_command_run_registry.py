@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.logging import get_logger
 from app.domain.entities.command_run import (
@@ -37,14 +37,19 @@ from app.domain.ports.command_run_registry import (
     CommandRunAlreadyExistsError,
     CommandRunRegistry,
 )
+from app.infrastructure.state.json_records import (
+    DIRECTORY_MODE,
+    FILE_MODE,
+    MANAGED_BY,
+    datetime_or_none,
+    int_or_none,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonCommandRunRegistry(CommandRunRegistry):
@@ -74,21 +79,7 @@ class JsonCommandRunRegistry(CommandRunRegistry):
             raise
 
     def update(self, record: CommandRunRecord) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        # Temporal en el MISMO directorio: os.replace solo es atómico dentro del
-        # mismo sistema de ficheros.
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(self._serialize(record))
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(record.run_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(self._root, self._path_for(record.run_id), self._to_dict(record))
 
     def get(self, run_id: CommandRunId) -> CommandRunRecord | None:
         return self._load(self._path_for(run_id))
@@ -140,16 +131,8 @@ class JsonCommandRunRegistry(CommandRunRegistry):
 
     def _load(self, path: Path) -> CommandRunRecord | None:
         """Lee un registro. None si falta, es ilegible o no es nuestro."""
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_comando_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("registro_de_comando_ajeno", file=path.name)
+        datos: dict[str, Any] | None = read_json_record(path, log_label="registro_de_comando")
+        if datos is None:
             return None
 
         try:
@@ -165,9 +148,9 @@ class JsonCommandRunRegistry(CommandRunRegistry):
                 timeout_seconds=int(datos["timeout_seconds"]),
                 started_at=datetime.fromisoformat(str(datos["started_at"])),
                 requested_by=str(datos["requested_by"]),
-                finished_at=_datetime_or_none(datos.get("finished_at")),
-                exit_code=_int_or_none(datos.get("exit_code")),
-                duration_ms=_int_or_none(datos.get("duration_ms")),
+                finished_at=datetime_or_none(datos.get("finished_at")),
+                exit_code=int_or_none(datos.get("exit_code")),
+                duration_ms=int_or_none(datos.get("duration_ms")),
                 output=CommandOutput(
                     stdout=str(salida.get("stdout", "")),
                     stderr=str(salida.get("stderr", "")),
@@ -178,11 +161,3 @@ class JsonCommandRunRegistry(CommandRunRegistry):
         except (KeyError, TypeError, ValueError) as exc:
             logger.warning("registro_de_comando_invalido", file=path.name, error=type(exc).__name__)
             return None
-
-
-def _datetime_or_none(value: object) -> datetime | None:
-    return datetime.fromisoformat(str(value)) if value is not None else None
-
-
-def _int_or_none(value: object) -> int | None:
-    return None if value is None else int(str(value))

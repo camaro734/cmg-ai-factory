@@ -20,23 +20,21 @@ catálogo base versionado siempre es un punto de partida válido.
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
 
 from app.core.logging import get_logger
 from app.domain.entities.agent import AgentRole
 from app.infrastructure.config_files.yaml_agent_catalog import TeamOverride
+from app.infrastructure.state.json_records import (
+    MANAGED_BY,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class FileTeamOverrides:
@@ -71,9 +69,9 @@ class FileTeamOverrides:
     def replace_all(self, overrides: dict[AgentRole, TeamOverride], *, now: datetime) -> None:
         """Sustituye el fichero entero de forma atómica. Es la única escritura:
         tanto reasignar como revertir escriben el mapa completo."""
-        self._path.parent.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        contenido = json.dumps(
+        write_json_record(
+            self._path.parent,
+            self._path,
             {
                 "managed_by": MANAGED_BY,
                 "version": RECORD_VERSION,
@@ -83,33 +81,7 @@ class FileTeamOverrides:
                     for role, o in sorted(overrides.items(), key=lambda par: par[0].value)
                 },
             },
-            indent=2,
-            ensure_ascii=False,
         )
 
-        descriptor, temporal = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(contenido)
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path)
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
-
     def _read_record(self) -> dict[str, object] | None:
-        try:
-            datos = json.loads(self._path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("reasignaciones_de_equipo_ilegibles", path=str(self._path))
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("reasignaciones_de_equipo_ajenas", path=str(self._path))
-            return None
-
-        return datos
+        return read_json_record(self._path, log_label="reasignaciones_de_equipo")

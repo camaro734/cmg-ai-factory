@@ -7,11 +7,9 @@ eso vive en `CredentialVault`, en un directorio aparte—.
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from app.core.logging import get_logger
 from app.domain.entities.ai_provider import (
@@ -20,14 +18,15 @@ from app.domain.entities.ai_provider import (
     ProviderConnectionTestResult,
 )
 from app.domain.ports.ai_provider_registry import AIProviderRegistry
+from app.infrastructure.state.json_records import (
+    MANAGED_BY,
+    read_json_record,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonAIProviderRegistry(AIProviderRegistry):
@@ -35,21 +34,7 @@ class JsonAIProviderRegistry(AIProviderRegistry):
         self._root = root
 
     def save(self, settings: AIProviderSettings) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        contenido = json.dumps(self._to_dict(settings), indent=2, ensure_ascii=False)
-
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(contenido)
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(settings.provider_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(self._root, self._path_for(settings.provider_id), self._to_dict(settings))
 
     def get(self, provider_id: AIProviderId) -> AIProviderSettings | None:
         return self._load(self._path_for(provider_id))
@@ -102,16 +87,8 @@ class JsonAIProviderRegistry(AIProviderRegistry):
         `False`/`None` en el objeto reconstruido y el caso de uso los refresca
         siempre desde `CredentialVault`, la única fuente de verdad.
         """
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_proveedor_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("registro_de_proveedor_ajeno", file=path.name)
+        datos: dict[str, Any] | None = read_json_record(path, log_label="registro_de_proveedor")
+        if datos is None:
             return None
 
         try:

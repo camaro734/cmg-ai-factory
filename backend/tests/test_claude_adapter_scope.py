@@ -47,6 +47,10 @@ EJECUTOR = "backend/app/infrastructure/process/claude_code_executor.py"
 INSPECTOR = "backend/app/infrastructure/git/local_workspace_change_inspector.py"
 LANZAN_PROCESOS = (EJECUTOR, INSPECTOR)
 
+#: Lo común de los ejecutores (matar el grupo, salida acotada): el ejecutor
+#: delega ahí la limpieza al vencer el plazo.
+HERRAMIENTAS_DE_PROCESO = "backend/app/infrastructure/process/subprocess_tools.py"
+
 PROHIBIDO = (
     "httpx",
     "requests",
@@ -168,7 +172,10 @@ def test_el_ejecutor_pone_al_agente_en_su_propia_sesion() -> None:
     """Sin esto, vencido el plazo sobrevivirían los procesos hijos de Claude."""
     codigo = _codigo(EJECUTOR)
     assert "start_new_session=True" in codigo
-    assert "killpg" in codigo
+    # Matar el grupo entero vive en `subprocess_tools`, compartido con el
+    # Command Runner: el ejecutor delega ahí al vencer el plazo.
+    assert "wait_or_kill_group" in codigo
+    assert "killpg" in _codigo(HERRAMIENTAS_DE_PROCESO)
 
 
 @pytest.mark.parametrize("modulo", MODULOS_DEL_ADAPTADOR)

@@ -121,25 +121,13 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Prueba de conexión de proveedores: lee exclusivamente la respuesta HTTP "
         "remota y no accede a ficheros del proyecto ni a credenciales persistidas."
     ),
-    "app/infrastructure/state/encrypted_file_credential_vault.py": (
-        "Bóveda cifrada de credenciales: lee y sustituye únicamente registros "
-        "cifrados de proveedores, fuera del repositorio."
-    ),
     "app/infrastructure/state/json_ai_provider_audit_log.py": (
         "Auditoría de proveedores: lee y escribe eventos administrativos sin "
         "guardar credenciales ni otros valores sensibles."
     ),
-    "app/infrastructure/state/json_ai_provider_registry.py": (
-        "Registro de proveedores: lee y escribe configuración no secreta en JSON."
-    ),
     "app/infrastructure/state/json_governance_audit_log.py": (
         "Auditoría de gobernanza (ADR 0016): lee y escribe eventos de resolución "
         "de bloqueos sin guardar la petición cruda ni ningún secreto."
-    ),
-    "app/infrastructure/state/file_team_overrides.py": (
-        "Reasignaciones de la plantilla de equipo (ADR 0021): lee y escribe un "
-        "único fichero JSON en state/, fuera del árbol desplegable, precisamente "
-        "para que la interfaz de equipo no escriba nunca dentro del repositorio."
     ),
     "app/infrastructure/state/json_deploy_registry.py": (
         "Registro de despliegues (ADR 0017): lee y escribe el estado del "
@@ -165,9 +153,10 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Catálogo de agentes: lee agents/<rol>/agent.yaml y agents/<rol>/prompt.md "
         "(ADR 0013). Es la única puerta a la definición declarativa de los agentes."
     ),
-    "app/infrastructure/state/json_workspace_registry.py": (
-        "Registro de workspaces: lee y escribe su estado en JSON (ADR 0007). "
-        "No lee el catálogo, y por eso NO puede importar yaml."
+    "app/infrastructure/state/json_records.py": (
+        "Lo común de los registros JSON (ADR 0003): la escritura atómica y la "
+        "lectura tolerante que antes duplicaba cada registro viven aquí una sola "
+        "vez. Es la única puerta de E/S de los registros que delegan en él."
     ),
     "app/infrastructure/state/json_execution_registry.py": (
         "Registro de ejecuciones: lee y escribe su estado en JSON (ADR 0008). "
@@ -189,11 +178,6 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
     "app/infrastructure/state/json_agent_run_registry.py": (
         "Registro de ejecuciones de agente: lee y escribe su estado en JSON "
         "(ADR 0010). No lee el catálogo ni ningún otro registro, y no importa yaml."
-    ),
-    "app/infrastructure/state/json_delivery_registry.py": (
-        "Registro de entregas: lee y escribe su estado en JSON para permitir "
-        "seguimiento, recuperación y reintento sin volver a ejecutar el agente. "
-        "No lee el catálogo ni ningún otro registro, y no importa yaml."
     ),
     "app/infrastructure/state/json_pipeline_registry.py": (
         "Registro de pipelines (ADR 0014): lee y escribe su estado en JSON para "

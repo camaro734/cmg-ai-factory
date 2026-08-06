@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -45,14 +44,19 @@ from app.domain.exceptions import DomainValidationError
 from app.domain.ports.git_provider import PullRequest
 from app.domain.ports.pipeline_registry import PipelineAlreadyExistsError, PipelineRegistry
 from app.domain.ports.role_agent import DiscardedReference, ResearchFinding, ResearchReport
+from app.infrastructure.state.json_records import (
+    DIRECTORY_MODE,
+    FILE_MODE,
+    MANAGED_BY,
+    datetime_or_none,
+    read_json_record,
+    str_or_none,
+    write_json_record,
+)
 
 logger = get_logger(__name__)
 
-MANAGED_BY = "cmg-ai-factory"
 RECORD_VERSION = 1
-
-DIRECTORY_MODE = 0o700
-FILE_MODE = 0o600
 
 
 class JsonPipelineRegistry(PipelineRegistry):
@@ -82,19 +86,7 @@ class JsonPipelineRegistry(PipelineRegistry):
             raise
 
     def update(self, record: PipelineRun) -> None:
-        self._root.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-
-        descriptor, temporal = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
-                fichero.write(self._serialize(record))
-                fichero.flush()
-                os.fsync(fichero.fileno())
-            os.chmod(temporal, FILE_MODE)
-            os.replace(temporal, self._path_for(record.execution_id))
-        except BaseException:
-            Path(temporal).unlink(missing_ok=True)
-            raise
+        write_json_record(self._root, self._path_for(record.execution_id), _to_dict(record))
 
     def get(self, execution_id: str) -> PipelineRun | None:
         return self._load(self._path_for(execution_id))
@@ -118,16 +110,8 @@ class JsonPipelineRegistry(PipelineRegistry):
         return json.dumps(_to_dict(record), indent=2, ensure_ascii=False)
 
     def _load(self, path: Path) -> PipelineRun | None:
-        try:
-            datos = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, json.JSONDecodeError):
-            logger.warning("registro_de_pipeline_ilegible", file=path.name)
-            return None
-
-        if not isinstance(datos, dict) or datos.get("managed_by") != MANAGED_BY:
-            logger.warning("registro_de_pipeline_ajeno", file=path.name)
+        datos = read_json_record(path, log_label="registro_de_pipeline")
+        if datos is None:
             return None
 
         try:
@@ -157,9 +141,9 @@ def _phases_from(value: Any) -> tuple[PipelinePhaseResult, ...]:
         PipelinePhaseResult(
             name=PipelinePhaseName(str(fase["name"])),
             status=PipelinePhaseStatus(str(fase["status"])),
-            detail=_str_or_none(fase.get("detail")),
-            started_at=_datetime_or_none(fase.get("started_at")),
-            finished_at=_datetime_or_none(fase.get("finished_at")),
+            detail=str_or_none(fase.get("detail")),
+            started_at=datetime_or_none(fase.get("started_at")),
+            finished_at=datetime_or_none(fase.get("finished_at")),
         )
         for fase in value
     )
@@ -221,7 +205,7 @@ def _repairs_from(value: object) -> tuple[RepairRound, ...]:
         RepairRound(
             attempt=int(ronda["attempt"]),
             phases=_phases_from(ronda["phases"]),
-            developer_agent_run_id=_str_or_none(ronda.get("developer_agent_run_id")),
+            developer_agent_run_id=str_or_none(ronda.get("developer_agent_run_id")),
             security=_security_from(ronda.get("security")),
             verifications=_verifications_from(ronda.get("verifications")),
             changes=_changes_from(ronda.get("changes")),
@@ -284,10 +268,10 @@ def _from_dict(datos: dict[str, Any]) -> PipelineRun:
         requested_by=str(datos["requested_by"]),
         started_at=datetime.fromisoformat(str(datos["started_at"])),
         updated_at=datetime.fromisoformat(str(datos["updated_at"])),
-        finished_at=_datetime_or_none(datos.get("finished_at")),
-        failure_reason=_str_or_none(datos.get("failure_reason")),
+        finished_at=datetime_or_none(datos.get("finished_at")),
+        failure_reason=str_or_none(datos.get("failure_reason")),
         warnings=tuple(str(w) for w in datos.get("warnings", ())),
-        developer_agent_run_id=_str_or_none(datos.get("developer_agent_run_id")),
+        developer_agent_run_id=str_or_none(datos.get("developer_agent_run_id")),
         phases=_phases_from(datos["phases"]),
         security=_security_from(datos.get("security")),
         verifications=_verifications_from(datos.get("verifications")),
@@ -377,14 +361,14 @@ def _design_from(value: object) -> DesignPhase | None:
                 round=int(r["round"]),
                 mockup_html=str(r["mockup_html"]),
                 notes=str(r["notes"]),
-                feedback=_str_or_none(r.get("feedback")),
-                created_at=_datetime_or_none(r.get("created_at")),
+                feedback=str_or_none(r.get("feedback")),
+                created_at=datetime_or_none(r.get("created_at")),
             )
             for r in value.get("rounds", ())
         ),
         approved_round=(None if aprobada is None else int(aprobada)),
-        started_at=_datetime_or_none(value.get("started_at")),
-        finished_at=_datetime_or_none(value.get("finished_at")),
+        started_at=datetime_or_none(value.get("started_at")),
+        finished_at=datetime_or_none(value.get("finished_at")),
     )
 
 
@@ -433,14 +417,14 @@ def _research_from(value: object) -> ResearchPhase | None:
             ResearchRound(
                 round=int(r["round"]),
                 report=_report_from(r["report"]),
-                feedback=_str_or_none(r.get("feedback")),
-                created_at=_datetime_or_none(r.get("created_at")),
+                feedback=str_or_none(r.get("feedback")),
+                created_at=datetime_or_none(r.get("created_at")),
             )
             for r in value.get("rounds", ())
         ),
         approved_round=(None if aprobada is None else int(aprobada)),
-        started_at=_datetime_or_none(value.get("started_at")),
-        finished_at=_datetime_or_none(value.get("finished_at")),
+        started_at=datetime_or_none(value.get("started_at")),
+        finished_at=datetime_or_none(value.get("finished_at")),
     )
 
 
@@ -450,7 +434,7 @@ def _report_from(value: Any) -> ResearchReport:
             ResearchFinding(
                 claim=str(f["claim"]),
                 relevance=str(f["relevance"]),
-                source_url=_str_or_none(f.get("source_url")),
+                source_url=str_or_none(f.get("source_url")),
             )
             for f in value.get("findings", ())
         ),
@@ -462,13 +446,5 @@ def _report_from(value: Any) -> ResearchReport:
         ),
         used_web_search=bool(value.get("used_web_search", False)),
         queries_used=int(value.get("queries_used", 0)),
-        limitations=_str_or_none(value.get("limitations")),
+        limitations=str_or_none(value.get("limitations")),
     )
-
-
-def _str_or_none(value: object) -> str | None:
-    return None if value is None else str(value)
-
-
-def _datetime_or_none(value: object) -> datetime | None:
-    return None if value is None else datetime.fromisoformat(str(value))

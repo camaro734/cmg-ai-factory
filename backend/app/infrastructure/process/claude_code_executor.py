@@ -49,13 +49,10 @@ real —contenedor o namespace— es un hito posterior. Ver ADR 0010.
 from __future__ import annotations
 
 import contextlib
-import os
-import signal
 import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import IO
 
 from app.core.logging import get_logger
 from app.domain.ports.agent_executor import (
@@ -63,14 +60,13 @@ from app.domain.ports.agent_executor import (
     AgentInvocation,
     RawAgentResult,
 )
+from app.infrastructure.process.subprocess_tools import (
+    elapsed_ms,
+    read_capped,
+    wait_or_kill_group,
+)
 
 logger = get_logger(__name__)
-
-#: Lo que se lee de cada extremo de cada flujo. El resto se descarta sin cargarlo.
-READ_CAP_BYTES = 32 * 1024
-
-#: Margen entre el SIGTERM y el SIGKILL al grupo de procesos.
-GRACE_SECONDS = 5
 
 HOME_MODE = 0o700
 
@@ -127,19 +123,21 @@ class ClaudeCodeExecutor(AgentExecutor):
                     timed_out=False,
                     stdout="",
                     stderr=START_FAILURE_MESSAGE,
-                    duration_ms=_elapsed_ms(inicio),
+                    duration_ms=elapsed_ms(inicio),
                     started=False,
                 )
 
             self._write_prompt(proceso, invocation.prompt)
-            codigo, vencido = self._wait(proceso, invocation.timeout_seconds)
+            codigo, vencido = wait_or_kill_group(
+                proceso, invocation.timeout_seconds, timeout_event="agente_vencido"
+            )
 
             return RawAgentResult(
                 exit_code=codigo,
                 timed_out=vencido,
-                stdout=_read_capped(salida),
-                stderr=_read_capped(errores),
-                duration_ms=_elapsed_ms(inicio),
+                stdout=read_capped(salida),
+                stderr=read_capped(errores),
+                duration_ms=elapsed_ms(inicio),
             )
 
     # --- Interno ------------------------------------------------------------
@@ -212,62 +210,3 @@ class ClaudeCodeExecutor(AgentExecutor):
             "GIT_SSH_COMMAND": "false",
             "GIT_OPTIONAL_LOCKS": "0",
         }
-
-    @staticmethod
-    def _wait(proceso: subprocess.Popen[bytes], timeout: int) -> tuple[int | None, bool]:
-        """Espera al proceso. Si vence el plazo, mata el **grupo** entero."""
-        try:
-            return proceso.wait(timeout=timeout), False
-        except subprocess.TimeoutExpired:
-            logger.warning("agente_vencido", timeout_seconds=timeout)
-
-        _kill_group(proceso, signal.SIGTERM)
-        try:
-            proceso.wait(timeout=GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            _kill_group(proceso, signal.SIGKILL)
-            # Sin plazo: tras SIGKILL el núcleo no deja opción a resistirse.
-            proceso.wait()
-
-        # El código que devolvería ahora es el de la señal, no del agente: se
-        # descarta a propósito (ver `agent_run_rules.status_for`).
-        return None, True
-
-
-def _kill_group(proceso: subprocess.Popen[bytes], sig: signal.Signals) -> None:
-    """Señal a todo el grupo de procesos, no solo al hijo directo."""
-    try:
-        os.killpg(os.getpgid(proceso.pid), sig)
-    except (ProcessLookupError, PermissionError, OSError) as exc:
-        # Ya había terminado, o el grupo desapareció entre medias.
-        logger.warning("grupo_de_procesos_no_señalizado", error=type(exc).__name__)
-
-
-def _read_capped(fichero: IO[bytes]) -> str:
-    """Cabeza y cola de un fichero temporal, sin cargarlo entero en memoria.
-
-    La cola importa: el resumen final del agente —y el error, si lo hubo— está en
-    las últimas líneas, y quedarse solo con el principio dejaría fuera justo lo
-    que hay que leer.
-    """
-    fichero.seek(0, os.SEEK_END)
-    total = fichero.tell()
-
-    fichero.seek(0)
-    if total <= 2 * READ_CAP_BYTES:
-        return fichero.read().decode("utf-8", errors="replace")
-
-    cabeza = fichero.read(READ_CAP_BYTES)
-    fichero.seek(total - READ_CAP_BYTES)
-    cola = fichero.read(READ_CAP_BYTES)
-    omitidos = total - 2 * READ_CAP_BYTES
-
-    return (
-        cabeza.decode("utf-8", errors="replace")
-        + f"\n[... {omitidos} bytes omitidos ...]\n"
-        + cola.decode("utf-8", errors="replace")
-    )
-
-
-def _elapsed_ms(inicio: float) -> int:
-    return int((time.monotonic() - inicio) * 1000)
