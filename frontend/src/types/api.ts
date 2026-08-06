@@ -42,6 +42,8 @@ export interface ExecutionPlan {
   visual: boolean;
   /** La tarea lleva investigación previa (ADR 0020): fase de investigación al principio. */
   research: boolean;
+  /** La tarea publicará sola al terminar en verde (ADR 0022). */
+  auto_publish: boolean;
   plan_fingerprint: string;
 }
 
@@ -185,6 +187,8 @@ export interface CreateExecutionRequest {
   visual?: boolean | null;
   /** Toggle "Investigar antes" (ADR 0020): misma semántica que `visual`. */
   research?: boolean | null;
+  /** Toggle "Publicar automáticamente" (ADR 0022): decisión explícita del creador. */
+  auto_publish?: boolean;
 }
 
 export interface ResolveBlockBody {

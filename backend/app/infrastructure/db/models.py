@@ -68,6 +68,7 @@ class ExecutionModel(Base):
     visual: Mapped[bool | None] = mapped_column(Boolean)
     # La tarea lleva investigación previa (ADR 0020). Mismo criterio que `visual`.
     research: Mapped[bool | None] = mapped_column(Boolean)
+    auto_publish: Mapped[bool | None] = mapped_column(Boolean)
     record_version: Mapped[int] = mapped_column(Integer, nullable=False, default=RECORD_VERSION)
 
 

@@ -118,6 +118,7 @@ class CreateExecution(_ExecutionCommand):
         unblocked: bool = False,
         visual: bool | None = None,
         research: bool | None = None,
+        auto_publish: bool = False,
     ) -> Execution:
         # WorkRequest valida id y descripción; lanza DomainValidationError (422).
         # `visual` (ADR 0019) y `research` (ADR 0020) son preferencias del
@@ -194,6 +195,7 @@ class CreateExecution(_ExecutionCommand):
             unblocked=unblocked,
             visual=plan.visual,
             research=plan.research,
+            auto_publish=auto_publish,
         )
 
         try:

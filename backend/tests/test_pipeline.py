@@ -40,9 +40,11 @@ from app.domain.entities.agent import AgentRole
 from app.domain.entities.execution import Execution, ExecutionStatus
 from app.domain.entities.pipeline import (
     PIPELINE_PHASE_ORDER,
+    DesignStatus,
     PipelinePhaseName,
     PipelinePhaseStatus,
     PipelineStatus,
+    ResearchStatus,
 )
 from app.domain.entities.project_capabilities import Capability, ProjectCapabilities
 from app.domain.entities.project_command import CommandName, ProjectCommand, ProjectCommandSet
@@ -407,6 +409,7 @@ def _preparar(
     *,
     visual: bool = False,
     research: bool = False,
+    auto_publish: bool = False,
     work_request_id: str = "req-pipeline-1",
 ) -> tuple[Execution, str]:
     """Deja una ejecución en `prepared` y devuelve su huella de plan.
@@ -427,6 +430,7 @@ def _preparar(
         created_by="test-admin",
         visual=visual,
         research=research,
+        auto_publish=auto_publish,
     )
     if ejecucion.record.status is ExecutionStatus.PENDING_APPROVAL:
         ejecucion = aprobar_ejecucion.execute(
@@ -465,6 +469,7 @@ def _construir_pipeline(
     auditor: ResearchAuditor | None = None,
     max_research_rounds: int = 2,
     team_roster: TeamRoster | None = None,
+    auto_publisher: object = None,
 ) -> RunPipeline:
     return RunPipeline(
         catalogo,
@@ -500,6 +505,7 @@ def _construir_pipeline(
         if investigador is None or auditor is None
         else ResearchRoundRunner(investigador, auditor, max_rounds=max_research_rounds),
         team_roster=team_roster,
+        auto_publisher=auto_publisher,  # type: ignore[arg-type]
     )
 
 
@@ -540,6 +546,7 @@ def entorno(
         max_research_rounds: int = 2,
         sin_investigador: bool = False,
         team_roster: TeamRoster | None = None,
+        auto_publisher: object = None,
     ) -> RunPipeline:
         return _construir_pipeline(
             catalogo=catalogo_temporal,
@@ -567,6 +574,7 @@ def entorno(
             auditor=None if sin_investigador else (auditor or AuditorInvestigacionFalso()),
             max_research_rounds=max_research_rounds,
             team_roster=team_roster,
+            auto_publisher=auto_publisher,
         )
 
     return {
@@ -1857,3 +1865,105 @@ def test_sin_plantilla_el_developer_usa_preferred_agents(
 
     assert agente.invocaciones, "El developer no llegó a lanzarse."
     assert MODELO in agente.invocaciones[0].argv
+
+
+# --- Publicación automática (ADR 0022) ---------------------------------------
+
+
+@pytest.fixture
+def entorno_automatico(
+    entorno: dict[str, object],
+    crear_ejecucion: CreateExecution,
+    aprobar_ejecucion: ApproveExecution,
+    preparar_ejecucion: PrepareExecution,
+    planificador: PlanWorkRequest,
+) -> dict[str, object]:
+    """Ejecución con investigación, visual y `auto_publish`: el caso completo."""
+    ejecucion, huella = _preparar(
+        crear_ejecucion,
+        aprobar_ejecucion,
+        preparar_ejecucion,
+        planificador,
+        visual=True,
+        research=True,
+        auto_publish=True,
+        work_request_id="req-pipeline-auto",
+    )
+    datos = dict(entorno)
+    datos["ejecucion"] = ejecucion
+    datos["huella"] = huella
+    return datos
+
+
+def test_con_auto_publish_el_pipeline_corre_sin_pausas_y_publica(
+    entorno_automatico: dict[str, object],
+) -> None:
+    """El caso completo del ADR 0022: investigación y diseño se aprueban solos,
+    el pipeline llega al final y la publicación se dispara con la identidad de
+    quien lanzó. Los caminos son los mismos que a mano: las fases quedan
+    APPROVED, no saltadas."""
+    fabricar = entorno_automatico["fabricar"]
+    publicaciones: list[tuple[str, str]] = []
+    pipeline = fabricar(  # type: ignore[operator]
+        delivery_enabled=True,
+        auto_publisher=lambda execution_id, approved_by: publicaciones.append(
+            (execution_id, approved_by)
+        ),
+    )
+
+    exec_id = _lanzar(entorno_automatico, pipeline)
+
+    registro = entorno_automatico["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro is not None
+    assert registro.research is not None
+    assert registro.research.status is ResearchStatus.APPROVED
+    assert registro.design is not None
+    assert registro.design.status is DesignStatus.APPROVED
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert registro.pull_request is not None
+    assert publicaciones == [(exec_id, "test-admin")]
+
+
+def test_sin_auto_publish_la_publicacion_no_se_dispara(
+    entorno: dict[str, object],
+) -> None:
+    """Sin marcar la casilla, nada cambia: el pipeline termina en su pausa de
+    siempre y el publicador automático ni se toca."""
+    fabricar = entorno["fabricar"]
+    publicaciones: list[tuple[str, str]] = []
+    pipeline = fabricar(  # type: ignore[operator]
+        delivery_enabled=True,
+        auto_publisher=lambda execution_id, approved_by: publicaciones.append(
+            (execution_id, approved_by)
+        ),
+    )
+
+    exec_id = _lanzar(entorno, pipeline)
+
+    registro = entorno["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro is not None
+    assert registro.status is PipelineStatus.AWAITING_APPROVAL
+    assert publicaciones == []
+
+
+def test_el_veto_de_seguridad_detiene_tambien_las_tareas_automaticas(
+    entorno_automatico: dict[str, object],
+) -> None:
+    """La red de seguridad no se negocia (ADR 0022): un veto en la auditoría de
+    la investigación detiene el pipeline y la publicación jamás se dispara."""
+    fabricar = entorno_automatico["fabricar"]
+    publicaciones: list[tuple[str, str]] = []
+    pipeline = fabricar(  # type: ignore[operator]
+        delivery_enabled=True,
+        auditor=AuditorInvestigacionFalso(veta=True),
+        auto_publisher=lambda execution_id, approved_by: publicaciones.append(
+            (execution_id, approved_by)
+        ),
+    )
+
+    exec_id = _lanzar(entorno_automatico, pipeline)
+
+    registro = entorno_automatico["pipeline_registry"].get(exec_id)  # type: ignore[attr-defined]
+    assert registro is not None
+    assert registro.status is PipelineStatus.SECURITY_VETOED
+    assert publicaciones == []

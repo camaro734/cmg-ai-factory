@@ -566,6 +566,11 @@ class CreateExecutionRequest(BaseModel):
     visual: bool | None = None
     # Toggle "Investigar antes" (ADR 0020): misma semántica que `visual`.
     research: bool | None = None
+    # Toggle "Publicar automáticamente" (ADR 0022): preferencia EXPLÍCITA del
+    # creador — la aprobación humana movida al principio. El endpoint exige el
+    # permiso de entrega (`run:delivery`): publicar sin pausa es un acto de
+    # quien puede publicar.
+    auto_publish: bool = False
 
 
 class ApproveExecutionRequest(BaseModel):
@@ -622,6 +627,8 @@ class ExecutionResponse(BaseModel):
     visual: bool
     # La tarea lleva investigación previa (ADR 0020).
     research: bool
+    # La tarea publicará sola al terminar en verde (ADR 0022).
+    auto_publish: bool
 
     @classmethod
     def from_entity(cls, execution: Execution) -> ExecutionResponse:
@@ -653,6 +660,7 @@ class ExecutionResponse(BaseModel):
             warnings=list(execution.warnings),
             visual=record.visual,
             research=record.research,
+            auto_publish=record.auto_publish,
         )
 
 

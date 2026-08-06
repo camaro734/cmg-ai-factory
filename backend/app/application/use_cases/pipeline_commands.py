@@ -302,6 +302,12 @@ class RunPipeline:
         *,
         max_repairs: int = 0,
         research: ResearchRoundRunner | None = None,
+        # Publicación automática (ADR 0022): la MISMA aprobación de un clic que
+        # pulsaría una persona (fusionar el PR y, en la fábrica, desplegar),
+        # invocada al terminar en verde una tarea con `auto_publish`. La
+        # construye quien cablea (deps), igual que la entrega automática del
+        # Execution Engine. Sin ella, la tarea queda en su pausa de siempre.
+        auto_publisher: Callable[[str, str], None] | None = None,
         # Plantilla de equipo (ADR 0018/0021): la fuente del modelo del
         # developer que se lanza, para que el panel no muestre una cosa y se
         # ejecute otra. Opcional con fallback a `preferred_agents`.
@@ -329,6 +335,7 @@ class RunPipeline:
         # sin investigación no tenga que cablearla: una ejecución que SÍ la
         # pida sobre una instancia sin investigador responde 409, no un 500.
         self._research = research
+        self._auto_publisher = auto_publisher
         self._team_roster = team_roster
 
     # --- Lanzamiento en segundo plano ---------------------------------------
@@ -410,6 +417,7 @@ class RunPipeline:
             finally:
                 global_lock.__exit__(None, None, None)
                 exec_lock.__exit__(None, None, None)
+            self._continue_if_auto(prep, requested_by)
 
         logger.info(
             "pipeline_iniciado",
@@ -573,6 +581,7 @@ class RunPipeline:
             finally:
                 global_lock.__exit__(None, None, None)
                 exec_lock.__exit__(None, None, None)
+            self._continue_if_auto(prep, requested_by)
 
         logger.info(
             "pipeline_investigacion_reanudada",
@@ -724,6 +733,7 @@ class RunPipeline:
             finally:
                 global_lock.__exit__(None, None, None)
                 exec_lock.__exit__(None, None, None)
+            self._continue_if_auto(prep, requested_by)
 
         logger.info(
             "pipeline_diseno_reanudado",
@@ -733,6 +743,67 @@ class RunPipeline:
         )
         self._background.submit(job)
         return record
+
+    def _continue_if_auto(self, prep: _Prepared, requested_by: str) -> None:
+        """Colofón de cada tramo en segundo plano (ADR 0022).
+
+        Si la tarea pidió publicación automática y este tramo terminó en una
+        pausa humana, invoca la MISMA aprobación que pulsaría una persona —
+        `approve_research`, `approve_design` o la aprobación de un clic — con
+        la identidad de quien lanzó el tramo. Corre DESPUÉS de soltar los
+        bloqueos: cada aprobación los vuelve a tomar, como si viniera del
+        panel. Cualquier fallo se registra y deja la pausa como estaba: nunca
+        peor que el flujo manual. Las ampliaciones ("pedir más", "pedir
+        cambios") no encadenan continuación: son actos de una persona que
+        quiere revisar.
+        """
+        ejecucion = self._executions.get(prep.execution.execution_id)
+        if ejecucion is None or not ejecucion.auto_publish:
+            return
+        try:
+            if ejecucion.status is ExecutionStatus.AWAITING_RESEARCH_APPROVAL:
+                logger.info(
+                    "pipeline_continuacion_automatica",
+                    execution_id=ejecucion.execution_id.value,
+                    paso="investigacion",
+                )
+                self.approve_research(
+                    ejecucion.execution_id.value,
+                    prep.description,
+                    prep.project_hint,
+                    ejecucion.plan_fingerprint,
+                    requested_by,
+                )
+            elif ejecucion.status is ExecutionStatus.AWAITING_DESIGN_APPROVAL:
+                logger.info(
+                    "pipeline_continuacion_automatica",
+                    execution_id=ejecucion.execution_id.value,
+                    paso="diseno",
+                )
+                self.approve_design(
+                    ejecucion.execution_id.value,
+                    prep.description,
+                    prep.project_hint,
+                    ejecucion.plan_fingerprint,
+                    requested_by,
+                )
+            elif (
+                ejecucion.status is ExecutionStatus.AWAITING_APPROVAL
+                and self._auto_publisher is not None
+            ):
+                logger.info(
+                    "pipeline_continuacion_automatica",
+                    execution_id=ejecucion.execution_id.value,
+                    paso="publicacion",
+                )
+                self._auto_publisher(ejecucion.execution_id.value, requested_by)
+        except Exception:
+            # La pausa queda intacta y el panel la muestra como siempre: el
+            # camino manual sigue disponible.
+            logger.exception(
+                "pipeline_continuacion_automatica_fallida",
+                execution_id=ejecucion.execution_id.value,
+            )
 
     def _take_locks_and_run(
         self, prep: _Prepared, record: PipelineRun
