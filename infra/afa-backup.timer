@@ -1,0 +1,13 @@
+# Dispara afa-backup.service cada madrugada. `Persistent=true` recupera la
+# ejecución perdida si la máquina estaba apagada a esa hora.
+
+[Unit]
+Description=CMG AI Factory backup diario
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
