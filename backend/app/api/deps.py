@@ -857,7 +857,9 @@ def _rebuild_role_agents(app: FastAPI) -> Callable[[], None]:
 
 def get_team_roster(request: Request) -> TeamRoster:
     app = request.app
-    return YamlTeamRoster(app.state.agent_catalog, _rebuild_role_agents(app))
+    return YamlTeamRoster(
+        app.state.agent_catalog, app.state.team_overrides, _rebuild_role_agents(app)
+    )
 
 
 def get_list_team(

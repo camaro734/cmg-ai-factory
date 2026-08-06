@@ -1,7 +1,9 @@
 # ADR 0018 — Plantilla de equipo editable desde el panel
 
 Fecha: 2026-07-22
-Estado: aceptado
+Estado: aceptado — la persistencia de las reasignaciones (punto 2) está
+matizada por el [ADR 0021](0021-reasignaciones-fuera-del-arbol-desplegable.md):
+ya no se escriben en los `agent.yaml`, sino en `state/team/overrides.json`.
 
 ## Contexto
 

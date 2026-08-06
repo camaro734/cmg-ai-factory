@@ -71,10 +71,10 @@ def is_ai_branch(branch: str | None) -> bool:
     return branch is not None and branch.startswith(AI_BRANCH_PREFIX)
 
 
-# Ficheros que la propia plataforma reescribe en caliente: los `agent.yaml`
-# donde la interfaz de equipo persiste el proveedor y el modelo de cada rol
-# (ADR 0018). Su deriva sin confirmar en el checkout de origen es esperable y
-# no contamina los worktrees, que nacen del estado confirmado.
+# Ficheros que la interfaz de equipo reescribía en caliente antes del ADR 0021
+# (las reasignaciones viven ahora en `state/`, fuera del árbol). La tolerancia
+# se conserva para los checkouts que aún arrastren esa deriva de la época
+# anterior: no contamina los worktrees, que nacen del estado confirmado.
 TEAM_MANAGED_FILE = re.compile(r"^agents/[a-z0-9_-]+/agent\.yaml$")
 
 

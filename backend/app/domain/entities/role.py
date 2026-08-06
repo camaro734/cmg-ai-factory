@@ -69,8 +69,9 @@ class Permission(StrEnum):
     UNBLOCK_PLAN = "unblock:plan"
     # Plantilla de equipo editable (ADR 0018). Leer la plantilla —qué rol usa qué
     # proveedor y modelo— no es lo mismo que reasignarla: lo primero solo consulta
-    # el catálogo cargado, lo segundo reescribe un agent.yaml, recarga el catálogo
-    # en caliente y queda auditado. Por eso son dos permisos. Gestionar es
+    # el catálogo cargado, lo segundo persiste una reasignación en `state/`
+    # (ADR 0021), recarga el catálogo en caliente y queda auditado. Por eso son
+    # dos permisos. Gestionar es
     # exclusivo de administración; leer lo tienen operador y administración (el
     # viewer se mantiene mínimo: solo proyectos).
     READ_TEAM = "read:team"

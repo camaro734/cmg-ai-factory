@@ -2,8 +2,9 @@
 
 Un solo acto: cambiar el proveedor y el modelo de un rol. Valida en el dominio
 (reglas duras de `team_rules`), comprueba contra el panel que el proveedor está
-activo con credencial, escribe el `agent.yaml` y recarga en caliente (a través del
-`TeamRoster`), y **audita** el cambio en el log de gobernanza (ADR 0016). La
+activo con credencial, persiste la reasignación fuera del árbol desplegable
+(ADR 0021) y recarga en caliente (a través del `TeamRoster`), y **audita** el
+cambio en el log de gobernanza (ADR 0016). La
 auditoría se registra solo si la reasignación se completó: un rechazo de validación
 o un fallo de escritura no dejan entrada.
 """

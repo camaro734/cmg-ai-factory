@@ -136,6 +136,11 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "Auditoría de gobernanza (ADR 0016): lee y escribe eventos de resolución "
         "de bloqueos sin guardar la petición cruda ni ningún secreto."
     ),
+    "app/infrastructure/state/file_team_overrides.py": (
+        "Reasignaciones de la plantilla de equipo (ADR 0021): lee y escribe un "
+        "único fichero JSON en state/, fuera del árbol desplegable, precisamente "
+        "para que la interfaz de equipo no escriba nunca dentro del repositorio."
+    ),
     "app/infrastructure/state/json_deploy_registry.py": (
         "Registro de despliegues (ADR 0017): lee y escribe el estado del "
         "autodespliegue (fases, log redactado), sin secretos."
@@ -196,11 +201,6 @@ ADAPTADORES_AUTORIZADOS_A_LEER_FICHEROS: dict[str, str] = {
         "del proyecto ni del workspace, y NO lee la sesión OAuth: la credencial "
         "la localiza el propio Claude Code a través de CLAUDE_CONFIG_DIR, así "
         "que este módulo nunca toca un secreto."
-    ),
-    "app/infrastructure/config_files/yaml_team_roster.py": (
-        "Plantilla de equipo editable (ADR 0018): lee y reescribe el agent.yaml "
-        "de un rol para reasignar su proveedor/modelo, preservando comentarios. "
-        "No toca credenciales ni otro estado."
     ),
     "app/infrastructure/ai_providers/http_model_catalog.py": (
         "Selector de modelos vivo (ADR 0018): lee exclusivamente la respuesta "
