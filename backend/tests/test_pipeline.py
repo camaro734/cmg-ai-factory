@@ -31,6 +31,7 @@ from app.application.use_cases.pipeline_commands import (
 )
 from app.application.use_cases.pipeline_delivery import PipelineDeliveryRunner
 from app.application.use_cases.pipeline_design import DesignRoundRunner
+from app.application.use_cases.pipeline_developer import DeveloperRunner
 from app.application.use_cases.pipeline_research import ResearchRoundRunner
 from app.application.use_cases.plan_work_request import PlanWorkRequest
 from app.core.exceptions import ConflictError
@@ -465,9 +466,16 @@ def _construir_pipeline(
         execution_registry,  # type: ignore[arg-type]
         workspace_registry,  # type: ignore[arg-type]
         workspace_git,  # type: ignore[arg-type]
-        agente,
+        # El colaborador del developer se monta aquí igual que en deps.py.
+        DeveloperRunner(
+            agente,
+            LocalWorkspaceChangeInspector(),
+            agent_run_registry,
+            binary_path="/usr/bin/true",
+            timeout_seconds=900,
+            max_budget_usd=5.0,
+        ),
         comandos,
-        LocalWorkspaceChangeInspector(),
         diff_reader,
         seguridad,
         revisor,
@@ -476,14 +484,10 @@ def _construir_pipeline(
         # El colaborador de entrega se monta aquí igual que en deps.py.
         PipelineDeliveryRunner(publicador, forja, enabled=delivery_enabled),
         bloqueo,
-        agent_run_registry,
         pipeline_registry,
         report_store,
         planificador,
         RunnerSincrono(),
-        binary_path="/usr/bin/true",
-        agent_timeout_seconds=900,
-        agent_max_budget_usd=5.0,
         max_repairs=max_repairs,
         # El colaborador de investigación se monta aquí igual que en deps.py:
         # sin investigador o sin auditor, la fase queda sin cablear (None).

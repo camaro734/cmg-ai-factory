@@ -48,6 +48,7 @@ from app.application.use_cases.pipeline_design import (
     DesignRoundResultKind,
     DesignRoundRunner,
 )
+from app.application.use_cases.pipeline_developer import DeveloperRunner
 from app.application.use_cases.pipeline_research import (
     RESEARCH_FAILED,
     ResearchRoundResultKind,
@@ -82,8 +83,7 @@ from app.domain.entities.project_metadata import ProjectMetadata
 from app.domain.entities.work_request import WorkRequest
 from app.domain.entities.workspace import WorkspaceRecord, WorktreeEntry
 from app.domain.exceptions import DomainValidationError
-from app.domain.ports.agent_executor import AgentExecutor, AgentInvocation
-from app.domain.ports.agent_run_registry import AgentRunAlreadyExistsError, AgentRunRegistry
+from app.domain.ports.agent_executor import AgentInvocation
 from app.domain.ports.background_runner import BackgroundRunner
 from app.domain.ports.command_executor import CommandExecutor
 from app.domain.ports.command_lock import CommandLock, LockNotAvailableError
@@ -101,14 +101,12 @@ from app.domain.ports.role_agent import (
     VerificationOutcome,
 )
 from app.domain.ports.team_roster import TeamRoster
-from app.domain.ports.workspace_change_inspector import WorkspaceChangeInspector
 from app.domain.ports.workspace_diff_reader import WorkspaceDiffReader
 from app.domain.ports.workspace_git import WorkspaceGit
 from app.domain.ports.workspace_registry import WorkspaceRegistry
 from app.domain.services import (
     agent_prompt,
     agent_run_rules,
-    agent_target,
     command_run_rules,
     command_target,
     execution_rules,
@@ -289,23 +287,18 @@ class RunPipeline:
         executions: ExecutionRegistry,
         workspaces: WorkspaceRegistry,
         git: WorkspaceGit,
-        agent_executor: AgentExecutor,
+        developer: DeveloperRunner,
         command_executor: CommandExecutor,
-        change_inspector: WorkspaceChangeInspector,
         diff_reader: WorkspaceDiffReader,
         security_agent: RoleAgent[SecurityVerdict],
         reviewer_agent: RoleAgent[ReviewReport],
         design: DesignRoundRunner,
         delivery: PipelineDeliveryRunner,
         lock: CommandLock,
-        agent_runs: AgentRunRegistry,
         pipelines: PipelineRegistry,
         report_store: ReportStore,
         planner: PlanWorkRequest,
         background: BackgroundRunner,
-        binary_path: str,
-        agent_timeout_seconds: int,
-        agent_max_budget_usd: float,
         *,
         max_repairs: int = 0,
         research: ResearchRoundRunner | None = None,
@@ -318,23 +311,18 @@ class RunPipeline:
         self._executions = executions
         self._workspaces = workspaces
         self._git = git
-        self._agent_executor = agent_executor
+        self._developer = developer
         self._command_executor = command_executor
-        self._change_inspector = change_inspector
         self._diff_reader = diff_reader
         self._security = security_agent
         self._reviewer = reviewer_agent
         self._design = design
         self._delivery = delivery
         self._lock = lock
-        self._agent_runs = agent_runs
         self._pipelines = pipelines
         self._report_store = report_store
         self._planner = planner
         self._background = background
-        self._binary_path = binary_path
-        self._agent_timeout_seconds = agent_timeout_seconds
-        self._agent_max_budget_usd = agent_max_budget_usd
         self._max_repairs = max_repairs
         # Fase de investigación (ADR 0020), extraída a su propio colaborador
         # (`ResearchRoundRunner`). Opcional para que un despliegue (o un test)
@@ -844,18 +832,13 @@ class RunPipeline:
             raise ConflictError(NOT_A_WORKTREE_MESSAGE)
 
         try:
-            invocacion = agent_target.build_agent_invocation(
-                binary_path=self._binary_path,
+            invocacion = self._developer.build_invocation(
                 model=modelo,
                 prompt=prompt,
-                timeout_seconds=self._agent_timeout_seconds,
-                max_budget_usd=self._agent_max_budget_usd,
-                workspace_path=workspace.path,
-                project_local_path=proyecto.local_path,
-                project_workspace_path=proyecto.workspace_path,
+                workspace=workspace,
+                project=proyecto,
                 worktree=entrada,
                 execution_branch=ejecucion.branch.value,
-                default_branch=proyecto.default_branch,
             )
         except command_target.CommandTargetError as exc:
             raise ConflictError(str(exc)) from exc
@@ -1319,9 +1302,12 @@ class RunPipeline:
         self, prep: _Prepared, record: PipelineRun, requested_by: str
     ) -> tuple[PipelineRun, AgentRunRecord]:
         record = self._start_phase(record, PipelinePhaseName.DEVELOPER)
-        run = self._run_developer(
-            prep,
-            requested_by,
+        run = self._developer.run(
+            execution=prep.execution,
+            workspace=prep.workspace,
+            project=prep.project,
+            model=prep.model,
+            requested_by=requested_by,
             invocation=prep.invocation,
             run_request_id=f"pipeline--{prep.execution.execution_id.value}",
         )
@@ -1626,78 +1612,6 @@ class RunPipeline:
                 fallos.append((nombre.value, salida))
         return None, tuple(resultados), tuple(fallos)
 
-    def _run_developer(
-        self,
-        prep: _Prepared,
-        requested_by: str,
-        *,
-        invocation: AgentInvocation,
-        run_request_id: str,
-    ) -> AgentRunRecord:
-        """Lanza el developer (Claude Code) y persiste su `AgentRunRecord`.
-
-        Mismo desenlace y misma redacción que `RunClaudeAgent._execute_and_record`,
-        pero orquestado por el pipeline, que ya sostiene los bloqueos. La
-        `invocation` y el `run_request_id` los aporta quien llama: la ronda inicial
-        pasa la invocación original; cada corrección pasa una derivada con el
-        prompt de corrección y un `run_request_id` propio, para que cada ronda deje
-        su propio `AgentRunRecord` (ADR 0015).
-        """
-        run_id = agent_run_rules.build_agent_run_id(run_request_id)
-        inicio = datetime.now(UTC)
-
-        inicial = AgentRunRecord(
-            agent_run_id=run_id,
-            agent_run_request_id=run_request_id,
-            execution_id=prep.execution.execution_id.value,
-            workspace_id=prep.workspace.workspace_id,
-            project_key=prep.project.key,
-            model=prep.model,
-            status=AgentRunStatus.RUNNING,
-            timeout_seconds=invocation.timeout_seconds,
-            started_at=inicio,
-            requested_by=requested_by,
-            prompt_digest=agent_run_rules.prompt_digest(invocation.prompt),
-            plan_fingerprint=prep.execution.plan_fingerprint,
-            prompt_chars=len(invocation.prompt),
-        )
-        try:
-            self._agent_runs.save_new(inicial)
-        except AgentRunAlreadyExistsError:
-            # El pipeline es único por ejecución (lo garantiza save_new del
-            # pipeline), así que esto no debería ocurrir; si ocurre, se reutiliza.
-            self._agent_runs.update(inicial)
-
-        resultado = self._agent_executor.run(invocation)
-        cambios = self._change_inspector.changes_in(prep.workspace.path)
-        estado = agent_run_rules.status_for(resultado.exit_code, resultado.timed_out)
-
-        terminado = replace(
-            inicial,
-            status=estado,
-            finished_at=datetime.now(UTC),
-            exit_code=resultado.exit_code,
-            duration_ms=resultado.duration_ms,
-            output=output_safety.safe_output(
-                resultado.stdout,
-                resultado.stderr,
-                known_paths=command_target.known_paths(
-                    workspace_path=prep.workspace.path,
-                    project_local_path=prep.project.local_path,
-                    project_workspace_path=prep.project.workspace_path,
-                ),
-            ),
-            changes=cambios,
-            warnings=agent_run_rules.warnings_for(estado, cambios),
-        )
-        self._agent_runs.update(terminado)
-        logger.info(
-            "pipeline_developer_terminado",
-            execution_id=prep.execution.execution_id.value,
-            status=estado.value,
-        )
-        return terminado
-
     # --- Bucle de corrección automática (ADR 0015) --------------------------
 
     def _charge_budget(self, record: PipelineRun) -> PipelineRun:
@@ -1707,7 +1621,7 @@ class RunPipeline:
         `AFA_AGENT_MAX_BUDGET_USD` que acota cada invocación. Se persiste para que
         el coste acumulado sea visible por API y en la UI (ADR 0015).
         """
-        actualizado = replace(record, budget_usd=record.budget_usd + self._agent_max_budget_usd)
+        actualizado = replace(record, budget_usd=record.budget_usd + self._developer.max_budget_usd)
         self._pipelines.update(actualizado)
         return actualizado
 
@@ -1802,8 +1716,14 @@ class RunPipeline:
         )
         invocacion = replace(prep.invocation, prompt=prompt)
         run_request_id = f"pipeline--{prep.execution.execution_id.value}--repair-{attempt}"
-        run = self._run_developer(
-            prep, requested_by, invocation=invocacion, run_request_id=run_request_id
+        run = self._developer.run(
+            execution=prep.execution,
+            workspace=prep.workspace,
+            project=prep.project,
+            model=prep.model,
+            requested_by=requested_by,
+            invocation=invocacion,
+            run_request_id=run_request_id,
         )
         ronda = replace(ronda, developer_agent_run_id=run.agent_run_id.value, changes=run.changes)
         record = self._update_round(record, ronda)
