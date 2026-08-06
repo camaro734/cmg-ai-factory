@@ -1,0 +1,22 @@
+# Backup de la fábrica: PostgreSQL + state/ en la misma pasada.
+#
+# Oneshot que ejecuta scripts/backup.sh como `aifactory`, sin privilegio. Lo
+# dispara afa-backup.timer a diario; también puede lanzarse a mano:
+#   sudo systemctl start afa-backup.service
+# Instalación: ver infra/BACKUP_SETUP.md.
+
+[Unit]
+Description=CMG AI Factory backup (PostgreSQL + state)
+After=network.target postgresql.service
+# Si el checkout desplegado aún no trae el script (rama sin mergear), la
+# ejecución se omite sin marcar fallo, en vez de fallar cada madrugada.
+ConditionPathExists=/opt/cmg-ai-factory/platform/scripts/backup.sh
+
+[Service]
+Type=oneshot
+User=aifactory
+WorkingDirectory=/opt/cmg-ai-factory/platform
+# AFA_DATABASE_URL para pg_dump; el resto de variables no se usan.
+EnvironmentFile=/opt/cmg-ai-factory/platform/infra/.env
+ExecStart=/opt/cmg-ai-factory/platform/scripts/backup.sh
+TimeoutStartSec=900

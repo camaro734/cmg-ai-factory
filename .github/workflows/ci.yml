@@ -59,3 +59,11 @@ jobs:
 
       - name: Lint (eslint)
         run: npm run lint
+
+      - name: Tests (vitest)
+        run: npm run test
+
+      # El build de producción también se valida: un cambio que rompa
+      # `next build` rompería el autodespliegue (ADR 0017), no la CI.
+      - name: Build (next build)
+        run: npm run build
