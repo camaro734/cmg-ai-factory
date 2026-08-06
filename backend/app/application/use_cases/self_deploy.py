@@ -1,8 +1,8 @@
 """Caso de uso SelfDeploy: el autodespliegue de la fábrica (ADR 0017).
 
 Lleva `main` a producción, en orden: **drenar** (no desplegar con pipelines en
-vuelo) → git pull → dependencias → migraciones (si las hay) → build del frontend
-(si cambió) → reinicio de servicios → healthcheck. Si el healthcheck falla,
+vuelo) → git pull → dependencias → migraciones (siempre; es idempotente) →
+build del frontend (si cambió) → reinicio de servicios → healthcheck. Si el healthcheck falla,
 **revierte** al commit anterior, reinicia y vuelve a comprobar: nunca deja el
 servicio caído.
 
@@ -100,7 +100,7 @@ class SelfDeploy:
             record = self._drain(record)
             record, from_commit, changed = self._pull(record)
             record = self._dependencies(record)
-            record = self._migrations(record, changed)
+            record = self._migrations(record)
             record = self._frontend_build(record, changed)
             record = self._restart(record)
             record = self._healthcheck(record)
@@ -167,15 +167,12 @@ class SelfDeploy:
             raise _Halt(record, DEPENDENCIES_FAILED, rollback=True)
         return self._end_phase(record, DeployPhaseName.DEPENDENCIES, DeployPhaseStatus.SUCCEEDED)
 
-    def _migrations(self, record: DeployRun, changed: str) -> DeployRun:
+    def _migrations(self, record: DeployRun) -> DeployRun:
+        # `alembic upgrade head` corre SIEMPRE, no solo cuando el diff toca
+        # `alembic/versions`: es idempotente y barato al día, y el diff no ve
+        # una migración que ya estaba en el checkout sin aplicar (incidencia
+        # del 2026-08-06, en la que ese hueco tumbó el arranque del backend).
         record = self._start_phase(record, DeployPhaseName.MIGRATIONS)
-        if not deploy_rules.migrations_changed(changed):
-            return self._end_phase(
-                record,
-                DeployPhaseName.MIGRATIONS,
-                DeployPhaseStatus.SKIPPED,
-                detail="No hay migraciones nuevas.",
-            )
         result = self._commands.run(DeployCommand.ALEMBIC_UPGRADE)
         if not result.ok:
             record = self._fail_phase(

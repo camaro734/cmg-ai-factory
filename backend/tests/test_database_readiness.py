@@ -91,3 +91,71 @@ def test_raises_when_database_unreachable() -> None:
     assert "AFA_DATABASE_URL" in mensaje
     # No se filtra la URL (lleva la contraseña embebida).
     assert "secreto" not in mensaje
+
+
+# --- Revisión de migraciones (incidencia del 2026-08-06) ---------------------
+#
+# El checkout traía la migración del rol Investigador sin aplicar y el backend
+# entró en bucle de arranque con un UndefinedColumn críptico en la primera
+# consulta. Con `expected_heads`, ese estado aborta el arranque nombrando el
+# comando exacto que falta.
+
+
+def _engine_con_esquema_y_revision(revision: str | None) -> Engine:
+    engine = _sqlite_engine()
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE executions (execution_id TEXT)"))
+        if revision is not None:
+            conn.execute(text("CREATE TABLE alembic_version (version_num TEXT)"))
+            conn.execute(text(f"INSERT INTO alembic_version VALUES ('{revision}')"))
+    return engine
+
+
+def test_pasa_cuando_la_revision_coincide() -> None:
+    engine = _engine_con_esquema_y_revision("rev-actual")
+
+    verify_database_ready(
+        engine, frozenset({"executions"}), expected_heads=frozenset({"rev-actual"})
+    )
+
+
+def test_falla_cuando_hay_migraciones_sin_aplicar() -> None:
+    engine = _engine_con_esquema_y_revision("rev-vieja")
+
+    with pytest.raises(DatabaseNotReadyError) as exc:
+        verify_database_ready(
+            engine, frozenset({"executions"}), expected_heads=frozenset({"rev-nueva"})
+        )
+
+    mensaje = str(exc.value)
+    assert "alembic upgrade head" in mensaje
+    assert "rev-vieja" in mensaje
+    assert "rev-nueva" in mensaje
+
+
+def test_falla_cuando_no_hay_tabla_de_revision() -> None:
+    """Un esquema creado sin Alembic (p. ej. `create_all`) no acredita revisión."""
+    engine = _engine_con_esquema_y_revision(None)
+
+    with pytest.raises(DatabaseNotReadyError) as exc:
+        verify_database_ready(
+            engine, frozenset({"executions"}), expected_heads=frozenset({"rev-nueva"})
+        )
+
+    assert "ninguna" in str(exc.value)
+
+
+def test_sin_expected_heads_no_se_comprueba_revision() -> None:
+    """Compatibilidad: sin cabezas declaradas, el chequeo es el de siempre."""
+    engine = _engine_con_esquema_y_revision(None)
+
+    verify_database_ready(engine, frozenset({"executions"}))
+
+
+def test_local_migration_heads_lee_el_checkout_real() -> None:
+    from pathlib import Path
+
+    from app.infrastructure.db.readiness import local_migration_heads
+
+    heads = local_migration_heads(Path(__file__).resolve().parents[1] / "alembic")
+    assert len(heads) == 1  # una sola línea de migraciones, sin ramas

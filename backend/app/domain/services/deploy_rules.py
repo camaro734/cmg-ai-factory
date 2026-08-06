@@ -20,7 +20,6 @@ from app.domain.entities.deploy import (
 #: Prefijos del diff que obligan a reconstruir el frontend o a migrar. Se miran
 #: sobre rutas relativas al repo (lo que devuelve `git diff --name-only`).
 FRONTEND_PREFIX = "frontend/"
-MIGRATIONS_PREFIX = "backend/alembic/versions/"
 
 
 def initial_phases() -> tuple[DeployPhaseResult, ...]:
@@ -79,8 +78,3 @@ def _changed_paths(raw: str) -> tuple[str, ...]:
 def frontend_changed(changed_files: str) -> bool:
     """True si el diff tocó `frontend/`: hay que reconstruir el frontend."""
     return any(path.startswith(FRONTEND_PREFIX) for path in _changed_paths(changed_files))
-
-
-def migrations_changed(changed_files: str) -> bool:
-    """True si el diff añadió o tocó una migración de Alembic."""
-    return any(path.startswith(MIGRATIONS_PREFIX) for path in _changed_paths(changed_files))

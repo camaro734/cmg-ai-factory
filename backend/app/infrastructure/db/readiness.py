@@ -14,13 +14,22 @@ que las tablas existen. Si algo falta, el proceso no llega a servir ninguna
 petición y el log dice exactamente qué arreglar —las credenciales de
 `AFA_DATABASE_URL` o `alembic upgrade head`— en vez de un 500 por petición.
 
-Qué NO comprueba: columnas, tipos ni versión de migración. Solo presencia de
-conexión y de tablas, que son las dos formas en que este despliegue ha fallado.
-La deriva fina de esquema la cubren las migraciones, no un arranque.
+Además de conexión y tablas, se compara la **revisión de Alembic** de la base
+de datos con la cabeza de `alembic/versions` del checkout: una migración sin
+aplicar tras un cambio de rama a mano no rompe en la primera consulta con un
+`UndefinedColumn` críptico, sino aquí, con el comando exacto que falta. Es la
+lección de la incidencia del 2026-08-06: el checkout traía la migración del
+rol Investigador, nadie la aplicó, y el backend entró en bucle de arranque.
+
+Qué NO comprueba: columnas ni tipos. La deriva fina de esquema la cubren las
+migraciones, no un arranque.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -37,18 +46,35 @@ class DatabaseNotReadyError(RuntimeError):
     """
 
 
-def verify_database_ready(engine: Engine, required_tables: frozenset[str]) -> None:
-    """Falla si la base de datos no conecta o le faltan tablas requeridas.
+def local_migration_heads(alembic_dir: Path) -> frozenset[str]:
+    """Las revisiones cabeza declaradas en `alembic/versions` del checkout."""
+    return frozenset(ScriptDirectory(str(alembic_dir)).get_heads())
+
+
+def verify_database_ready(
+    engine: Engine,
+    required_tables: frozenset[str],
+    *,
+    expected_heads: frozenset[str] = frozenset(),
+) -> None:
+    """Falla si la base de datos no conecta, faltan tablas o hay migraciones
+    sin aplicar.
 
     Se llama una sola vez al arrancar (ADR 0012), solo con backend Postgres. No
-    lee ningún dato de negocio: abre una conexión (`SELECT 1`) y compara los
-    nombres de tabla con los que el esquema debería tener. Levantar aquí aborta
+    lee ningún dato de negocio: abre una conexión (`SELECT 1`), compara los
+    nombres de tabla con los que el esquema debería tener y, si se aportan
+    `expected_heads` (las cabezas de `alembic/versions` del checkout), las
+    compara con la revisión aplicada en `alembic_version`. Levantar aquí aborta
     el arranque, que es justo lo que se quiere.
     """
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
             existing = set(inspect(conn).get_table_names())
+            applied: set[str] = set()
+            if expected_heads and "alembic_version" in existing:
+                filas = conn.execute(text("SELECT version_num FROM alembic_version"))
+                applied = {fila[0] for fila in filas}
     except SQLAlchemyError as exc:
         # Conexión rechazada, credenciales que no coinciden, host caído...: el
         # detalle técnico va al log; el mensaje del error apunta a la causa
@@ -67,6 +93,22 @@ def verify_database_ready(engine: Engine, required_tables: frozenset[str]) -> No
             "Faltan tablas en la base de datos: "
             f"{', '.join(sorted(missing))}. ¿Aplicaste el esquema? Ejecuta "
             "`uv run alembic upgrade head` antes de arrancar con persistencia Postgres."
+        )
+
+    if expected_heads and applied != expected_heads:
+        # Las revisiones son identificadores de fichero, no datos sensibles:
+        # nombrarlas orienta ("¿de qué rama viene esto?") sin filtrar nada.
+        logger.error(
+            "migraciones_sin_aplicar",
+            aplicadas=sorted(applied),
+            esperadas=sorted(expected_heads),
+        )
+        raise DatabaseNotReadyError(
+            "La base de datos no está en la revisión de migraciones de este "
+            f"checkout (aplicadas: {', '.join(sorted(applied)) or 'ninguna'}; "
+            f"esperadas: {', '.join(sorted(expected_heads))}). Ejecuta "
+            "`uv run alembic upgrade head` antes de arrancar. Suele pasar tras "
+            "cambiar de rama o mergear a mano sin aplicar las migraciones."
         )
 
     logger.info("base_de_datos_lista", tablas=len(existing))
