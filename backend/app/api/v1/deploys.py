@@ -27,11 +27,12 @@ router = APIRouter(prefix="/deploys", tags=["deploys"])
 def start_deploy(
     use_case: Annotated[StartDeploy, Depends(get_start_deploy)],
     principal: Annotated[
-        AuthenticatedPrincipal, Depends(require_permission(Permission.RUN_DELIVERY))
+        AuthenticatedPrincipal, Depends(require_permission(Permission.DEPLOY_PLATFORM))
     ],
 ) -> DeployRunResponse:
-    """Despliega `main` ahora (solo administración). Responde 202 con el registro
-    en `running`; el desenlace se sigue con `GET /deploys/{id}`."""
+    """Despliega `main` ahora (solo administración, `deploy:platform`). Responde
+    202 con el registro en `running`; el desenlace se sigue con
+    `GET /deploys/{id}`."""
     return DeployRunResponse.from_entity(use_case.execute(triggered_by=principal.principal_id))
 
 

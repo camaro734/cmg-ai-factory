@@ -32,3 +32,14 @@ def test_un_operador_no_puede_desplegar(operator_client: TestClient) -> None:
 def test_consultar_el_ultimo_despliegue_sin_ninguno_da_404(admin_client: TestClient) -> None:
     response = admin_client.get("/api/v1/deploys/latest")
     assert response.status_code == 404
+
+
+def test_desplegar_exige_su_propio_permiso() -> None:
+    """`deploy:platform` es un permiso distinto de `run:delivery` (reiniciar
+    los servicios de la máquina no es abrir un Pull Request), y hoy solo lo
+    tiene administración."""
+    from app.domain.entities.role import ROLE_PERMISSIONS, Permission, Role
+
+    assert Permission.DEPLOY_PLATFORM in ROLE_PERMISSIONS[Role.ADMIN]
+    assert Permission.DEPLOY_PLATFORM not in ROLE_PERMISSIONS[Role.OPERATOR]
+    assert Permission.DEPLOY_PLATFORM is not Permission.RUN_DELIVERY
