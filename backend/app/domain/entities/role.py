@@ -50,6 +50,13 @@ class Permission(StrEnum):
     # agente: escribe en el historial y en el remoto, así que tiene su propio
     # permiso y queda reservado a administración.
     RUN_DELIVERY = "run:delivery"
+    # Autodespliegue (ADR 0017). Desplegar reconstruye y REINICIA los servicios
+    # de la máquina: es un acto distinto de entregar (abrir un Pull Request), y
+    # reutilizar `run:delivery` impediría retirar uno sin retirar el otro —
+    # justo lo que la regla de este módulo prohíbe. La aprobación de un clic
+    # sigue bajo `run:delivery` porque su acto es fusionar el Pull Request; el
+    # autodespliegue que encadena es consecuencia documentada de esa decisión.
+    DEPLOY_PLATFORM = "deploy:platform"
     # Revisor automático de Pull Requests (IA). Solo lectura: la revisión se
     # genera sola, dentro de la Entrega. Mismo criterio que
     # READ_AGENT_RUNS/READ_COMMAND_RUNS: consultarla no ejecuta ni modifica nada.
@@ -129,6 +136,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.RUN_AGENT,
             # Solo administración entrega: commit, push y abrir el Pull Request.
             Permission.RUN_DELIVERY,
+            # Y solo administración despliega: reconstruye y reinicia servicios.
+            Permission.DEPLOY_PLATFORM,
             Permission.READ_PR_REVIEWS,
             # Proveedores de IA: exclusivo de administración, lectura y escritura.
             Permission.READ_AI_PROVIDERS,
