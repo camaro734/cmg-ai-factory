@@ -20,7 +20,12 @@ from app.domain.entities.agent import AgentRole
 from app.domain.entities.execution_plan import RiskLevel
 from app.domain.entities.project_key import ProjectKey
 from app.domain.exceptions import DomainValidationError
-from app.domain.ports.llm_provider import LLMProvider, Message
+from app.domain.ports.llm_provider import (
+    CompletionResult,
+    LLMProvider,
+    LLMProviderError,
+    Message,
+)
 from app.domain.ports.role_agent import (
     ProposedTask,
     RefinementAnswer,
@@ -108,7 +113,7 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
     async def run(self, context: RoleAgentContext) -> TaskBreakdown:
         mensajes = role_agent_rules.build_cto_messages(self._system_prompt, context)
 
-        resultado = await self._provider.complete(mensajes, model=self._model)
+        resultado = await self._complete(mensajes, model=self._model)
         breakdown = self._try_parse(resultado.content)
         if breakdown is not None:
             return breakdown
@@ -116,7 +121,7 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
         # Un único reintento, recordándole el formato.
         logger.info("cto_reintento_json", work_request_id=context.request.id)
         reintento = [*mensajes, Message(role="user", content=_CORRECCION)]
-        resultado = await self._provider.complete(reintento, model=self._model)
+        resultado = await self._complete(reintento, model=self._model)
         breakdown = self._try_parse(resultado.content)
         if breakdown is not None:
             return breakdown
@@ -137,7 +142,7 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
             project_briefing=project_briefing,
         )
 
-        resultado = await self._provider.complete(mensajes, model=self._model)
+        resultado = await self._complete(mensajes, model=self._model)
         refinamiento = self._try_parse_refinement(resultado.content)
         if refinamiento is not None:
             return refinamiento
@@ -145,7 +150,7 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
         # Mismo patrón que la descomposición: un único reintento con el recordatorio.
         logger.info("cto_reintento_refinamiento_json", work_request_id=context.request.id)
         reintento = [*mensajes, Message(role="user", content=_CORRECCION)]
-        resultado = await self._provider.complete(reintento, model=self._model)
+        resultado = await self._complete(reintento, model=self._model)
         refinamiento = self._try_parse_refinement(resultado.content)
         if refinamiento is not None:
             return refinamiento
@@ -220,3 +225,18 @@ class TaskDecomposerAgent(RoleAgent[TaskBreakdown], RequestRefiner):
             # Una invariante del dominio violada (lista vacía, riesgo 'blocked'...)
             # también cuenta como salida no válida: se reintenta o se rinde.
             return None
+
+    async def _complete(self, mensajes: list[Message], **kwargs: object) -> CompletionResult:
+        """Habla con el proveedor traduciendo su fallo al idioma de este agente.
+
+        Mismo criterio que el agente de seguridad: un `LLMProviderError` suelto
+        no lo captura nadie aguas arriba y subía hasta el guardián genérico del
+        pipeline como "fallo inesperado" (pasó el 2026-08-06 con el revisor en
+        Gemini). Envuelto en `RoleAgentError`, la fase lo persiste como suyo,
+        con el motivo del proveedor intacto.
+        """
+        try:
+            return await self._provider.complete(mensajes, **kwargs)  # type: ignore[arg-type]
+        except LLMProviderError as exc:
+            logger.warning("cto_proveedor_fallido", motivo=str(exc))
+            raise RoleAgentError(f"El CTO no ha podido hablar con su proveedor LLM: {exc}") from exc

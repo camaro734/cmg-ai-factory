@@ -15,7 +15,12 @@ from __future__ import annotations
 
 from app.core.logging import get_logger
 from app.domain.entities.agent import AgentRole
-from app.domain.ports.llm_provider import LLMProvider, Message
+from app.domain.ports.llm_provider import (
+    CompletionResult,
+    LLMProvider,
+    LLMProviderError,
+    Message,
+)
 from app.domain.ports.role_agent import (
     HtmlMockup,
     MockupDesigner,
@@ -108,9 +113,7 @@ class MockupDesignerAgent(RoleAgent[HtmlMockup], MockupDesigner):
         redactado y acotado del contenido se registran, como hace seguridad con un
         veredicto ilegible: sin esto, una fase de diseño fallida es opaca.
         """
-        resultado = await self._provider.complete(
-            mensajes, model=self._model, max_tokens=MOCKUP_MAX_TOKENS
-        )
+        resultado = await self._complete(mensajes, model=self._model, max_tokens=MOCKUP_MAX_TOKENS)
         try:
             return role_agent_rules.parse_designer_mockup(resultado.content), None
         except RoleAgentParseError as exc:
@@ -121,3 +124,20 @@ class MockupDesignerAgent(RoleAgent[HtmlMockup], MockupDesigner):
                 extracto=output_safety.redact(resultado.content)[:500],
             )
             return None, str(exc)
+
+    async def _complete(self, mensajes: list[Message], **kwargs: object) -> CompletionResult:
+        """Habla con el proveedor traduciendo su fallo al idioma de este agente.
+
+        Mismo criterio que el agente de seguridad: un `LLMProviderError` suelto
+        no lo captura nadie aguas arriba y subía hasta el guardián genérico del
+        pipeline como "fallo inesperado" (pasó el 2026-08-06 con el revisor en
+        Gemini). Envuelto en `RoleAgentError`, la fase lo persiste como suyo,
+        con el motivo del proveedor intacto.
+        """
+        try:
+            return await self._provider.complete(mensajes, **kwargs)  # type: ignore[arg-type]
+        except LLMProviderError as exc:
+            logger.warning("disenador_proveedor_fallido", motivo=str(exc))
+            raise RoleAgentError(
+                f"El diseñador no ha podido hablar con su proveedor LLM: {exc}"
+            ) from exc

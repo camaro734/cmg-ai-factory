@@ -337,3 +337,30 @@ async def test_revisor_rechaza_un_informe_vacio() -> None:
 
     with pytest.raises(RoleAgentError):
         await agente.run(_contexto(project=ProjectKey.FACTORY, diff="diff"))
+
+
+async def test_el_revisor_traduce_el_fallo_del_proveedor_sin_perder_el_motivo() -> None:
+    """El episodio de Gemini (2026-08-06): la API murió en la fase del revisor
+    tras un pipeline entero en verde, y el fallo salió como "inesperado". El
+    mismo contrato que seguridad: envuelto en RoleAgentError, con el motivo."""
+    motivo = "No se ha podido hablar con la API de Google Gemini."
+    provider = FailingLLMProvider(motivo)
+    agente = ReportWriterAgent(provider, model="gemini-x", system_prompt=PROMPT)
+
+    with pytest.raises(RoleAgentError) as exc:
+        await agente.run(_contexto(project=ProjectKey.FACTORY, diff="x"))
+
+    assert "proveedor" in str(exc.value)
+    assert motivo in str(exc.value)
+
+
+async def test_el_cto_traduce_el_fallo_del_proveedor_sin_perder_el_motivo() -> None:
+    motivo = "No se ha podido hablar con la API de Google Gemini."
+    provider = FailingLLMProvider(motivo)
+    agente = TaskDecomposerAgent(provider, model="gemini-x", system_prompt=PROMPT)
+
+    with pytest.raises(RoleAgentError) as exc:
+        await agente.run(_contexto(project=ProjectKey.FACTORY))
+
+    assert "proveedor" in str(exc.value)
+    assert motivo in str(exc.value)
