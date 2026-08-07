@@ -42,8 +42,6 @@ export interface ExecutionPlan {
   visual: boolean;
   /** La tarea lleva investigación previa (ADR 0020): fase de investigación al principio. */
   research: boolean;
-  /** La tarea publicará sola al terminar en verde (ADR 0022). */
-  auto_publish: boolean;
   plan_fingerprint: string;
 }
 
@@ -231,6 +229,9 @@ export interface Execution {
   workspace_id: string | null;
   failure_reason: string | null;
   warnings: string[];
+  /** La tarea publicará sola al terminar en verde (ADR 0022). Opcional: los
+   * registros anteriores al campo no lo traen. */
+  auto_publish?: boolean;
 }
 
 export interface RunAgentRequest {
