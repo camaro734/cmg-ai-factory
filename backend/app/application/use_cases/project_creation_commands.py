@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 
 from app.core.exceptions import NotImplementedAdapterError
 from app.core.logging import get_logger
+from app.domain.entities.project_capabilities import Capability
 from app.domain.entities.project_scaffold import (
     NewProjectRequest,
     ProjectCreationStatus,
@@ -34,6 +35,7 @@ from app.domain.ports.git_provider import GitProvider
 from app.domain.ports.git_publisher import GitPublishError
 from app.domain.ports.project_creation_registry import ProjectCreationRegistry
 from app.domain.ports.project_scaffolder import ProjectScaffolder
+from app.domain.services.command_policy import validate_command
 
 logger = get_logger(__name__)
 
@@ -57,6 +59,9 @@ class CreateProject:
     async def execute(self, request: NewProjectRequest, *, requested_by: str) -> ScaffoldedProject:
         if self._registry.slug_exists(request.slug):
             raise DomainValidationError(SLUG_TAKEN_MESSAGE)
+
+        for command in request.commands.commands:
+            validate_command(command)
 
         warnings: list[str] = []
         repository_url: str | None = None
@@ -91,6 +96,14 @@ class CreateProject:
             else ProjectCreationStatus.SCAFFOLDED
         )
 
+        capabilities = set(request.capabilities)
+        if Capability.OPEN_PULL_REQUEST in capabilities and repository_url is None:
+            capabilities.discard(Capability.OPEN_PULL_REQUEST)
+            warnings.append(
+                "No se declara la capacidad 'open_pull_request': no se ha creado "
+                "repositorio remoto."
+            )
+
         project = ScaffoldedProject(
             creation_id=str(uuid.uuid4()),
             slug=request.slug,
@@ -105,6 +118,8 @@ class CreateProject:
             status=status,
             created_at=datetime.now(UTC),
             created_by=requested_by,
+            capabilities=frozenset(capabilities),
+            commands=request.commands,
             warnings=tuple(warnings),
         )
         self._registry.save(project)

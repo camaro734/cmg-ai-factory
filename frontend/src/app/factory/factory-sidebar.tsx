@@ -2,13 +2,23 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { Project } from "@/types/api";
+import type { Project, ScaffoldedProject } from "@/types/api";
 
 interface FactorySidebarProps {
   projects: Project[];
+  /** Proyectos creados desde la fábrica, pendientes de incorporar al catálogo
+   * versionado (ver `docs/adr/0006-project-manager.md`). Se muestran aparte,
+   * en el mismo selector, para que "crear" y "ver lo creado" queden juntos. */
+  scaffoldedProjects?: ScaffoldedProject[];
+  /** Solo administración crea proyectos nuevos (permiso `create:project`). */
+  isAdmin?: boolean;
 }
 
-export function FactorySidebar({ projects }: FactorySidebarProps) {
+export function FactorySidebar({
+  projects,
+  scaffoldedProjects = [],
+  isAdmin = false,
+}: FactorySidebarProps) {
   const pathname = usePathname();
 
   const activeProject =
@@ -94,6 +104,32 @@ export function FactorySidebar({ projects }: FactorySidebarProps) {
           Logs
         </Link>
       </div>
+
+      {/* Creación de proyectos nuevos desde cero */}
+      {(isAdmin || scaffoldedProjects.length > 0) && (
+        <div className="sf-section">
+          <div className="sf-section-label">Creados desde la fábrica</div>
+
+          {isAdmin && (
+            <Link href="/factory/projects/new" className="sf-btn-new-project">
+              <span className="sf-btn-new-project-plus">+</span>
+              Nuevo proyecto
+            </Link>
+          )}
+
+          {scaffoldedProjects.map((project) => (
+            <span key={project.creation_id} className="sf-scaffolded-item" title={project.description}>
+              <span className="sf-scaffolded-dot" />
+              <span className="sf-scaffolded-info">
+                <span className="sf-scaffolded-name">{project.name}</span>
+                <span className="sf-scaffolded-status">
+                  {project.status === "repository_created" ? "Repositorio creado" : "Scaffold generado"}
+                </span>
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Secciones próximamente */}
       <div className="sf-section">

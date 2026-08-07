@@ -681,3 +681,96 @@ export interface ProviderModelsResponse {
   available: boolean;
   models: ProviderModel[];
 }
+
+// --- Creación de proyectos nuevos desde cero -------------------------------
+//
+// Genera un scaffold vacío (y, si el cofre tiene sesión, un repositorio remoto)
+// y persiste el registro de la creación. Espejo de
+// `backend/app/api/v1/project_creation_schemas.py`. Exclusivo de administración
+// (crear); consultar lo ya creado lo tiene también operador.
+
+export type StackTemplate = "fastapi-nextjs" | "fastapi-only" | "nextjs-only";
+
+export type RepoVisibility = "private" | "public";
+
+export type ProjectCreationStatus = "scaffolded" | "repository_created";
+
+/** Mismo conjunto que `Capability` del catálogo (`project_capabilities.py`):
+ * una capacidad solo se declara si el proyecto tiene lo que la hace posible. */
+export type Capability =
+  | "read"
+  | "create_workspace"
+  | "modify_code"
+  | "run_tests"
+  | "open_pull_request";
+
+/** Mismo conjunto cerrado que `CommandName` del catálogo (`project_command.py`). */
+export type CommandName =
+  | "test"
+  | "lint"
+  | "typecheck"
+  | "build"
+  | "compose_config"
+  | "prepare_backend"
+  | "prepare_frontend";
+
+/** Un comando tal y como lo escribe la persona en el formulario: una línea de
+ * shell. El backend la trocea a argumentos (`shlex.split`); nunca se ejecuta
+ * como cadena. */
+export interface CommandInput {
+  name: CommandName;
+  command: string;
+  workdir?: string;
+}
+
+export interface CreateProjectRequest {
+  slug: string;
+  name: string;
+  description?: string;
+  stack: StackTemplate;
+  python_version?: string;
+  node_version?: string;
+  repo_visibility?: RepoVisibility;
+  capabilities?: Capability[];
+  commands?: CommandInput[];
+}
+
+/** Un comando ya persistido: la lista de argumentos real (`argv`), nunca una
+ * cadena de shell. */
+export interface CommandOutput {
+  name: CommandName;
+  argv: string[];
+  workdir: string;
+}
+
+export interface ScaffoldedProject {
+  creation_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  stack: StackTemplate;
+  python_version: string;
+  node_version: string;
+  repo_visibility: RepoVisibility;
+  repository_url: string | null;
+  status: ProjectCreationStatus;
+  created_at: string;
+  created_by: string;
+  capabilities: Capability[];
+  commands: CommandOutput[];
+  warnings: string[];
+}
+
+export interface ProjectCreationListResponse {
+  projects: ScaffoldedProject[];
+}
+
+/** Estado del cofre para la creación de repositorios remotos (`GET
+ * /api/v1/projects/new/config`). Ni la organización ni la disponibilidad de la
+ * sesión son secretos. */
+export interface NewProjectConfigResponse {
+  repository_creation_available: boolean;
+  repo_owner: string | null;
+  default_python_version: string;
+  default_node_version: string;
+}

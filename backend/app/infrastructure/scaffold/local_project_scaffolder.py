@@ -228,9 +228,31 @@ def _factory_config(request: NewProjectRequest, *, repository_url: str | None) -
     """El registro versionado del proyecto, DENTRO de su propio repositorio.
 
     Nunca lleva credenciales: la línea final lo deja explícito para quien lea
-    el fichero, y es literal — nada se sustituye ahí.
+    el fichero, y es literal — nada se sustituye ahí. `capabilities` y
+    `allowed_commands` reflejan lo que la persona que creó el proyecto declaró
+    en el formulario, con el mismo formato que `config/projects.yaml` (ver
+    ADR 0006), para que incorporar este proyecto al catálogo de la fábrica sea
+    solo copiar y pegar este bloque.
     """
     repo_line = repository_url if repository_url is not None else "(pendiente de crear)"
+
+    capabilities_block = (
+        "\n".join(f"  - {capability.value}" for capability in sorted(request.capabilities))
+        if request.capabilities
+        else "  []"
+    )
+
+    if request.commands.commands:
+        commands_lines: list[str] = []
+        for command in request.commands.commands:
+            argv_literal = ", ".join(_yaml_string(token) for token in command.argv)
+            commands_lines.append(f"  {command.name.value}:")
+            commands_lines.append(f"    workdir: {_yaml_string(command.workdir)}")
+            commands_lines.append(f"    argv: [{argv_literal}]")
+        commands_block = "\n".join(commands_lines)
+    else:
+        commands_block = "  {}"
+
     return f"""# Registro del proyecto para CMG AI Factory.
 # Generado automáticamente al crear el proyecto. No contiene credenciales.
 project: {request.slug}
@@ -240,9 +262,21 @@ python_version: "{request.python_version}"
 node_version: "{request.node_version}"
 repository: {repo_line}
 repo_visibility: {request.repo_visibility.value}
+
+capabilities:
+{capabilities_block}
+
+allowed_commands:
+{commands_block}
+
 # Las credenciales necesarias (por ejemplo, para operar el repositorio remoto)
 # se leen del cofre de la fábrica en tiempo de ejecución. Nunca se guardan aquí.
 """
+
+
+def _yaml_string(value: str) -> str:
+    """Cadena YAML entre comillas dobles, escapando solo lo imprescindible."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _ci_workflow(request: NewProjectRequest) -> str:
