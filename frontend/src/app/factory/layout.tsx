@@ -1,6 +1,6 @@
 import { api } from "@/lib/api/client";
 import { FactorySidebar } from "@/app/factory/factory-sidebar";
-import type { Project } from "@/types/api";
+import type { Project, ScaffoldedProject } from "@/types/api";
 
 export default async function FactoryLayout({
   children,
@@ -12,6 +12,22 @@ export default async function FactoryLayout({
     projects = (await api.listProjects()).projects;
   } catch {
     // Si el backend no responde, el shell sigue funcionando sin proyectos
+  }
+
+  let isAdmin = false;
+  try {
+    isAdmin = (await api.me()).role === "admin";
+  } catch {
+    isAdmin = false;
+  }
+
+  // Solo administración crea proyectos; consultar lo ya creado lo tiene
+  // también operador. Un viewer recibe 403 y la lista queda vacía.
+  let scaffoldedProjects: ScaffoldedProject[] = [];
+  try {
+    scaffoldedProjects = (await api.listProjectCreations()).projects;
+  } catch {
+    scaffoldedProjects = [];
   }
 
   return (
@@ -26,7 +42,11 @@ export default async function FactoryLayout({
       </nav>
 
       <div className="sf-layout">
-        <FactorySidebar projects={projects} />
+        <FactorySidebar
+          projects={projects}
+          scaffoldedProjects={scaffoldedProjects}
+          isAdmin={isAdmin}
+        />
         <main className="sf-main">{children}</main>
       </div>
     </div>

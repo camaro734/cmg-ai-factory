@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from app.core.logging import get_logger
+from app.domain.entities.project_capabilities import Capability
+from app.domain.entities.project_command import CommandName, ProjectCommand, ProjectCommandSet
 from app.domain.entities.project_scaffold import (
     ProjectCreationStatus,
     RepoVisibility,
@@ -78,6 +80,11 @@ class JsonProjectCreationRegistry(ProjectCreationRegistry):
             "status": project.status.value,
             "created_at": project.created_at.isoformat(),
             "created_by": project.created_by,
+            "capabilities": sorted(capability.value for capability in project.capabilities),
+            "commands": [
+                {"name": command.name.value, "argv": list(command.argv), "workdir": command.workdir}
+                for command in project.commands.commands
+            ],
             "warnings": list(project.warnings),
         }
 
@@ -103,6 +110,19 @@ class JsonProjectCreationRegistry(ProjectCreationRegistry):
                 status=ProjectCreationStatus(str(datos["status"])),
                 created_at=datetime.fromisoformat(str(datos["created_at"])),
                 created_by=str(datos["created_by"]),
+                capabilities=frozenset(
+                    Capability(str(c)) for c in datos.get("capabilities", ())
+                ),
+                commands=ProjectCommandSet(
+                    tuple(
+                        ProjectCommand(
+                            name=CommandName(str(c["name"])),
+                            argv=tuple(str(a) for a in c["argv"]),
+                            workdir=str(c.get("workdir", ".")),
+                        )
+                        for c in datos.get("commands", ())
+                    )
+                ),
                 warnings=tuple(str(w) for w in datos.get("warnings", ())),
             )
         except (KeyError, ValueError) as exc:

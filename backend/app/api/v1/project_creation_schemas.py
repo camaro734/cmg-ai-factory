@@ -8,11 +8,14 @@ del cofre que expone `NewProjectConfigResponse` es metadato no sensible
 
 from __future__ import annotations
 
+import shlex
 from datetime import datetime
 from typing import Annotated
 
 from pydantic import BaseModel, StringConstraints
 
+from app.domain.entities.project_capabilities import Capability
+from app.domain.entities.project_command import CommandName, ProjectCommand, ProjectCommandSet
 from app.domain.entities.project_scaffold import (
     NewProjectRequest,
     ProjectCreationStatus,
@@ -20,11 +23,40 @@ from app.domain.entities.project_scaffold import (
     ScaffoldedProject,
     StackTemplate,
 )
+from app.domain.exceptions import DomainValidationError
 
 Slug = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=40)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 Version = Annotated[str, StringConstraints(strip_whitespace=True, max_length=20)]
+Workdir = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+ShellCommand = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
+
+
+class CommandInput(BaseModel):
+    """Un comando declarado desde el formulario: clave fija + línea de shell.
+
+    La línea de shell es solo la forma de ENTRADA (la misma que ve la persona
+    en el formulario, ver mockup). Nunca se ejecuta como cadena: se trocea con
+    `shlex.split` a una lista de argumentos, y esa lista es la única forma en la
+    que el comando vive a partir de aquí (`ProjectCommand.argv`), igual que en
+    `config/projects.yaml`.
+    """
+
+    name: CommandName
+    command: ShellCommand
+    workdir: Workdir = "."
+
+    def to_domain(self) -> ProjectCommand:
+        try:
+            argv = tuple(shlex.split(self.command))
+        except ValueError as exc:
+            raise DomainValidationError(
+                f"El comando '{self.name}' no se puede interpretar: comillas sin cerrar."
+            ) from exc
+        return ProjectCommand(name=self.name, argv=argv, workdir=self.workdir)
 
 
 class CreateProjectRequest(BaseModel):
@@ -35,6 +67,8 @@ class CreateProjectRequest(BaseModel):
     python_version: Version = "3.12"
     node_version: Version = "22"
     repo_visibility: RepoVisibility = RepoVisibility.PRIVATE
+    capabilities: list[Capability] = []
+    commands: list[CommandInput] = []
 
     def to_domain(self) -> NewProjectRequest:
         return NewProjectRequest(
@@ -45,7 +79,19 @@ class CreateProjectRequest(BaseModel):
             python_version=self.python_version,
             node_version=self.node_version,
             repo_visibility=self.repo_visibility,
+            capabilities=frozenset(self.capabilities),
+            commands=ProjectCommandSet(tuple(c.to_domain() for c in self.commands)),
         )
+
+
+class CommandOutput(BaseModel):
+    name: CommandName
+    argv: list[str]
+    workdir: str
+
+    @classmethod
+    def from_entity(cls, command: ProjectCommand) -> CommandOutput:
+        return cls(name=command.name, argv=list(command.argv), workdir=command.workdir)
 
 
 class ScaffoldedProjectResponse(BaseModel):
@@ -61,6 +107,8 @@ class ScaffoldedProjectResponse(BaseModel):
     status: ProjectCreationStatus
     created_at: datetime
     created_by: str
+    capabilities: list[Capability]
+    commands: list[CommandOutput]
     warnings: list[str]
 
     @classmethod
@@ -78,6 +126,8 @@ class ScaffoldedProjectResponse(BaseModel):
             status=project.status,
             created_at=project.created_at,
             created_by=project.created_by,
+            capabilities=sorted(project.capabilities),
+            commands=[CommandOutput.from_entity(c) for c in project.commands.commands],
             warnings=list(project.warnings),
         )
 

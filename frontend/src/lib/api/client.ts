@@ -8,6 +8,7 @@ import type {
   ApplyResolutionBody,
   BlockResolution,
   CreateExecutionRequest,
+  CreateProjectRequest,
   Delivery,
   DeliveryDecision,
   DesignChangesRequest,
@@ -17,10 +18,12 @@ import type {
   ExecutionPlan,
   HealthResponse,
   Me,
+  NewProjectConfigResponse,
   Pipeline,
   PlanRequest,
   ProjectActivityResponse,
   ProjectChecksResponse,
+  ProjectCreationListResponse,
   ProjectListResponse,
   ProjectPullsResponse,
   RefineRequestBody,
@@ -30,6 +33,7 @@ import type {
   ProviderModelsResponse,
   RunAgentRequest,
   RunStatus,
+  ScaffoldedProject,
   SetAIProviderCredentialRequest,
   StartPipelineRequest,
   TeamListResponse,
@@ -294,4 +298,11 @@ export const api = {
     get<ProjectChecksResponse>(`/api/v1/projects/${encodeURIComponent(projectKey)}/checks`),
   getProjectActivity: (projectKey: string) =>
     get<ProjectActivityResponse>(`/api/v1/projects/${encodeURIComponent(projectKey)}/activity`),
+  // Creación de proyectos nuevos desde cero: genera un scaffold vacío (y, si el
+  // cofre tiene sesión, un repositorio remoto) y persiste el registro de la
+  // creación, para que luego aparezca en el selector de proyectos.
+  getNewProjectConfig: () => get<NewProjectConfigResponse>("/api/v1/projects/new/config"),
+  listProjectCreations: () => get<ProjectCreationListResponse>("/api/v1/projects/new"),
+  createProject: (payload: CreateProjectRequest) =>
+    post<ScaffoldedProject>("/api/v1/projects/new", payload),
 };

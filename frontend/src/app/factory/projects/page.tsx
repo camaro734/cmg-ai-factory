@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { api } from "@/lib/api/client";
-import type { Project } from "@/types/api";
+import type { Project, ScaffoldedProject } from "@/types/api";
 
 export default async function ProjectsPage() {
   let projects: Project[] = [];
@@ -9,6 +9,20 @@ export default async function ProjectsPage() {
     projects = (await api.listProjects()).projects;
   } catch {
     error = "No se han podido cargar los proyectos.";
+  }
+
+  let isAdmin = false;
+  try {
+    isAdmin = (await api.me()).role === "admin";
+  } catch {
+    isAdmin = false;
+  }
+
+  let scaffoldedProjects: ScaffoldedProject[] = [];
+  try {
+    scaffoldedProjects = (await api.listProjectCreations()).projects;
+  } catch {
+    scaffoldedProjects = [];
   }
 
   const ICONS: Record<string, string> = {
@@ -35,6 +49,11 @@ export default async function ProjectsPage() {
             {!error && ` · ${projects.length} proyectos registrados`}
           </p>
         </div>
+        {isAdmin && (
+          <Link href="/factory/projects/new" className="sf-btn-sm">
+            + Nuevo proyecto
+          </Link>
+        )}
       </div>
 
       {error && (
@@ -104,6 +123,56 @@ export default async function ProjectsPage() {
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {/* Creados desde la fábrica: pendientes de incorporar al catálogo
+          versionado (config/projects.yaml, ADR 0006) mediante el flujo de
+          revisión habitual. */}
+      {scaffoldedProjects.length > 0 && (
+        <div>
+          <h2 className="sf-page-title" style={{ fontSize: 16, marginBottom: 12 }}>
+            Creados desde la fábrica
+          </h2>
+          <div className="sf-cards-grid">
+            {scaffoldedProjects.map((project) => (
+              <article key={project.creation_id} className="sf-project-card">
+                <div className="sf-card-header">
+                  <div className="sf-card-icon" style={{ background: "linear-gradient(135deg, #f2efe8, #c8d0e0)" }}>
+                    🧱
+                  </div>
+                  <div>
+                    <div className="sf-card-title">{project.name}</div>
+                    <div className="sf-card-desc">
+                      {project.slug} ·{" "}
+                      {project.status === "repository_created"
+                        ? "Repositorio creado"
+                        : "Scaffold generado"}
+                    </div>
+                  </div>
+                </div>
+
+                {project.description && <p className="sf-card-desc">{project.description}</p>}
+
+                {project.capabilities.length > 0 && (
+                  <div>
+                    <div className="sf-stack-label">Capacidades</div>
+                    <div className="sf-caps-row">
+                      {project.capabilities.map((cap) => (
+                        <span key={cap} className="sf-cap-pill">
+                          {cap}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="sf-card-footer" style={{ justifyContent: "flex-start" }}>
+                  <span className="sf-badge-neutral">Pendiente de incorporar al catálogo</span>
+                </div>
+              </article>
+            ))}
+          </div>
         </div>
       )}
     </div>

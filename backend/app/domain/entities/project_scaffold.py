@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
+from app.domain.entities.project_capabilities import Capability
+from app.domain.entities.project_command import CommandName, ProjectCommandSet
 from app.domain.exceptions import DomainValidationError
 
 #: Minúsculas, dígitos y guiones simples, empezando por una letra. El mismo
@@ -56,6 +58,13 @@ class NewProjectRequest:
     `python_version`/`node_version` solo se exigen para la mitad del stack que
     los necesita: una plantilla `nextjs-only` no tiene por qué declarar una
     versión de Python que nunca va a usar.
+
+    `capabilities` y `commands` son las mismas nociones que
+    `ProjectCapabilities`/`ProjectCommandSet` del catálogo (`project_metadata.py`):
+    quien crea el proyecto decide, desde el primer momento, qué comandos declara
+    y qué puede hacer un agente sobre él. `open_pull_request` no se valida aquí
+    porque depende de si el repositorio remoto llega a crearse, algo que se sabe
+    más tarde, en el caso de uso.
     """
 
     slug: str
@@ -65,6 +74,8 @@ class NewProjectRequest:
     python_version: str
     node_version: str
     repo_visibility: RepoVisibility
+    capabilities: frozenset[Capability] = frozenset()
+    commands: ProjectCommandSet = field(default_factory=ProjectCommandSet)
 
     def __post_init__(self) -> None:
         if not SLUG_PATTERN.match(self.slug):
@@ -89,6 +100,10 @@ class NewProjectRequest:
             raise DomainValidationError("El stack elegido necesita una versión de Python.")
         if self.stack.has_frontend and not self.node_version.strip():
             raise DomainValidationError("El stack elegido necesita una versión de Node.")
+        if Capability.RUN_TESTS in self.capabilities and not self.commands.has(CommandName.TEST):
+            raise DomainValidationError(
+                "La capacidad 'run_tests' exige declarar el comando 'test'."
+            )
 
 
 class ProjectCreationStatus(StrEnum):
@@ -127,6 +142,8 @@ class ScaffoldedProject:
     status: ProjectCreationStatus
     created_at: datetime
     created_by: str
+    capabilities: frozenset[Capability] = frozenset()
+    commands: ProjectCommandSet = field(default_factory=ProjectCommandSet)
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
