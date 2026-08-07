@@ -75,6 +75,7 @@ requires-python = ">={request.python_version}"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
+    "pydantic-settings>=2.6",
 ]
 
 [dependency-groups]
@@ -82,14 +83,17 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.11",
     "mypy>=1.10",
+    "httpx>=0.27",
 ]
 
 [tool.ruff]
 line-length = 100
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+# Proyecto-aplicación, no librería: no se construye wheel. Con hatchling, el
+# build fallaba porque el paquete vive en `app/` y no coincide con el nombre
+# del proyecto (lo descubrió el primer proyecto real, red-1, el 2026-08-07).
+[tool.uv]
+package = false
 """,
         "backend/Dockerfile": f"""FROM python:{request.python_version}-slim
 WORKDIR /app
@@ -132,6 +136,23 @@ def health() -> dict[str, str]:
     return {{"status": "ok"}}
 ''',
         "backend/tests/__init__.py": "",
+        # Un test de humo desde el minuto uno: sin él, `pytest` sale con
+        # código 5 ("no tests ran") y la verificación `test` del catálogo
+        # marcaría el proyecto recién nacido como roto.
+        "backend/tests/test_health.py": f'''"""Prueba de arranque de {request.name}: /health responde."""
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_health_responde_ok() -> None:
+    with TestClient(app) as client:
+        respuesta = client.get("/health")
+
+    assert respuesta.status_code == 200
+    assert respuesta.json() == {{"status": "ok"}}
+''',
     }
 
 
