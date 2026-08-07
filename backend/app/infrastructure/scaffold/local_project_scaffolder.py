@@ -139,7 +139,7 @@ def health() -> dict[str, str]:
         # Un test de humo desde el minuto uno: sin él, `pytest` sale con
         # código 5 ("no tests ran") y la verificación `test` del catálogo
         # marcaría el proyecto recién nacido como roto.
-        "backend/tests/test_health.py": f'''"""Prueba de arranque de {request.name}: /health responde."""
+        "backend/tests/test_health.py": f'''"""Prueba de arranque de {request.name}."""
 
 from fastapi.testclient import TestClient
 
