@@ -36,8 +36,12 @@ api_v1_router = APIRouter(
     dependencies=[Depends(require_principal)],
 )
 api_v1_router.include_router(status.router)
-api_v1_router.include_router(projects.router)
+# El router de creación va ANTES que el de proyectos a propósito: ambos
+# cuelgan de /projects, y `/projects/{project_key}` se tragaría
+# `GET /projects/new` si se registrara primero (pasó el 2026-08-07: la lista
+# de proyectos nuevos respondía "No existe el proyecto solicitado").
 api_v1_router.include_router(project_creation.router)
+api_v1_router.include_router(projects.router)
 api_v1_router.include_router(project_dashboard.router)
 api_v1_router.include_router(orchestrator.router)
 api_v1_router.include_router(workspaces.router)

@@ -110,9 +110,7 @@ class JsonProjectCreationRegistry(ProjectCreationRegistry):
                 status=ProjectCreationStatus(str(datos["status"])),
                 created_at=datetime.fromisoformat(str(datos["created_at"])),
                 created_by=str(datos["created_by"]),
-                capabilities=frozenset(
-                    Capability(str(c)) for c in datos.get("capabilities", ())
-                ),
+                capabilities=frozenset(Capability(str(c)) for c in datos.get("capabilities", ())),
                 commands=ProjectCommandSet(
                     tuple(
                         ProjectCommand(
