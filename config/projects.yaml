@@ -92,6 +92,71 @@ projects:
         provider: anthropic
         model: claude-sonnet-4-6
 
+  red-1:
+    name: Redes
+    local_path: /opt/cmg-ai-factory/projects/red-1
+    workspace_path: /opt/cmg-ai-factory/workspaces/red-1
+    repository: git@github-red1:camaro734/red-1.git
+    default_branch: main
+    production_access: false
+    languages: [python, typescript]
+    frameworks: [fastapi, nextjs]
+    uses_docker: true
+
+    # Primer proyecto creado DESDE la fábrica (2026-08-07): scaffold generado
+    # por ella y verificado a mano antes de este alta (pytest, ruff, mypy y
+    # next build en verde sobre el scaffold corregido).
+    toolchain:
+      package_managers: [uv, npm]
+      test_framework: pytest
+      linter: ruff
+      type_checker: mypy
+      python_version: "3.12"
+      node_version: "22"
+
+    allowed_commands:
+      test:
+        workdir: backend
+        argv: [uv, run, pytest, -q]
+      lint:
+        workdir: backend
+        # Binario del PATH, no `uv run`: mismo motivo que en `factory` (el
+        # preflight del pipeline corre lint sobre un worktree recién creado,
+        # sin red y sin .venv sincronizado).
+        argv: [ruff, check, .]
+      typecheck:
+        workdir: backend
+        argv: [uv, run, mypy, app]
+      build:
+        workdir: frontend
+        argv: [npm, run, build]
+      compose_config:
+        workdir: "."
+        argv: [docker, compose, -f, docker-compose.yml, config, -q]
+      prepare_backend:
+        workdir: backend
+        argv: [uv, sync]
+      prepare_frontend:
+        workdir: frontend
+        argv: [npm, ci]
+
+    capabilities:
+      - read
+      - create_workspace
+      - modify_code
+      - run_tests
+      - open_pull_request
+
+    # Respaldo de modelo para el Claude Code Adapter: manda la plantilla de
+    # equipo del panel (ADR 0018/0021); esto solo se usa si no resuelve el rol.
+    preferred_agents:
+      - role: developer
+        provider: anthropic
+        model: claude-sonnet-5
+      - role: reviewer
+        provider: anthropic
+        model: claude-sonnet-5
+
   erp:
     name: ERP finance-agent
     local_path: /opt/cmg-ai-factory/projects/erp

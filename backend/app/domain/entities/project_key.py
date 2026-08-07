@@ -12,5 +12,7 @@ from enum import StrEnum
 
 class ProjectKey(StrEnum):
     FACTORY = "factory"
+    # Primer proyecto creado desde la propia fábrica (2026-08-07).
+    RED_1 = "red-1"
     ERP = "erp"
     TELEMETRY = "telemetry"
