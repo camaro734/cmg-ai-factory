@@ -1,0 +1,17 @@
+# Xcode / Swift
+ios/App/*.xcodeproj/
+ios/App/*.xcworkspace/
+.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Capturas y wordlists (nunca versionar tráfico real)
+*.cap
+*.pcap
+*.pcapng
